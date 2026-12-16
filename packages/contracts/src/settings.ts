@@ -2539,9 +2539,37 @@ export function requiredScopesForServerSettingsPatch(
           if (pluginValue === undefined) continue;
           if (pluginKey === "hostGuards") {
             changesAccess = true;
+          } else if (
+            pluginKey === "mrp" &&
+            typeof pluginValue === "object" &&
+            pluginValue !== null &&
+            !Array.isArray(pluginValue)
+          ) {
+            for (const [mrpKey, mrpValue] of Object.entries(pluginValue)) {
+              if (mrpValue === undefined) continue;
+              if (mrpKey === "runRoots") {
+                changesAccess = true;
+              } else {
+                changesSettings = true;
+              }
+            }
           } else {
             changesSettings = true;
           }
+        }
+      }
+    } else if (
+      key === "storageCleanup" &&
+      typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value)
+    ) {
+      for (const [storageKey, storageValue] of Object.entries(value)) {
+        if (storageValue === undefined) continue;
+        if (storageKey === "hostReaperEnabled" || storageKey === "sessionArchive") {
+          changesAccess = true;
+        } else {
+          changesSettings = true;
         }
       }
     } else if (

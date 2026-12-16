@@ -123,6 +123,7 @@ const stamp = Effect.fn("McpGitHubProse.stamp")(function* (
 
 const make = Effect.fn("McpGitHubProse.make")(function* (options?: {
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+  readonly allowDenylistEnvOverride?: boolean | undefined;
 }) {
   const visibility = yield* RepositoryVisibility.RepositoryVisibility;
 
@@ -133,7 +134,9 @@ const make = Effect.fn("McpGitHubProse.make")(function* (options?: {
     targetRepo?: string,
   ) {
     const env = yield* HostProcess.Environment;
-    const denylist = loadDenylist(env);
+    const denylist = loadDenylist(env, {
+      allowEnvOverride: options?.allowDenylistEnvOverride === true,
+    });
     if (denylist.kind !== "loaded") {
       const repoDesc = targetRepo ? "a hygiene-enforced private repository" : "a public repository";
       return yield* new GitHubTextRejectedError({
@@ -201,6 +204,7 @@ const make = Effect.fn("McpGitHubProse.make")(function* (options?: {
 
 export const makeLayer = (options?: {
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+  readonly allowDenylistEnvOverride?: boolean | undefined;
 }) => Layer.effect(McpGitHubProse, make(options));
 
 export const layer = makeLayer();

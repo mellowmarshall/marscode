@@ -7,7 +7,9 @@ import {
   hasNoVerifyFlag,
   isBranchCreation,
   isCheckoutBranchOp,
+  isSafeRecoveryAbort,
   isSafeRemoteTrunkFastForwardMerge,
+  isSafeRemoteTrunkFastForwardPull,
   splitGitGlobals,
   splitSimpleAliasArgs,
 } from "./gitArgParse.ts";
@@ -32,7 +34,15 @@ import {
 
 const SKIP_CI_SUBS = new Set(["commit", "push", "merge"]);
 const STASH_READS = new Set(["list", "show", "create"]);
-const COMMIT_CREATING_SUBS = new Set(["commit", "merge", "cherry-pick", "revert", "am"]);
+const COMMIT_CREATING_SUBS = new Set([
+  "commit",
+  "merge",
+  "pull",
+  "rebase",
+  "cherry-pick",
+  "revert",
+  "am",
+]);
 const READ_ONLY_NO_HOOK_SUBS = new Set([
   "annotate",
   "blame",
@@ -263,6 +273,7 @@ export function decideGit(
     readonly depth?: number | undefined;
     readonly seenAliases?: ReadonlySet<string> | undefined;
     readonly procFs?: ProcFsReader | undefined;
+    readonly testMode?: boolean | undefined;
   },
 ): GuardVerdict {
   const depth = options?.depth ?? 0;
@@ -304,11 +315,14 @@ export function decideGit(
       depth: depth + 1,
       seenAliases: nextSeen,
       procFs,
+      testMode: options?.testMode,
     });
   }
 
   if (name === "push" && !inScope) {
-    return decidePush(sub.slice(1), cwd, runEnv, configs, config);
+    return decidePush(sub.slice(1), cwd, runEnv, configs, config, {
+      testMode: options?.testMode,
+    });
   }
   if (
     (name === "send-pack" || name === "http-push") &&
@@ -339,7 +353,9 @@ export function decideGit(
 
   if (
     COMMIT_CREATING_SUBS.has(name) &&
-    !isSafeRemoteTrunkFastForwardMerge(sub, cwd, repo, runEnv, config)
+    !isSafeRecoveryAbort(sub) &&
+    !isSafeRemoteTrunkFastForwardMerge(sub, cwd, repo, runEnv, config) &&
+    !isSafeRemoteTrunkFastForwardPull(sub, cwd, repo, runEnv, config)
   ) {
     if (repo.headBranch && repo.bases().includes(repo.headBranch)) {
       return {
@@ -474,7 +490,9 @@ export function decideGit(
   }
 
   if (name === "push") {
-    return decidePush(sub.slice(1), cwd, runEnv, configs, config);
+    return decidePush(sub.slice(1), cwd, runEnv, configs, config, {
+      testMode: options?.testMode,
+    });
   }
   return ALLOW_VERDICT;
 }

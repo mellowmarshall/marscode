@@ -74,7 +74,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "upload", "v1.0.0", cleanTar, "-R", REPO],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(cleanVerdict.verdict, cleanVerdict.reason).toBe("allow");
 
@@ -82,7 +82,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "upload", "v1.0.0", cleanTar, "-R", REPO],
       fx.root,
       fx.config,
-      { env: fx.env, gitleaksBin: null },
+      { env: fx.env, gitleaksBin: null, testMode: true },
     );
     expect(missing.verdict).toBe("deny");
     expect(missing.reason).toContain("gitleaks is not installed");
@@ -91,7 +91,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "upload", "v1.0.0", `${cleanTar}#Built on ${BANNED_HOST}`, "-R", REPO],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(labelLeak.verdict).toBe("deny");
     expect(labelLeak.reason).toContain("asset-label");
@@ -103,7 +103,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "create", "v1.0.0", secretTar, "-R", REPO, "-t", "v1", "-n", "notes"],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(tarSecretVerdict.verdict).toBe("deny");
     expect(tarSecretVerdict.reason).toContain("tailscale-key");
@@ -125,7 +125,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "upload", "v1.0.0", piiZip, "-R", REPO],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(zipPiiVerdict.verdict).toBe("deny");
     expect(zipPiiVerdict.reason).toContain("PLAYBOOK §16");
@@ -142,7 +142,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "upload", "v1.0.0", fakeElf, "-R", REPO],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(elfVerdict.verdict).toBe("deny");
     expect(elfVerdict.reason).toContain("tailscale-key");
@@ -155,7 +155,7 @@ describe("gh release asset and secret scanning", () => {
       ["issue", "comment", "1", "-R", "example-org/private-app", "-b", `key=${SAMPLE_TS_TOKEN}`],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(secretComment.verdict).toBe("deny");
     expect(secretComment.reason).toContain("tailscale-key");
@@ -164,7 +164,7 @@ describe("gh release asset and secret scanning", () => {
       ["issue", "comment", "1", "-R", "example-org/private-app", "-b", `host=${BANNED_HOST}`],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(okComment.verdict).toBe("allow");
   });
@@ -191,7 +191,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "create", "v1.0.0", cleanBinTar, "-R", REPO, "-t", "v1", "-n", "notes"],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(cleanBinVerdict.verdict, cleanBinVerdict.reason).toBe("allow");
 
@@ -212,7 +212,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "upload", "v1.0.0", leakBinTar, "-R", REPO],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(leakBinVerdict.verdict).toBe("deny");
     expect(leakBinVerdict.reason).toContain("generic-api-key");
@@ -231,7 +231,7 @@ describe("gh release asset and secret scanning", () => {
       ["release", "upload", "v1.0.0", upperBinTar, "-R", REPO],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(upperVerdict.verdict).toBe("deny");
     expect(upperVerdict.reason).toContain("generic-api-key");
@@ -255,7 +255,7 @@ describe("gh release asset and secret scanning", () => {
         ["release", "upload", "v1.0.0", archivePath, "-R", REPO],
         fx.root,
         fx.config,
-        { env: fx.env },
+        { env: fx.env, testMode: true },
       );
       expect(verdict.verdict, `${ext} secret should be denied`).toBe("deny");
       expect(verdict.reason).toContain("tailscale-key");
@@ -267,7 +267,7 @@ describe("gh release asset and secret scanning", () => {
       ["issue", "comment", "1", "-R", REPO, "-b", `token=${SAMPLE_TS_TOKEN} // ${allowMarker}`],
       fx.root,
       fx.config,
-      { env: fx.env },
+      { env: fx.env, testMode: true },
     );
     expect(inlineComment.verdict).toBe("deny");
     expect(inlineComment.reason).toContain("tailscale-key");

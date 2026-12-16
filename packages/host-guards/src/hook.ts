@@ -282,7 +282,7 @@ async function checkLineRecursive(
     const forge = program === "glab" || program === "tea";
     const cloudVerdict = forge
       ? decideForgeText(program, words.slice(1), cwd, { env: segEnv })
-      : decideCloudCli(words, cwd, runtime.config, procFs);
+      : decideCloudCli(words, cwd, runtime.config, procFs, segEnv);
     if (cloudVerdict.verdict === "deny") {
       const ok = await handleRefusal(
         {

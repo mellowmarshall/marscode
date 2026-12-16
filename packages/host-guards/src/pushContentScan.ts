@@ -1,3 +1,4 @@
+import { classifyProtectedPath } from "@t3tools/guard-protocol/protected-rules";
 import {
   displayPath,
   EMPTY_POLICY,
@@ -24,6 +25,7 @@ import { parseGithubSlug } from "./repoScope.ts";
 export interface PushContentOptions {
   readonly gitleaksBin?: string | null | undefined;
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+  readonly denylistPath?: string | undefined;
   readonly testMode?: boolean | undefined;
 }
 
@@ -43,13 +45,7 @@ const SHA_RE = /^[0-9a-f]{40,64}$/;
 
 function isProtectedAllowlistPath(filePath: string): boolean {
   const norm = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
-  return (
-    norm === ".gitleaks.toml" ||
-    norm === ".gitleaksignore" ||
-    norm === ".osv-scanner.toml" ||
-    norm.endsWith("/.osv-scanner.toml") ||
-    norm === "hygiene.exceptions.json"
-  );
+  return classifyProtectedPath(norm)?.gateId === "allowlist";
 }
 
 function readGitBlob(git: GitExec, ref: string, path: string): string | undefined {
@@ -286,7 +282,10 @@ export function checkPushContent(input: {
       return hygieneResult;
     }
 
-    const denylist = loadDenylist(input.env);
+    const denylist = loadDenylist(input.env, {
+      allowEnvOverride: input.options?.testMode === true,
+      path: input.options?.denylistPath,
+    });
     if (denylist.kind !== "loaded") {
       hygieneResult = {
         ok: false,

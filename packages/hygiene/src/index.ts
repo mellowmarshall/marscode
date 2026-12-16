@@ -1,5 +1,5 @@
 export { scanCommits, scanRange, scanStaged } from "./commitScan.ts";
-export { displayPath, loadDenylist } from "./denylist.ts";
+export { displayPath, loadDenylist, type LoadDenylistOptions } from "./denylist.ts";
 export {
   buildHygieneReceipt,
   detectLayers,

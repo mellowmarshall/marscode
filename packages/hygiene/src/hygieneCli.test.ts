@@ -60,6 +60,7 @@ function cli(
     err: (t) => (err += t),
     readStdin: () => opts.stdin ?? "",
     textGuard: () => true,
+    allowDenylistEnvOverride: true,
   });
   return { code, out, err };
 }

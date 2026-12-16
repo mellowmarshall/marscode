@@ -398,7 +398,7 @@ export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): P
     if (argvDecision.verdict === "deny") {
       return enforceVerdict("argv", rest, cwd, argvDecision, runtime);
     }
-    const decision = decideCloudCli(rest, cwd, config, io.procFs);
+    const decision = decideCloudCli(rest, cwd, config, io.procFs, io.env);
     if (decision.verdict === "allow") return 0;
     return enforceVerdict(cloudCliGuardName(rest[0] ?? ""), rest, cwd, decision, runtime);
   }

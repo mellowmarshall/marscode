@@ -47,9 +47,10 @@ const GH_API_EVERYDAY_WRITES: ReadonlyArray<{
 /** What the queue daemon itself writes when it lands a job. */
 const QUEUE_WRITES: ReadonlyArray<RegExp> = [/^pulls\/\d+\/merge$/];
 
-export function repoAdminRefusal(what: string): GuardVerdict {
+export function repoAdminRefusal(what: string, repo?: string): GuardVerdict {
   return {
     verdict: "deny",
+    ...(repo ? { repo } : {}),
     reason: `host repo guard: repo settings change: owner approval required (${what}).`,
   };
 }
@@ -156,5 +157,5 @@ export function decideGhRepoAdmin(
   if (here && here.inScope) candidates.push(here.slug);
   if ((sub === "create" || sub === "new") && !named) return repoAdminRefusal(what);
   const managed = candidates.find((slug) => isSlugInScope(slug, config));
-  return managed ? repoAdminRefusal(`${what} ${managed}`) : ALLOW_VERDICT;
+  return managed ? repoAdminRefusal(`${what} ${managed}`, managed) : ALLOW_VERDICT;
 }

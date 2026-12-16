@@ -401,17 +401,35 @@ describe("mergeGuard and ghApiGuard", () => {
     tempDirs.push(root);
     const { config, repoDir } = setupMergeFixture(root);
 
-    // Direct gh pr create refused in in-scope repo (cwd or -R), allowed out-of-scope
-    expect(
-      decideGh(["pr", "create", "--title", "Feat", "--body", "Details"], repoDir, config).verdict,
-    ).toBe("deny");
-    expect(
-      decideGh(
-        ["pr", "create", "-R", "example-org/demo-app", "-t", "Feat", "-b", "Details"],
-        root,
-        config,
-      ).verdict,
-    ).toBe("deny");
+    // Direct gh pr create refused in in-scope repo (cwd or -R) with explicit repo slug, allowed out-of-scope
+    const createHere = decideGh(
+      ["pr", "create", "--title", "Feat", "--body", "Details"],
+      repoDir,
+      config,
+    );
+    expect(createHere.verdict).toBe("deny");
+    expect(createHere.repo).toBe("example-org/demo-app");
+    const createExplicit = decideGh(
+      ["pr", "create", "-R", "example-org/demo-app", "-t", "Feat", "-b", "Details"],
+      root,
+      config,
+    );
+    expect(createExplicit.verdict).toBe("deny");
+    expect(createExplicit.repo).toBe("example-org/demo-app");
+    const apiOther = decideGh(
+      ["api", "-X", "DELETE", "repos/example-org/other-app/branches/main/protection"],
+      repoDir,
+      config,
+    );
+    expect(apiOther.verdict).toBe("deny");
+    expect(apiOther.repo).toBe("example-org/other-app");
+    const repoDeleteOther = decideGh(
+      ["repo", "delete", "example-org/other-app", "--yes"],
+      repoDir,
+      config,
+    );
+    expect(repoDeleteOther.verdict).toBe("deny");
+    expect(repoDeleteOther.repo).toBe("example-org/other-app");
     expect(
       decideGh(
         ["pr", "create", "-R", "other-org/other-repo", "-t", "Feat", "-b", "x"],

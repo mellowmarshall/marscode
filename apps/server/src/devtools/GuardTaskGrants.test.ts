@@ -501,6 +501,7 @@ describe("GuardTaskGrants and broker consolidation", () => {
         guard: "gh",
         command: ["gh", "pr", "comment", "99"],
         cwd: worktreeA,
+        repo: "example-org/example-app",
         socketPath,
       });
       expect(inMergedWt.ok).toBe(false);
@@ -508,9 +509,26 @@ describe("GuardTaskGrants and broker consolidation", () => {
         guard: "gh",
         command: ["gh", "pr", "comment", "100"],
         cwd: worktreeB,
+        repo: "example-org/example-app",
         socketPath,
       });
       expect(inOtherWt.ok).toBe(true);
+      // Repo-scoped `gh` grants must NOT match unresolved (repo-less) or cross-repo `gh` queries.
+      const withoutRepo = await checkGuardGrant({
+        guard: "gh",
+        command: ["gh", "repo", "delete", "example-org/other-app"],
+        cwd: worktreeB,
+        socketPath,
+      });
+      expect(withoutRepo.ok).toBe(false);
+      const otherRepo = await checkGuardGrant({
+        guard: "gh",
+        command: ["gh", "pr", "merge", "1", "-R", "example-org/other-app"],
+        cwd: worktreeB,
+        repo: "example-org/other-app",
+        socketPath,
+      });
+      expect(otherRepo.ok).toBe(false);
     } finally {
       await broker.close();
     }

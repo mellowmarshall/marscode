@@ -372,20 +372,26 @@ export class GuardTaskGrants {
       const viaDeploy = !viaThread && this.matchesDeployDescendant(grant, query.peerPid);
       if (!viaThread && !viaDeploy) continue;
       if (grant.nonGitScoped && queryInGitRepo) continue;
-      if (grant.worktreeScoped && (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
+      if (
+        (grant.worktreeScoped || (viaThread && Boolean(grant.cwd))) &&
+        (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))
+      ) {
         continue;
       }
+      const allowRepoBackfill = guardNorm !== "gh";
       const inferredRepo =
         query.repo ||
-        (viaDeploy ? grant.repo : "") ||
-        (grant.cwd &&
-        queryCwd &&
-        isPathWithin(queryCwd, grant.cwd) &&
-        (grant.nonGitScoped ? !queryInGitRepo : NodeFS.existsSync(NodePath.join(grant.cwd, ".git")))
-          ? grant.repo
-          : "");
-      // For deploy grants, fleet-derived `targets` scope Fly app mutations (`fly-deploy`) strictly
-      // by environment without breaking repo-level `gh`, `release-guard`, or `cloud-cli` calls.
+        (!allowRepoBackfill
+          ? ""
+          : (viaDeploy ? grant.repo : "") ||
+            (grant.cwd &&
+            queryCwd &&
+            isPathWithin(queryCwd, grant.cwd) &&
+            (grant.nonGitScoped
+              ? !queryInGitRepo
+              : NodeFS.existsSync(NodePath.join(grant.cwd, ".git")))
+              ? grant.repo
+              : ""));
       const effectiveGrant =
         viaDeploy && grant.targets.length > 0 && guardNorm !== "fly-deploy"
           ? { ...grant, targets: [] as ReadonlyArray<string> }
@@ -420,10 +426,10 @@ export class GuardTaskGrants {
       if (grant.isDeployGrant || grant.threadId !== query.threadId) continue;
       if (grant.expiresAtMs - nowMs < minRemainingMs) continue;
       if (grant.nonGitScoped && queryInGitRepo) continue;
-      if (grant.worktreeScoped && (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
-        continue;
-      }
-      if (grant.cwd && (!queryCwd || !isPathWithin(queryCwd, grant.cwd))) {
+      if (
+        (grant.worktreeScoped || Boolean(grant.cwd)) &&
+        (!grant.cwd || !queryCwd || !isPathWithin(queryCwd, grant.cwd))
+      ) {
         continue;
       }
       if (!taskGrantCoversSpec(grant, query.task)) continue;

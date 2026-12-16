@@ -25,6 +25,7 @@ interface Fixture {
   readonly root: string;
   readonly config: HostGuardsConfig;
   readonly configPath: string;
+  readonly denylistPath: string;
   readonly fakeGh: string;
   readonly recordPath: string;
   readonly probesPath: string;
@@ -80,6 +81,7 @@ fs.writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify(record), "utf8");
     root,
     config: loadHostConfig({ configPath }),
     configPath,
+    denylistPath,
     fakeGh,
     recordPath,
     probesPath,
@@ -110,7 +112,7 @@ describe("gh text guard", () => {
       comment(`Intro\nSee ${BANNED_PATH}\nOn ${BANNED_HOST}`),
       fx.root,
       fx.config,
-      { env: fx.env("public") },
+      { env: fx.env("public"), testMode: true },
     );
     expect(verdict.verdict).toBe("deny");
     expect(verdict.reason).toContain("data-layout body:2 (public:data-dev-root)");
@@ -121,7 +123,7 @@ describe("gh text guard", () => {
 
   it("allows clean public text, any private text, and asks gh for visibility once per cache window", () => {
     const fx = makeFixture();
-    const options = { env: fx.env("public") };
+    const options = { env: fx.env("public"), testMode: true };
     expect(decideGhText(comment("A neutral note."), fx.root, fx.config, options).verdict).toBe(
       "allow",
     );
@@ -133,6 +135,7 @@ describe("gh text guard", () => {
     expect(
       decideGhText(comment(`See ${BANNED_PATH}`, privateRepo), fx.root, fx.config, {
         env: fx.env("private"),
+        testMode: true,
       }).verdict,
     ).toBe("allow");
   });
@@ -141,6 +144,7 @@ describe("gh text guard", () => {
     const fx = makeFixture({ denylist: false });
     const verdict = decideGhText(comment("A neutral note."), fx.root, fx.config, {
       env: fx.env("not-a-visibility"),
+      testMode: true,
     });
     expect(verdict.verdict).toBe("deny");
     expect(verdict.reason).toContain("unknown visibility");
@@ -149,7 +153,11 @@ describe("gh text guard", () => {
 
   it("scans titles, body files, stdin, release notes, and gh api title/body fields and --input", () => {
     const fx = makeFixture();
-    const options = { env: fx.env("public"), readStdin: () => `stdin ${BANNED_PATH}` };
+    const options = {
+      env: fx.env("public"),
+      readStdin: () => `stdin ${BANNED_PATH}`,
+      testMode: true,
+    };
     const file = NodePath.join(fx.root, "body.md");
     NodeFS.writeFileSync(file, `ok\n${BANNED_PATH}\n`);
     const input = NodePath.join(fx.root, "payload.json");
@@ -178,7 +186,7 @@ describe("gh text guard", () => {
 
   it("denies every reviewer-proven bypass on a public or unknown target", () => {
     const fx = makeFixture();
-    const options = { env: fx.env("public") };
+    const options = { env: fx.env("public"), testMode: true };
     const notes = NodePath.join(fx.root, "notes.md");
     NodeFS.writeFileSync(notes, `ok\n${BANNED_PATH}\n`);
     const nested = NodePath.join(fx.root, "nested.json");
@@ -240,7 +248,7 @@ describe("gh text guard", () => {
 
   it("refuses text the guard cannot read and editor mode, but allows --web", () => {
     const fx = makeFixture();
-    const options = { env: fx.env("public") };
+    const options = { env: fx.env("public"), testMode: true };
     const fifo = NodePath.join(fx.root, "body.fifo");
     NodeChildProcess.execFileSync("mkfifo", [fifo]);
     const big = NodePath.join(fx.root, "big.md");
@@ -279,7 +287,7 @@ describe("gh text guard", () => {
     for (const args of allowed) {
       expect(decideGhText(args, fx.root, fx.config, options).verdict, args.join(" ")).toBe("allow");
     }
-    const privateOptions = { env: fx.env("private") };
+    const privateOptions = { env: fx.env("private"), testMode: true };
     for (const args of [
       ["pr", "merge", "1", "-R", "example-org/private-app", "--body", BANNED_PATH],
       ["repo", "edit", "example-org/private-app", "--description", BANNED_PATH],
@@ -299,6 +307,7 @@ describe("gh text guard", () => {
     });
     const options = {
       env: fx.env("", { FAKE_GH_VISIBILITY_MAP: map, GH_REPO: "example-org/private-app" }),
+      testMode: true,
     };
     const denied: ReadonlyArray<ReadonlyArray<string>> = [
       ["repo", "edit", "--description", BANNED_PATH, "example-org/pub"],
@@ -329,7 +338,7 @@ describe("gh text guard", () => {
 
   it("scans base64 under any key and positional files by contents and basename only", () => {
     const fx = makeFixture();
-    const options = { env: fx.env("public") };
+    const options = { env: fx.env("public"), testMode: true };
     const b64 = (text: string) => Buffer.from(text).toString("base64");
     const commit = NodePath.join(fx.root, "commit.json");
     NodeFS.writeFileSync(
@@ -414,7 +423,7 @@ describe("gh text guard", () => {
         options,
       ).verdict,
     ).toBe("deny");
-    const privateOnly = { env: fx.env("private") };
+    const privateOnly = { env: fx.env("private"), testMode: true };
     expect(
       decideGhText(
         [
@@ -595,6 +604,7 @@ describe("gh text guard", () => {
       decideGhText(comment(`Fix parser in demo-app (${REPO}).`), fx.root, fx.config, {
         env: fx.env("private"),
         exceptionsPaths: [excPath],
+        denylistPath,
       }).verdict,
     ).toBe("allow");
 
@@ -603,7 +613,7 @@ describe("gh text guard", () => {
       comment(`See /data/Dev/demo-app on ${BANNED_HOST} and example-org/secret-app`),
       fx.root,
       fx.config,
-      { env: fx.env("private"), exceptionsPaths: [excPath] },
+      { env: fx.env("private"), exceptionsPaths: [excPath], denylistPath },
     );
     expect(denied.verdict).toBe("deny");
     expect(denied.reason).toContain("private with hygiene enforced");
@@ -613,15 +623,20 @@ describe("gh text guard", () => {
     expect(denied.reason).not.toContain(REPO);
     expect(denied.reason).not.toMatch(/widget|secret-app/);
 
-    // Forged HOST_GUARDS_TEST + DEVTOOLS_EXCEPTIONS in caller env cannot bypass hygiene outside testMode.
+    // Forged HOST_GUARDS_TEST + DEVTOOLS_EXCEPTIONS or empty MARSCODE_HYGIENE_DENYLIST in caller env
+    // cannot bypass hygiene outside testMode.
     const emptyExcPath = NodePath.join(fx.root, "empty-exceptions.json");
     NodeFS.writeFileSync(emptyExcPath, JSON.stringify({ repos: {} }), "utf8");
+    const emptyDenyPath = NodePath.join(fx.root, "empty.denylist");
+    NodeFS.writeFileSync(emptyDenyPath, "", { mode: 0o600 });
     const forgedBypass = decideGhText(comment(`On ${BANNED_HOST}`), fx.root, fx.config, {
       env: fx.env("private", {
         HOST_GUARDS_TEST: "1",
         DEVTOOLS_EXCEPTIONS: emptyExcPath,
+        MARSCODE_HYGIENE_DENYLIST: emptyDenyPath,
       }),
       exceptionsPaths: [excPath],
+      denylistPath,
     });
     expect(forgedBypass.verdict).toBe("deny");
     const forgedEnable = decideGhText(comment(`On ${BANNED_HOST}`), fx.root, fx.config, {
@@ -629,6 +644,7 @@ describe("gh text guard", () => {
         HOST_GUARDS_TEST: "1",
         DEVTOOLS_EXCEPTIONS: excPath,
       }),
+      denylistPath,
     });
     expect(forgedEnable.verdict).toBe("allow");
 
@@ -637,7 +653,7 @@ describe("gh text guard", () => {
       ["repo", "create", REPO, "--private", "--description", `Runs on ${BANNED_HOST}`],
       fx.root,
       fx.config,
-      { env: fx.env("private"), exceptionsPaths: [excPath] },
+      { env: fx.env("private"), exceptionsPaths: [excPath], denylistPath },
     );
     expect(createDenied.verdict).toBe("deny");
     expect(createDenied.reason).toContain("host-names");

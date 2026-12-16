@@ -26,8 +26,24 @@ export function isPathWithin(childPath: string, rootPath: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !NodePath.isAbsolute(rel));
 }
 
+function expandHomePrefix(val: string, home: string): string {
+  return val.startsWith("~/") ? NodePath.join(home, val.slice(2)) : val;
+}
+
 export function resolveConfiguredStateDir(): string {
   const home = NodeOS.homedir();
+  const jsonPath = NodePath.join(home, ".local", "lib", "marscode", "host-guards.json");
+  const jsonDoc = readRegularFileRange(jsonPath, 64 * 1024, "head");
+  if (jsonDoc) {
+    try {
+      const parsed = JSON.parse(jsonDoc.text) as Record<string, unknown>;
+      if (typeof parsed.stateDir === "string" && parsed.stateDir.trim()) {
+        return expandHomePrefix(parsed.stateDir.trim(), home);
+      }
+    } catch {
+      // Fall through to legacy host-guards.conf and default path.
+    }
+  }
   const confPath = NodePath.join(home, ".local", "lib", "host-guards.conf");
   const conf = readRegularFileRange(confPath, 16 * 1024, "head");
   if (conf) {
@@ -39,7 +55,7 @@ export function resolveConfiguredStateDir(): string {
       const key = line.slice(0, eq).trim();
       const val = line.slice(eq + 1).trim();
       if (key === "state_dir" && val) {
-        return val.startsWith("~/") ? NodePath.join(home, val.slice(2)) : val;
+        return expandHomePrefix(val, home);
       }
     }
   }

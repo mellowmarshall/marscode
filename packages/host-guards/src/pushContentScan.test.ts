@@ -121,11 +121,14 @@ describe("pushContentScan", () => {
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "clean.txt"), "hello world\n", "utf8");
     runGit(fx.worktreeDir, ["add", "clean.txt"]);
     runGit(fx.worktreeDir, ["commit", "-m", "add clean file"]);
-    const cleanPush = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config);
+    const cleanPush = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config, {
+      testMode: true,
+    });
     expect(cleanPush.verdict, cleanPush.reason).toBe("allow");
 
     const missing = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config, {
       gitleaksBin: null,
+      testMode: true,
     });
     expect(missing.verdict).toBe("deny");
     expect(missing.reason).toContain("gitleaks is not installed");
@@ -143,6 +146,7 @@ describe("pushContentScan", () => {
       fx.env,
       [],
       fx.config,
+      { testMode: true },
     );
     expect(secretPush.verdict).toBe("deny");
     expect(secretPush.reason).toContain("tailscale-key");
@@ -152,28 +156,54 @@ describe("pushContentScan", () => {
     NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "pii.txt"), `host=${BANNED_HOST}\n`, "utf8");
     runGit(fx.worktreeDir, ["add", "pii.txt"]);
     runGit(fx.worktreeDir, ["commit", "-m", "add pii"]);
-    const piiPush = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config);
+    const piiPush = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config, {
+      testMode: true,
+    });
     expect(piiPush.verdict).toBe("deny");
     expect(piiPush.reason).toContain("PLAYBOOK §16");
     expect(piiPush.reason).not.toContain(BANNED_HOST);
 
-    runGit(fx.worktreeDir, ["reset", "--hard", "HEAD~1"]);
-    NodeFS.writeFileSync(
-      NodePath.join(fx.worktreeDir, ".osv-scanner.toml"),
-      "[[IgnoredVulns]]\n",
-      "utf8",
-    );
-    runGit(fx.worktreeDir, ["add", ".osv-scanner.toml"]);
-    runGit(fx.worktreeDir, ["commit", "-m", "edit osv allowlist"]);
-    const allowlistPush = decidePush(
+    // Without testMode, a caller-forged empty MARSCODE_HYGIENE_DENYLIST must not disable the denylist.
+    const emptyDeny = NodePath.join(fx.root, "empty-deny");
+    NodeFS.writeFileSync(emptyDeny, "", { mode: 0o600 });
+    const forgedDenyPush = decidePush(
       ["origin", "HEAD:feat/1"],
       fx.worktreeDir,
-      fx.env,
+      { ...fx.env, MARSCODE_HYGIENE_DENYLIST: emptyDeny },
       [],
       fx.config,
+      {
+        denylistPath: NodePath.join(
+          fx.root,
+          "home",
+          ".config",
+          "marscode",
+          "public-hygiene.denylist",
+        ),
+      },
     );
-    expect(allowlistPush.verdict).toBe("deny");
-    expect(allowlistPush.reason).toContain("protected scanner allowlist");
+    expect(forgedDenyPush.verdict).toBe("deny");
+    expect(forgedDenyPush.reason).toContain("PLAYBOOK §16");
+
+    runGit(fx.worktreeDir, ["reset", "--hard", "HEAD~1"]);
+    for (const allowlistFile of [".osv-scanner.toml", "osv-scanner.toml", "sub/.gitleaks.toml"]) {
+      const fullPath = NodePath.join(fx.worktreeDir, allowlistFile);
+      NodeFS.mkdirSync(NodePath.dirname(fullPath), { recursive: true });
+      NodeFS.writeFileSync(fullPath, "[[IgnoredVulns]]\n", "utf8");
+      runGit(fx.worktreeDir, ["add", allowlistFile]);
+      runGit(fx.worktreeDir, ["commit", "-m", `edit ${allowlistFile}`]);
+      const allowlistPush = decidePush(
+        ["origin", "HEAD:feat/1"],
+        fx.worktreeDir,
+        fx.env,
+        [],
+        fx.config,
+        { testMode: true },
+      );
+      expect(allowlistPush.verdict, allowlistFile).toBe("deny");
+      expect(allowlistPush.reason).toContain("protected scanner allowlist");
+      runGit(fx.worktreeDir, ["reset", "--hard", "HEAD~1"]);
+    }
   });
 
   it("blocks annotated tag secrets, enforces secrets on private repos while allowing private PII, and permits clean origin/main merges", () => {

@@ -1,6 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Command-line secret detection composing with @t3tools/guard-protocol redaction.
 import * as NodePath from "node:path";
-import { redactArgvCommand } from "@t3tools/guard-protocol/redaction";
+import {
+  FLY_NON_SECRET_VALUE_LONGS,
+  redactArgvCommand,
+  scanFlyShortFlag,
+} from "@t3tools/guard-protocol/redaction";
 
 const ARGV_PROGRAMS = new Set(["curl", "wget", "http", "https", "xh"]);
 const SECRET_NAME =
@@ -31,50 +35,12 @@ const REMOTE_SECRET_PATTERNS: ReadonlyArray<RegExp> = [
   /(?:^|[\s"'])(?:--(?:token|access-token|oauth2-bearer|password|http-password)\b|(?:--(?:proxy-)?user|-u)\b)/i,
 ];
 
-const FLY_NON_SECRET_VALUE_SHORTS = new Set(["a", "c", "o", "r", "A", "g"]);
-const FLY_NON_SECRET_VALUE_LONGS = new Set([
-  "--address",
-  "--app",
-  "--config",
-  "--container",
-  "--group",
-  "--hours",
-  "--machine",
-  "--org",
-  "--process-group",
-  "--region",
-]);
-
 const FIX_ADVICE =
   "Hand the value over a file or stdin instead: curl -H @headers-file, curl --config - <<<'header = ...', " +
   "or the tool's own environment variable (FLY_API_TOKEN).";
 
 function hasRemoteSecret(cmd: string): boolean {
   return REMOTE_SECRET_PATTERNS.some((re) => re.test(cmd));
-}
-
-function scanFlyShortFlag(
-  arg: string,
-  nxt: string,
-): {
-  readonly kind: "C" | "t" | "u" | "value";
-  readonly splitPos: number;
-  readonly value: string;
-} | null {
-  if (!arg.startsWith("-") || arg.startsWith("--") || arg.length < 2) return null;
-  for (let pos = 1; pos < arg.length; pos += 1) {
-    const ch = arg[pos]!;
-    if (FLY_NON_SECRET_VALUE_SHORTS.has(ch)) {
-      const value = pos + 1 < arg.length ? arg.slice(pos + 1) : nxt;
-      return { kind: "value", splitPos: pos + 1, value };
-    }
-    if (ch === "C" || ch === "t" || ch === "u") {
-      const value = pos + 1 < arg.length ? arg.slice(pos + 1) : nxt;
-      return { kind: ch, splitPos: pos + 1, value };
-    }
-    if (!/[A-Za-z]/.test(ch)) return null;
-  }
-  return null;
 }
 
 function detectWhy(program: string, args: ReadonlyArray<string>): string | null {

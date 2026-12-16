@@ -13,9 +13,15 @@ const SECRET_INTERFACES = [
  */
 const ROUTINE_MEMBERS: ReadonlySet<string> = new Set(["OpenSession", "Close"]);
 
-/** `BecomeMonitor` match rules: method calls on each Secret Service interface. */
-export const monitorMatchRules = (): ReadonlyArray<string> =>
-  SECRET_INTERFACES.map((iface) => `type='method_call',interface='${iface}'`);
+const SECRET_SERVICE_NAME = "org.freedesktop.secrets";
+const SECRET_PATH_PREFIX = "/org/freedesktop/secrets";
+
+/** `BecomeMonitor` match rules: Secret Service interfaces plus interface-less calls to the Secret Service bus/paths. */
+export const monitorMatchRules = (): ReadonlyArray<string> => [
+  ...SECRET_INTERFACES.map((iface) => `type='method_call',interface='${iface}'`),
+  `type='method_call',destination='${SECRET_SERVICE_NAME}'`,
+  `type='method_call',path_namespace='${SECRET_PATH_PREFIX}'`,
+];
 
 /** The fields of a monitored D-Bus message that classification reads. */
 export interface ObservedMessage {
@@ -23,6 +29,7 @@ export interface ObservedMessage {
   readonly interface: string | undefined;
   readonly member: string | undefined;
   readonly sender: string | undefined;
+  readonly destination?: string | undefined;
   readonly path?: string | undefined;
   readonly body: ReadonlyArray<unknown>;
 }
@@ -46,6 +53,12 @@ export type SecretCall =
 const isSecretInterface = (iface: string | undefined): iface is string =>
   iface !== undefined && (SECRET_INTERFACES as ReadonlyArray<string>).includes(iface);
 
+const isSecretPath = (path: string | undefined): boolean =>
+  path === SECRET_PATH_PREFIX || (path !== undefined && path.startsWith(`${SECRET_PATH_PREFIX}/`));
+
+const isSecretDestination = (destination: string | undefined): boolean =>
+  destination === SECRET_SERVICE_NAME;
+
 /** GetSecrets takes the item object paths as its first argument (`ao`). */
 const itemPaths = (body: ReadonlyArray<unknown>): ReadonlyArray<string> => {
   const first = body[0];
@@ -61,27 +74,38 @@ export const classifySecretMessage = (
   message: ObservedMessage,
   ownNames: ReadonlySet<string>,
 ): SecretCall | null => {
-  if (!message.isMethodCall || !isSecretInterface(message.interface)) return null;
+  if (!message.isMethodCall) return null;
+  const hasExplicitSecretIface = isSecretInterface(message.interface);
+  const isInterfacelessSecretTarget =
+    message.interface === undefined &&
+    (isSecretDestination(message.destination) || isSecretPath(message.path));
+  if (!hasExplicitSecretIface && !isInterfacelessSecretTarget) return null;
   const { sender, member } = message;
   if (sender !== undefined && ownNames.has(sender)) return null;
+  const effectiveInterface =
+    message.interface ??
+    (member === "GetSecret" ? "org.freedesktop.Secret.Item" : "org.freedesktop.Secret.Service");
   if (member === "GetSecrets") {
     return {
       kind: "getSecrets",
       sender,
-      interface: message.interface,
+      interface: effectiveInterface,
       paths: itemPaths(message.body),
     };
   }
-  if (member === "GetSecret" && message.interface === "org.freedesktop.Secret.Item") {
+  if (
+    member === "GetSecret" &&
+    (message.interface === "org.freedesktop.Secret.Item" || isInterfacelessSecretTarget)
+  ) {
     return {
       kind: "getSecrets",
       sender,
-      interface: message.interface,
+      interface: effectiveInterface,
       paths: typeof message.path === "string" && message.path.length > 0 ? [message.path] : [],
     };
   }
   if (member === undefined || ROUTINE_MEMBERS.has(member)) return { kind: "routine", sender };
-  return { kind: "audit", sender, interface: message.interface, member };
+  return { kind: "audit", sender, interface: effectiveInterface, member };
 };
 
 /** A read is quiet only when every item it reads is a quiet item. */

@@ -110,8 +110,9 @@ export function decideGhApiCall(
   }
 
   if (!isSlugInScope(owner, config, name)) return ALLOW_VERDICT;
+  const repoSlug = `${owner}/${name}`;
   const target = hereSlug && hereSlug[0] === owner && hereSlug[1] === name ? here : null;
-  return decideManagedRepoWrite({ method, path, rest, body, target, config, queued });
+  return decideManagedRepoWrite({ method, path, rest, body, target, repoSlug, config, queued });
 }
 
 /** A write to a managed repo: deny by default, with base-branch checks on the everyday writes. */
@@ -121,16 +122,19 @@ function decideManagedRepoWrite(input: {
   readonly rest: string;
   readonly body: GhApiBody;
   readonly target: RepoInfo | null;
+  readonly repoSlug?: string | undefined;
   readonly config: HostGuardsConfig;
   readonly queued: boolean;
 }): GuardVerdict {
-  const { method, path, rest, body, target, config, queued } = input;
+  const { method, path, rest, body, target, repoSlug, config, queued } = input;
+  const repoField = repoSlug ? { repo: repoSlug } : {};
   const bases = target ? target.bases() : FALLBACK_BASES;
   if (method === "POST" && rest === "git/refs") {
     const refused = checkGitRefsCreate(body, bases);
     if (refused) {
       return {
         verdict: "deny",
+        ...repoField,
         reason: formatMergeRefusal(`gh api ${method} ${path} (${refused})`, target, config),
       };
     }
@@ -139,12 +143,13 @@ function decideManagedRepoWrite(input: {
   if (queued) {
     return isEverydayApiWrite(method, rest, true)
       ? ALLOW_VERDICT
-      : repoAdminRefusal(`gh api ${method} ${path}`);
+      : repoAdminRefusal(`gh api ${method} ${path}`, repoSlug);
   }
 
   if (method === "POST" && rest === "pulls") {
     return {
       verdict: "deny",
+      ...repoField,
       reason: formatMergeRefusal(
         `gh api ${method} ${path} (creating a pull request)`,
         target,
@@ -156,6 +161,7 @@ function decideManagedRepoWrite(input: {
   if (/^pulls\/\d+\/merge$/.test(rest) || rest === "merges" || rest === "merge-upstream") {
     return {
       verdict: "deny",
+      ...repoField,
       reason: formatMergeRefusal(`gh api ${method} ${path}`, target, config),
     };
   }
@@ -169,6 +175,7 @@ function decideManagedRepoWrite(input: {
   if (refMatch?.[1] && (bases.includes(refMatch[1]) || hasTemplatePlaceholder(refMatch[1]))) {
     return {
       verdict: "deny",
+      ...repoField,
       reason: formatMergeRefusal(`gh api ${method} ${path} (the base branch)`, target, config),
     };
   }
@@ -178,6 +185,7 @@ function decideManagedRepoWrite(input: {
     if (rawBase === null) {
       return {
         verdict: "deny",
+        ...repoField,
         reason: formatMergeRefusal(
           `gh api ${method} ${path} with unreadable input (cannot verify PR base)`,
           target,
@@ -189,6 +197,7 @@ function decideManagedRepoWrite(input: {
     if (base && (bases.includes(base) || hasTemplatePlaceholder(base))) {
       return {
         verdict: "deny",
+        ...repoField,
         reason: formatMergeRefusal(
           `gh api ${method} ${path} (retargeting PR base to ${base})`,
           target,
@@ -203,6 +212,7 @@ function decideManagedRepoWrite(input: {
     if (!branch || bases.includes(branch) || hasTemplatePlaceholder(branch)) {
       return {
         verdict: "deny",
+        ...repoField,
         reason: formatMergeRefusal(
           `gh api ${method} ${path} (a commit on the base branch)`,
           target,
@@ -213,5 +223,5 @@ function decideManagedRepoWrite(input: {
   }
   return isEverydayApiWrite(method, rest, false)
     ? ALLOW_VERDICT
-    : repoAdminRefusal(`gh api ${method} ${path}`);
+    : repoAdminRefusal(`gh api ${method} ${path}`, repoSlug);
 }

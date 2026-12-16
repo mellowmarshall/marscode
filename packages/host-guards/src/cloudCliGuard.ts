@@ -4,74 +4,20 @@ import * as NodePath from "node:path";
 
 import { loadFleetProtectedApps } from "./cloudCliFleet.ts";
 import { hasVerifiedDrillAncestor, resolveDefaultBaseRef } from "./drillTrust.ts";
+import {
+  FLY_BINARIES,
+  FLY_READONLY_SUBS,
+  FLY_SECRET_MUTATIONS,
+  FLY_SUB_WRITE_VERBS,
+  FLY_WRITE_SUBS,
+  parseFlyArgs,
+  readFlyTomlAppName,
+} from "./flyCliArgs.ts";
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
 import { inspectRepo, runHardenedGit, type RepoInfo } from "./repoScope.ts";
 
-const FLY_BINARIES = new Set(["fly", "flyctl"]);
-const FLY_SECRET_MUTATIONS = new Set(["set", "unset", "import", "deploy", "sync"]);
-const FLY_WRITE_SUBS = new Set([
-  "apps",
-  "certs",
-  "config",
-  "deploy",
-  "destroy",
-  "ips",
-  "m",
-  "machine",
-  "machines",
-  "scale",
-  "vol",
-  "volumes",
-]);
-const FLY_SUB_WRITE_VERBS = new Set([
-  "start",
-  "stop",
-  "destroy",
-  "delete",
-  "del",
-  "release",
-  "extend",
-  "allocate-v4",
-  "allocate-v6",
-  "move",
-  "resume",
-  "update",
-  "restart",
-  "count",
-  "memory",
-  "vm",
-  "set",
-  "unset",
-  "import",
-  "deploy",
-  "sync",
-  "save",
-  "run",
-  "create",
-  "remove",
-  "rm",
-  "clone",
-  "kill",
-  "suspend",
-  "cordon",
-  "uncordon",
-  "exec",
-]);
-const FLY_READONLY_SUBS: Readonly<Record<string, ReadonlySet<string>>> = {
-  apps: new Set(["list", "ls"]),
-  certs: new Set(["list", "ls", "show", "check"]),
-  config: new Set(["display", "show", "validate"]),
-  ips: new Set(["list", "ls"]),
-  m: new Set(["list", "ls", "status"]),
-  machine: new Set(["list", "ls", "status"]),
-  machines: new Set(["list", "ls", "status"]),
-  scale: new Set(["show"]),
-  secrets: new Set(["list", "ls"]),
-  vol: new Set(["list", "ls", "show"]),
-  volumes: new Set(["list", "ls", "show"]),
-};
 const DOPPLER_WRITE_SUBS = new Set(["set", "delete", "upload"]);
 const DOPPLER_BOOL_FLAGS = new Set([
   "-h",
@@ -89,60 +35,6 @@ const DOPPLER_BOOL_FLAGS = new Set([
   "--no-read-env",
   "--no-check-version",
 ]);
-const FLY_BOOL_FLAGS = new Set([
-  "-h",
-  "--help",
-  "-j",
-  "--json",
-  "-q",
-  "--quiet",
-  "-y",
-  "--yes",
-  "-v",
-  "--verbose",
-  "--debug",
-  "--all",
-  "--select",
-  "--no-color",
-]);
-const FLY_VALUE_FLAGS = new Set([
-  "-a",
-  "--app",
-  "-c",
-  "--config",
-  "-t",
-  "--access-token",
-  "-o",
-  "--org",
-  "-e",
-  "--env",
-  "-i",
-  "--image",
-  "--dockerfile",
-  "--strategy",
-  "--region",
-  "--primary-region",
-]);
-
-function readFlyTomlAppName(filePath: string): {
-  readonly app: string | null;
-  readonly unsafe: boolean;
-} {
-  try {
-    const lstat = NodeFS.lstatSync(filePath);
-    if (lstat.isSymbolicLink()) {
-      const target = safeRealpath(filePath);
-      if (target.startsWith("/proc/") || target.startsWith("/dev/")) {
-        return { app: null, unsafe: true };
-      }
-    }
-    const text = NodeFS.readFileSync(filePath, "utf8");
-    const match = /^\s*app\s*=\s*["']([^"']+)["']/m.exec(text);
-    return { app: match?.[1]?.trim().toLowerCase() ?? null, unsafe: false };
-  } catch {
-    return { app: null, unsafe: false };
-  }
-}
 
 function repoDeclaresShipDeploy(repo: RepoInfo | null, config: HostGuardsConfig): boolean {
   if (!repo || !repo.inScope) return false;
@@ -173,63 +65,21 @@ function hasSanctionedCloudDrillAncestor(
   });
 }
 
-function parseFlyArgs(args: ReadonlyArray<string>): {
-  readonly subcommands: ReadonlyArray<string>;
-  readonly appFlag: string;
-  readonly configFlag: string;
-  readonly unknownFlagBeforeSub0: boolean;
-  readonly unknownFlagBeforeSub1: boolean;
-} {
-  const subcommands: string[] = [];
-  let appFlag = "";
-  let configFlag = "";
-  let unknownFlagBeforeSub0 = false;
-  let unknownFlagBeforeSub1 = false;
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i]!;
-    if (a === "--") {
-      for (const rest of args.slice(i + 1)) {
-        subcommands.push(rest.toLowerCase());
-      }
-      break;
-    }
-    const eq = a.indexOf("=");
-    const flag = eq === -1 ? a : a.slice(0, eq);
-    const val = eq === -1 ? (args[i + 1] ?? "") : a.slice(eq + 1);
-    if (flag === "-a" || flag === "--app") {
-      appFlag = val.trim().toLowerCase();
-      if (eq === -1) i += 1;
-      continue;
-    }
-    if (flag === "-c" || flag === "--config") {
-      configFlag = val.trim();
-      if (eq === -1) i += 1;
-      continue;
-    }
-    if (FLY_VALUE_FLAGS.has(flag)) {
-      if (eq === -1) i += 1;
-      continue;
-    }
-    if (a.startsWith("-")) {
-      if (eq === -1 && !FLY_BOOL_FLAGS.has(flag)) {
-        if (subcommands.length === 0) unknownFlagBeforeSub0 = true;
-        if (subcommands.length < 2) unknownFlagBeforeSub1 = true;
-      }
-      continue;
-    }
-    subcommands.push(a.toLowerCase());
-  }
-  return { subcommands, appFlag, configFlag, unknownFlagBeforeSub0, unknownFlagBeforeSub1 };
-}
-
 function decideFlyCommand(
   args: ReadonlyArray<string>,
   cwd: string,
   config: HostGuardsConfig,
   procFs: ProcFsReader,
+  env: NodeJS.ProcessEnv,
 ): GuardVerdict {
-  const { subcommands, appFlag, configFlag, unknownFlagBeforeSub0, unknownFlagBeforeSub1 } =
-    parseFlyArgs(args);
+  const {
+    subcommands,
+    rawPositionals,
+    appFlag,
+    configFlag,
+    unknownFlagBeforeSub0,
+    unknownFlagBeforeSub1,
+  } = parseFlyArgs(args);
   const sub0 = subcommands[0] ?? "";
   const sub1 = subcommands[1] ?? "";
   const isSecretsWrite =
@@ -263,12 +113,28 @@ function decideFlyCommand(
           ? subcommands
           : [];
   const candidateApps = new Set<string>(positionalApps);
+  const envApp = env.FLY_APP?.trim().toLowerCase() ?? "";
   if (appFlag) candidateApps.add(appFlag);
+  else if (envApp) candidateApps.add(envApp);
 
-  const candidateConfig = configFlag
+  const deployDir =
+    isDeploy && rawPositionals.length >= 2 ? NodePath.resolve(cwd, rawPositionals[1]!) : "";
+  let candidateConfig = configFlag
     ? NodePath.resolve(cwd, configFlag)
-    : NodePath.join(cwd, "fly.toml");
+    : deployDir
+      ? NodePath.join(deployDir, "fly.toml")
+      : NodePath.join(cwd, "fly.toml");
+  if (configFlag) {
+    try {
+      if (NodeFS.statSync(candidateConfig).isDirectory()) {
+        candidateConfig = NodePath.join(candidateConfig, "fly.toml");
+      }
+    } catch {
+      // Nonexistent or unreadable explicit config handled below.
+    }
+  }
 
+  let explicitConfigUnreadable = false;
   if (configFlag || NodeFS.existsSync(candidateConfig)) {
     const parsedToml = readFlyTomlAppName(candidateConfig);
     if (parsedToml.unsafe) {
@@ -277,11 +143,12 @@ function decideFlyCommand(
         reason: `host cloud guard: refusing \`fly ${sub0}\` with unsafe config symlink ${candidateConfig}.`,
       };
     }
+    explicitConfigUnreadable = Boolean(configFlag) && parsedToml.unreadable;
     if (candidateApps.size === 0 && parsedToml.app) candidateApps.add(parsedToml.app);
   }
 
   const relConfig =
-    repo && configFlag
+    repo && (configFlag || deployDir)
       ? NodePath.posix.normalize(
           NodePath.relative(safeRealpath(repo.top), safeRealpath(candidateConfig)).replace(
             /\\/g,
@@ -293,7 +160,23 @@ function decideFlyCommand(
   const matched =
     apps.find((app) => candidateApps.has(app.name)) ??
     (relConfig.length > 0 ? apps.find((app) => app.configPaths.has(relConfig)) : undefined);
-  if (!matched) return ALLOW_VERDICT;
+  if (!matched) {
+    if (
+      configFlag &&
+      candidateApps.size === 0 &&
+      (explicitConfigUnreadable || !NodeFS.existsSync(candidateConfig))
+    ) {
+      return {
+        verdict: "deny",
+        noOwnerModal: true,
+        ...(repo && repo.slug !== "?" ? { repo: repo.slug } : {}),
+        reason:
+          `host cloud preflight: refusing \`fly ${sub0}${sub1 ? ` ${sub1}` : ""}\` because config file ${candidateConfig} cannot be read.\n` +
+          "  Fix the --config path before requesting owner approval.",
+      };
+    }
+    return ALLOW_VERDICT;
+  }
 
   const isMachineRecoveryStart =
     !unknownFlagBeforeSub1 &&
@@ -429,11 +312,12 @@ export function decideCloudCli(
   cwd: string,
   config: HostGuardsConfig,
   procFs: ProcFsReader = defaultProcFs,
+  env: NodeJS.ProcessEnv = process.env,
 ): GuardVerdict {
   if (words.length === 0) return ALLOW_VERDICT;
   const base = NodePath.basename(words[0]!).toLowerCase();
   if (FLY_BINARIES.has(base)) {
-    return decideFlyCommand(words.slice(1), cwd, config, procFs);
+    return decideFlyCommand(words.slice(1), cwd, config, procFs, env);
   }
   if (base === "doppler") {
     return decideDopplerCommand(words.slice(1), cwd, config, procFs);

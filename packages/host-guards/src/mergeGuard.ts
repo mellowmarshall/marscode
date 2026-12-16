@@ -270,6 +270,7 @@ function decideGhRules(
     if (slug && isSlugInScope(slug, config)) {
       return {
         verdict: "deny",
+        repo: slug,
         reason: formatMergeRefusal(`gh pr ${words[1]} on ${slug}`, repo, config),
       };
     }
@@ -284,6 +285,7 @@ function decideGhRules(
       if (bases.includes(baseBranch)) {
         return {
           verdict: "deny",
+          repo: slug,
           reason: formatMergeRefusal(`gh pr edit --base ${baseBranch} on ${slug}`, repo, config),
         };
       }
@@ -306,10 +308,12 @@ function decideGhRules(
       };
     }
     if (!isSlugInScope(target.owner, config, target.name)) return ALLOW_VERDICT;
-    const same = here && here.slug === `${target.owner}/${target.name}` ? here : null;
+    const targetSlug = `${target.owner}/${target.name}`;
+    const same = here && here.slug === targetSlug ? here : null;
     return {
       verdict: "deny",
-      reason: formatMergeRefusal(`gh pr merge on ${target.owner}/${target.name}`, same, config),
+      repo: targetSlug,
+      reason: formatMergeRefusal(`gh pr merge on ${targetSlug}`, same, config),
     };
   }
 
@@ -330,6 +334,7 @@ function decideGhRules(
     if (targetSlug && isSlugInScope(targetSlug, config)) {
       return {
         verdict: "deny",
+        repo: targetSlug,
         reason: formatMergeRefusal(
           `gh repo sync ${targetSlug} (it moves a remote branch)`,
           null,

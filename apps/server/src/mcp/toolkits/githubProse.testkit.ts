@@ -54,7 +54,10 @@ export const layer = (boundary: GitHubBoundary = {}) => {
       },
     });
   return Layer.mergeAll(
-    McpGitHubProse.makeLayer({ exceptionsPaths: boundary.exceptionsPaths }).pipe(
+    McpGitHubProse.makeLayer({
+      exceptionsPaths: boundary.exceptionsPaths,
+      allowDenylistEnvOverride: true,
+    }).pipe(
       Layer.provide(RepositoryVisibility.layer),
       Layer.provide(
         Layer.mergeAll(
