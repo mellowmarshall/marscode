@@ -559,4 +559,21 @@ describe("services and env in a job's steps", () => {
     expect(script).toContain("sq_f='./ci.env'");
     expect(script).not.toContain("bad name");
   });
+
+  it("keeps base-declared ship_ci_service as the floor when a branch drops it from .tree-guard.conf", async () => {
+    const { fx, deps, order } = servicesJob({ postgres: { image: "postgres:17-alpine" } });
+    // Branch drops ship_ci_service=postgres from .tree-guard.conf while compose still defines postgres.
+    const baseConf = NodeFS.readFileSync(NodePath.join(fx.primary, ".tree-guard.conf"), "utf8");
+    const droppedConf = baseConf
+      .split("\n")
+      .filter((line) => !line.startsWith("ship_ci_service="))
+      .join("\n");
+    const wt = fx.worktree("feat/149-drop-service", { ".tree-guard.conf": droppedConf });
+    const id = await fx.submit(wt, "feat/149-drop-service", deps);
+
+    expect(await runJob(deps, id)).toBe("ended");
+
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+    expect(order).toEqual(["config", "up", "install", "ci", "down"]);
+  });
 });

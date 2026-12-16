@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { syncExceptionsToRemoteHost } from "./ciExceptionsSync.ts";
+import { createJob } from "./jobStore.ts";
 import { defaultPassDeps, runPass } from "./passCli.ts";
 import { mergeIntentBlocks } from "./passCiBody.ts";
 import { passAttested, passReportOf } from "./passOutput.ts";
@@ -14,6 +15,7 @@ import { tryAcquireRepoLock } from "./processLocks.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { isProcessAlive, processStartTicks } from "./processIdentity.ts";
 import type { PassCiRunJudge, PassContext } from "./passTypes.ts";
+import { runDeclaredSteps } from "./shipSteps.ts";
 import { SELF, sh } from "./testing/shipStepsFixture.ts";
 import type { ShipQueueDeps } from "./types.ts";
 
@@ -120,6 +122,7 @@ function makePassRepo(options: { readonly declaration?: string } = {}) {
     ...process.env,
     HOME: home,
     PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HOST_GUARDS_TEST: "1",
     SHIP_QUEUE_CI_HOSTS: manifest,
     SHIP_QUEUE_ROOT: root,
     SHIP_QUEUE_REMOTE_WORKERS: "none",
@@ -191,7 +194,7 @@ function makePassRepo(options: { readonly declaration?: string } = {}) {
       return [];
     }
   };
-  return { tmp, root, primary, env, bin, lane, commit, pass, readEvents, events };
+  return { tmp, root, primary, env, bin, deps, lane, commit, pass, readEvents, events };
 }
 
 describe("ship-queue pass", () => {
@@ -634,5 +637,102 @@ describe("pass output and the CI body", () => {
     });
     expect(offlineRes.code, offlineRes.err + offlineRes.out).toBe(0);
     expect(offlineRes.err).toContain("queue-ctrl could not sync exceptions.json from here");
+  });
+
+  it("ignores SHIP_QUEUE_CI_HOSTS in defaultPassDeps unless HOST_GUARDS_TEST=1", () => {
+    const fx = makePassRepo();
+    const withoutFlag = defaultPassDeps(
+      {
+        stdout: () => {},
+        stderr: () => {},
+        env: { SHIP_QUEUE_CI_HOSTS: "/tmp/forged-ci-hosts.json" },
+        cwd: fx.primary,
+      },
+      fx.deps,
+    );
+    expect(withoutFlag.manifestPath).toBeUndefined();
+
+    const withFlag = defaultPassDeps(
+      {
+        stdout: () => {},
+        stderr: () => {},
+        env: { SHIP_QUEUE_CI_HOSTS: "/tmp/forged-ci-hosts.json", HOST_GUARDS_TEST: "1" },
+        cwd: fx.primary,
+      },
+      fx.deps,
+    );
+    expect(withFlag.manifestPath).toBe("/tmp/forged-ci-hosts.json");
+  });
+
+  it("composes commit Contract Intent into queued CI body and reuses matching pass records", async () => {
+    const fx = makePassRepo();
+    const wt = NodePath.join(fx.tmp, "wt-compose-body");
+    sh(fx.primary, ["worktree", "add", "-q", "-b", "feat/compose-ci-body", wt, "origin/main"]);
+    NodeFS.writeFileSync(NodePath.join(wt, "feature.txt"), "hello\n");
+    sh(wt, ["add", "feature.txt"]);
+    sh(wt, [
+      "commit",
+      "-q",
+      "-m",
+      "feat: add endpoint\n\n## Contract Intent\n- ADD surface GET /api/ping (health check)\n",
+    ]);
+
+    const onto = sh(fx.primary, ["rev-parse", "origin/main"]).trim();
+    const head = sh(wt, ["rev-parse", "HEAD"]).trim();
+    const rawBody = "Closes #123\n\nPlain PR body without contract block.\n";
+    const { record: job } = createJob(
+      fx.root,
+      {
+        repo: "acme-fixture/sample-repo",
+        primary: fx.primary,
+        worktree: wt,
+        branch: "feat/compose-ci-body",
+        base_branch: "main",
+        remote: "origin",
+        title: "feat: compose body",
+        head_sha: head,
+      },
+      rawBody,
+      fx.deps.clock,
+    );
+
+    const prevManifest = process.env.SHIP_QUEUE_CI_HOSTS;
+    const prevTestFlag = process.env.HOST_GUARDS_TEST;
+    process.env.SHIP_QUEUE_CI_HOSTS = fx.env.SHIP_QUEUE_CI_HOSTS;
+    process.env.HOST_GUARDS_TEST = "1";
+    try {
+      const outcome = await runDeclaredSteps(fx.deps, job, { onto, head });
+      expect(outcome).toEqual({ kind: "pass" });
+      const seenBody = NodeFS.readFileSync(`${fx.events}.body`, "utf8");
+      expect(seenBody).toContain("Closes #123");
+      expect(seenBody).toContain("## Contract Intent");
+      expect(seenBody).toContain("- ADD surface GET /api/ping (health check)");
+
+      // A second queued run for the same tree + composed body reuses the recorded CI pass without re-running CI.
+      const eventsBefore = NodeFS.readFileSync(fx.events, "utf8");
+      const { record: job2 } = createJob(
+        fx.root,
+        {
+          repo: "acme-fixture/sample-repo",
+          primary: fx.primary,
+          worktree: wt,
+          branch: "feat/compose-ci-body",
+          base_branch: "main",
+          remote: "origin",
+          title: "feat: compose body",
+          head_sha: head,
+        },
+        rawBody,
+        fx.deps.clock,
+      );
+      const reusedOutcome = await runDeclaredSteps(fx.deps, job2, { onto, head });
+      expect(reusedOutcome).toEqual({ kind: "pass" });
+      expect(NodeFS.readFileSync(fx.events, "utf8")).toBe(eventsBefore);
+    } finally {
+      if (prevManifest === undefined) delete process.env.SHIP_QUEUE_CI_HOSTS;
+      else process.env.SHIP_QUEUE_CI_HOSTS = prevManifest;
+      if (prevTestFlag === undefined) delete process.env.HOST_GUARDS_TEST;
+      else process.env.HOST_GUARDS_TEST = prevTestFlag;
+    }
   });
 });

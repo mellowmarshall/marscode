@@ -1098,6 +1098,8 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     const job = makeJob(fixture, "803", "thread-anchor", sha);
     let anchoredPid = 0;
     let finishedCalls = 0;
+    let waitingDuringDeploy: string | undefined = "sentinel";
+    let deployActiveDuringDeploy: boolean | undefined;
     const stateDir = NodePath.join(fixture.root, "repos", "acme", "demo");
     const deps: ShipQueueDeps = {
       ...fixture.deps,
@@ -1116,6 +1118,9 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
         return { ok: true, env: "default", approval: signed.envelope };
       },
       onDeployChildSpawned: async ({ childPid }) => {
+        const live = readJob(fixture.root, job.id);
+        waitingDuringDeploy = live?.waiting_for;
+        deployActiveDuringDeploy = live?.deploy_active;
         await NodeFS.promises.mkdir(stateDir, { recursive: true });
         await NodeFS.promises.writeFile(NodePath.join(stateDir, "anchored.flag"), "1\n", "utf8");
         anchoredPid = childPid;
@@ -1125,6 +1130,10 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
       },
     };
     await runPostMergeSync(deps, job, 97);
+    expect(waitingDuringDeploy).toBeUndefined();
+    expect(deployActiveDuringDeploy).toBe(true);
+    expect(readJob(fixture.root, job.id)?.waiting_for).toBeUndefined();
+    expect(readJob(fixture.root, job.id)?.deploy_active).toBeUndefined();
     expect(readJob(fixture.root, job.id)?.deploy_exit).toBe(0);
     expect(anchoredPid).toBeGreaterThan(1);
     expect(finishedCalls).toBe(1);

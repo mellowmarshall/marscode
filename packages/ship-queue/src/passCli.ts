@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- `ship-queue pass`: pass records by hand (run, enter, query, report, stages, pull, outbox).
 import * as NodeOS from "node:os";
 
+import { hostsCommandManifestOverride } from "./ciHosts.ts";
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import { passFind, passReuse } from "./passFind.ts";
 import { runPassEnter } from "./passEnter.ts";
@@ -32,7 +33,7 @@ export function defaultPassDeps(io: SubcommandIo, deps: ShipQueueDeps): PassDeps
   const tickS = Number.parseInt(io.env.SHIP_QUEUE_TICK_S ?? "", 10);
   return {
     hostname: () => NodeOS.hostname(),
-    manifestPath: io.env.SHIP_QUEUE_CI_HOSTS?.trim() || undefined,
+    manifestPath: hostsCommandManifestOverride(io.env),
     runRemote: deps.runRemote ?? sshRemoteCommandRunner,
     teeRun: streamingRunner({ out: io.stdout, err: io.stderr }, true),
     execRun: streamingRunner({ out: io.stdout, err: io.stderr }, false),

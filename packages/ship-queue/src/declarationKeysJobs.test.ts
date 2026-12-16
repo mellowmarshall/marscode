@@ -663,7 +663,9 @@ describe("pass records in a job", () => {
     const bodyFile = NodePath.join(fx.tmp, "body.md");
     NodeFS.writeFileSync(bodyFile, "Closes #98\n");
     const prevManifest = process.env.SHIP_QUEUE_CI_HOSTS;
+    const prevGuardTest = process.env.HOST_GUARDS_TEST;
     process.env.SHIP_QUEUE_CI_HOSTS = manifest;
+    process.env.HOST_GUARDS_TEST = "1";
     const sshCalls: string[] = [];
     const deps: ShipQueueDeps = {
       ...fx.deps,
@@ -682,6 +684,7 @@ describe("pass records in a job", () => {
           stderr: (t) => passOut.push(t),
           env: {
             ...process.env,
+            HOST_GUARDS_TEST: "1",
             SHIP_QUEUE_CI_HOSTS: manifest,
             SHIP_QUEUE_REMOTE_WORKERS: "none",
           },
@@ -707,6 +710,8 @@ describe("pass records in a job", () => {
     } finally {
       if (prevManifest === undefined) delete process.env.SHIP_QUEUE_CI_HOSTS;
       else process.env.SHIP_QUEUE_CI_HOSTS = prevManifest;
+      if (prevGuardTest === undefined) delete process.env.HOST_GUARDS_TEST;
+      else process.env.HOST_GUARDS_TEST = prevGuardTest;
     }
   });
 

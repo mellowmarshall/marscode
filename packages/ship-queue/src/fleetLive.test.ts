@@ -180,6 +180,7 @@ function harness(options: { fleet?: boolean; worktreeRoot?: string } = {}): Harn
       HCLOUD_TOKEN: "must-not-pass",
       SHIP_QUEUE_JOB: "1234",
       SHIP_QUEUE_FETCH_RETRY_SLEEPS: "0",
+      HOST_GUARDS_TEST: "1",
       SHIP_QUEUE_CI_HOSTS: NodePath.join(base, "no-manifest.json"),
       SHIP_QUEUE_LIVE_PAGER_HOSTS: "pager-a pager-b",
       SHIP_QUEUE_LIVE_PAGE_REMOTE: "page-send",

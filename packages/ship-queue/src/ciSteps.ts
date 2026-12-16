@@ -19,6 +19,7 @@ import {
   prepareRemoteHostBeforeCi,
   resolveJobDynamicCiTools,
   secretAuthorizedDecl,
+  serviceAuthorizedDecl,
 } from "./ciStepsPrep.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import {
@@ -180,19 +181,19 @@ export async function runCiSteps(input: {
   readonly appendOutput?: boolean | undefined;
   /** A recorded or token-less merge gate: no PR body reaches the steps, here or remote. */
   readonly withholdBody?: boolean | undefined;
+  readonly bodyFile?: string | undefined;
   readonly manifestPath?: string | undefined;
 }): Promise<CiStepsOutcome> {
   const { deps, job, decl, timings } = input;
   const log = (text: string) => appendLog(deps.root, job.id, text);
-  // The services the job starts decide routing too: a host without docker never takes it.
+  const ciBodyFile = input.bodyFile ?? jobBodyPath(deps.root, job.id);
   const planned = await planCiServices({
     run: deps.run,
     worktree: input.ctx.worktree,
     tip: input.ctx.tipSha ?? "HEAD",
-    // The full `owner/name`, so two owners' repos of one name never share a project prefix.
     repo: decl.ghRepo || input.ctx.ghRepo || input.ctx.repo,
     jobId: job.id,
-    decl,
+    decl: serviceAuthorizedDecl(decl, input.baseDecl),
   });
   if (!planned.ok) {
     log(`${CI_SERVICES_HEADER}\n  ${planned.reason}; the CI did not run`);
@@ -241,7 +242,7 @@ export async function runCiSteps(input: {
   let ctx = {
     ...placed,
     ...(decl.ciEnv ? { ciEnvFile: decl.ciEnv } : {}),
-    ...(input.withholdBody ? {} : { bodyFile: jobBodyPath(deps.root, job.id) }),
+    ...(input.withholdBody ? {} : { bodyFile: ciBodyFile }),
   };
   if (placement.note) log(placement.note);
   const host = placement.kind === "remote" ? placement.host.name : placement.host;
@@ -336,9 +337,7 @@ export async function runCiSteps(input: {
               host: remoteEntry,
               decl,
               ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
-              body: input.withholdBody
-                ? ""
-                : NodeFS.readFileSync(jobBodyPath(deps.root, job.id), "utf8"),
+              body: input.withholdBody ? "" : NodeFS.readFileSync(ciBodyFile, "utf8"),
               steps,
               secrets,
               services,

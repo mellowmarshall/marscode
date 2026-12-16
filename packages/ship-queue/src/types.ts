@@ -57,6 +57,7 @@ export interface JobRecord {
   readonly thread_id?: string | undefined;
   readonly waiting_for?: JobWait | undefined;
   readonly waiting_since?: string | undefined;
+  readonly deploy_active?: boolean | undefined;
   readonly action_digest?: string | undefined;
   readonly action_kind?: "bundle" | "osv" | undefined;
   readonly action_osv_advisories?: ReadonlyArray<string> | undefined;

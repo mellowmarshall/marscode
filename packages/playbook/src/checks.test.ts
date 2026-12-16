@@ -398,4 +398,27 @@ describe("playbook check (evidence-only) on a real worktree", () => {
     expect(symlinked.requiresApproval).toBe(true);
     expect(symlinked.reasons[0]).toContain("not a regular file");
   });
+
+  it("runs declarationRatchet in runCheck when playbook.json is newly added on the branch", async () => {
+    const repo = makeFixtureRepo();
+    repo.write("src/big.ts", "export const x = 1;\n".repeat(12));
+    const base = repo.commit("base without playbook");
+
+    repo.writeJson("playbook.json", {
+      evidenceDir: ".playbook/evidence",
+      contracts: {
+        size: {
+          evidence: ".playbook/evidence/size.json",
+          maxLines: 500,
+          exceptions: [
+            { subject: "src/*", reason: "pattern scope refused by ratchet", issue: "#42" },
+          ],
+        },
+      },
+      ci: { evidence: ".playbook/evidence/ci.json", always: ["playbook"] },
+    });
+    const report = await check(repo.root, base);
+    expect(report.exitCode).toBe(1);
+    expect(statusOf(report, "ratchet")).toBe("FAIL");
+  });
 });
