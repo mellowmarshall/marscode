@@ -403,4 +403,97 @@ describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-s
     expect(readyBuild.verdict).toBe("deny");
     expect(readyBuild.noOwnerModal).toBeUndefined();
   });
+
+  it("blocks destructive fly apps/volumes/certs/ips commands, positional app names, and canonical providers.* shapes", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hg-cloud-providers-"));
+    tempDirs.push(root);
+    const top = NodeFS.realpathSync(root);
+    const repoDir = NodePath.join(top, "src", "canon-fleet");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+
+    git(repoDir, ["init", "-b", "main"]);
+    git(repoDir, ["remote", "add", "origin", "https://github.com/example-org/canon-fleet.git"]);
+
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "fleet-shape.json"),
+      JSON.stringify({
+        why: ["Canonical providers.* fleet shape fixture."],
+        apps: {
+          "canon-api": {
+            why: "Production API",
+            provider: "fly-eu",
+            environment: "production",
+            paths: { config: ["apps/api/fly.toml"] },
+          },
+        },
+        providers: {
+          "fly-eu": {
+            kind: "fly",
+            why: "Primary Fly org",
+            apps: {
+              "canon-api": { config: "apps/api/fly.toml", machines: [], volumes: [] },
+              "canon-worker": { config: "apps/worker/fly.toml", machines: [], volumes: [] },
+            },
+          },
+          vault: {
+            kind: "doppler",
+            why: "Secrets store",
+            project: "canon-secrets",
+            configs: {},
+          },
+        },
+      }),
+    );
+    git(repoDir, ["add", "-A"]);
+    git(repoDir, ["commit", "-m", "init"]);
+    git(repoDir, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    const configPath = NodePath.join(top, "host-guards.json");
+    NodeFS.writeFileSync(
+      configPath,
+      JSON.stringify({
+        cloudCliPolicy: {
+          blockDirectDopplerWrites: true,
+          blockDirectFlyDeploy: true,
+          blockDirectFlySecrets: true,
+          protectedDopplerProjects: [],
+        },
+        dataRoot: NodePath.join(top, "data"),
+        orgs: ["example-org"],
+        protectedApps: [],
+        realGh: "/usr/bin/gh",
+        realGit: "/usr/bin/git",
+        sourceRoot: NodePath.join(top, "src"),
+        stateDir: NodePath.join(top, "state"),
+      }),
+    );
+    const config = loadHostConfig({ configPath });
+
+    // Read-only subcommands stay allowed.
+    for (const allowed of [
+      ["fly", "apps", "list", "--json"],
+      ["fly", "volumes", "list", "-a", "canon-api"],
+      ["fly", "vol", "show", "vol_123", "-a", "canon-api"],
+      ["fly", "certs", "show", "api.example.test", "-a", "canon-api"],
+      ["fly", "ips", "list", "-a", "canon-api"],
+    ]) {
+      expect(decideCloudCli(allowed, repoDir, config).verdict, allowed.join(" ")).toBe("allow");
+    }
+
+    // Destructive apps/volumes/certs/ips/destroy + positional app names + Doppler providers.* denied.
+    for (const denied of [
+      ["fly", "apps", "destroy", "canon-api", "-y"],
+      ["fly", "apps", "destroy", "--", "canon-api"],
+      ["fly", "apps", "destroy", "canon-worker", "-a", "unrelated-app"],
+      ["fly", "destroy", "canon-worker"],
+      ["fly", "volumes", "destroy", "vol_123", "-a", "canon-api"],
+      ["fly", "vol", "delete", "vol_123", "-a", "canon-worker"],
+      ["fly", "certs", "delete", "api.example.test", "-a", "canon-api"],
+      ["fly", "ips", "release", "203.0.113.10", "-a", "canon-api"],
+      ["fly", "deploy", "-c", "apps/worker/fly.toml"],
+      ["doppler", "secrets", "set", "API_KEY=1", "-p", "canon-secrets", "-c", "prd"],
+    ]) {
+      expect(decideCloudCli(denied, repoDir, config).verdict, denied.join(" ")).toBe("deny");
+    }
+  });
 });

@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { HostGuardsConfig } from "./hostConfig.ts";
-import { runHardenedGit } from "./repoScope.ts";
+import { runHardenedGit, type RepoInfo } from "./repoScope.ts";
 
 const GLOBAL_VALUE_OPTS = new Set([
   "-C",
@@ -243,4 +243,100 @@ export function splitSimpleAliasArgs(raw: string): string[] {
   }
   if (cur) out.push(cur);
   return out;
+}
+
+const SAFE_FF_MERGE_FLAGS = new Set([
+  "--ff-only",
+  "-q",
+  "--quiet",
+  "-v",
+  "--verbose",
+  "--stat",
+  "-n",
+  "--no-stat",
+  "--progress",
+  "--no-progress",
+]);
+
+/**
+ * True only for a pure `git merge --ff-only <remote>/<base>` on a configured base branch with a
+ * clean tracked working tree. Rejects `--no-ff`, `--ff`, `--squash`, `-m`, extra refs, and dirty
+ * tracked trees so zero commits can be created on trunk.
+ */
+export function isSafeRemoteTrunkFastForwardMerge(
+  sub: ReadonlyArray<string>,
+  cwd: string,
+  repo: RepoInfo,
+  runEnv: NodeJS.ProcessEnv,
+  config: HostGuardsConfig,
+): boolean {
+  if (sub[0] !== "merge") return false;
+  const headBranch = repo.headBranch;
+  if (!headBranch || !repo.bases().includes(headBranch)) return false;
+
+  let sawFfOnly = false;
+  let afterEndOfOptions = false;
+  const refs: string[] = [];
+  for (const arg of sub.slice(1)) {
+    if (afterEndOfOptions) {
+      refs.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      afterEndOfOptions = true;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      if (!SAFE_FF_MERGE_FLAGS.has(arg)) return false;
+      if (arg === "--ff-only") sawFfOnly = true;
+      continue;
+    }
+    refs.push(arg);
+  }
+  if (!sawFfOnly || refs.length !== 1) return false;
+
+  const targetRef = refs[0]!;
+  const configuredRemote =
+    runHardenedGit(
+      cwd,
+      ["config", "--get", `branch.${headBranch}.remote`],
+      config,
+      runEnv,
+    )?.trim() || "origin";
+  const expectedFullRef = `refs/remotes/${configuredRemote}/${headBranch}`;
+  const isConfiguredRemoteTrunk =
+    targetRef === `${configuredRemote}/${headBranch}` ||
+    targetRef === expectedFullRef ||
+    ((targetRef === "@{u}" || targetRef === "@{upstream}") &&
+      runHardenedGit(
+        cwd,
+        ["rev-parse", "--symbolic-full-name", "-q", "@{u}"],
+        config,
+        runEnv,
+      )?.trim() === expectedFullRef);
+  if (!isConfiguredRemoteTrunk) return false;
+
+  const resolvedExpected = runHardenedGit(
+    cwd,
+    ["rev-parse", "--verify", "-q", `${expectedFullRef}^{commit}`],
+    config,
+    runEnv,
+  )?.trim();
+  if (!resolvedExpected) return false;
+
+  const resolvedTarget = runHardenedGit(
+    cwd,
+    ["rev-parse", "--verify", "-q", `${targetRef}^{commit}`],
+    config,
+    runEnv,
+  )?.trim();
+  if (!resolvedTarget || resolvedTarget !== resolvedExpected) return false;
+
+  const trackedStatus = runHardenedGit(
+    cwd,
+    ["status", "--porcelain", "--untracked-files=no"],
+    config,
+    runEnv,
+  );
+  return trackedStatus !== null && trackedStatus.trim().length === 0;
 }

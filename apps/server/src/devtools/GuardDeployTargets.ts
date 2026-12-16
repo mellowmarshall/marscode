@@ -1,4 +1,8 @@
 import type { DeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
+import {
+  parseFleetShapeTargets,
+  resolveFleetShapePathFromPlaybook,
+} from "@t3tools/guard-protocol/fleet-shape-targets";
 import type { ProcessRunner } from "@t3tools/ship-queue/types";
 
 /**
@@ -17,74 +21,27 @@ export interface DeployEnvTargetMap {
   readonly test: ReadonlyArray<string>;
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function isSafeRepoRelativePath(rel: string): boolean {
-  if (!rel || rel.startsWith("/") || /[\0\r\n]/.test(rel)) return false;
-  const parts = rel.replaceAll("\\", "/").split("/");
-  return parts.every((part) => part !== ".." && part !== ".");
-}
-
-function resolveFleetShapePathFromPlaybook(playbookText: string): string {
-  if (!playbookText.trim()) return "fleet-shape.json";
-  try {
-    const parsed = asRecord(JSON.parse(playbookText));
-    const contractsFleet = asRecord(asRecord(parsed.contracts).fleet).file;
-    if (typeof contractsFleet === "string" && isSafeRepoRelativePath(contractsFleet.trim())) {
-      return contractsFleet.trim();
-    }
-    const intentFleet = asRecord(asRecord(parsed.intent).contracts).fleet;
-    if (typeof intentFleet === "string" && isSafeRepoRelativePath(intentFleet.trim())) {
-      return intentFleet.trim();
-    }
-  } catch {
-    // Fall back to default fleet-shape.json when playbook.json cannot be parsed.
-  }
-  return "fleet-shape.json";
-}
-
 /**
  * Extracts Fly app targets partitioned into `all` and `test` (non-production) sets.
  * Returns `undefined` when the fleet shape declares zero Fly apps (non-Fly repos keep wildcard repo scope).
  */
 export function extractFleetTargetsFromJson(shapeText: string): DeployEnvTargetMap | undefined {
-  if (!shapeText.trim()) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(shapeText);
-  } catch {
-    return undefined;
-  }
-  const apps = asRecord(asRecord(parsed).apps);
+  const { flyApps } = parseFleetShapeTargets(shapeText);
+  if (flyApps.length === 0) return undefined;
+
   const allSet = new Set<string>();
   const testSet = new Set<string>();
 
-  for (const [appKey, rawApp] of Object.entries(apps)) {
-    const rec = asRecord(rawApp);
-    const flyBlock = asRecord(rec.fly);
-    const provider = typeof rec.provider === "string" ? rec.provider.trim().toLowerCase() : "";
-    const flyName =
-      typeof flyBlock.app === "string" && flyBlock.app.trim()
-        ? flyBlock.app.trim().toLowerCase()
-        : provider === "fly" && appKey.trim()
-          ? appKey.trim().toLowerCase()
-          : "";
-    if (!flyName) continue;
-
-    allSet.add(flyName);
-    const env = typeof rec.environment === "string" ? rec.environment.trim().toLowerCase() : "";
+  for (const app of flyApps) {
+    allSet.add(app.name);
+    const env = app.environment ?? "";
     const isExplicitProd = env === "production" || env === "prod";
-    const isSandbox = !isExplicitProd && (SANDBOX_ENVS.has(env) || SANDBOX_NAME_RE.test(flyName));
+    const isSandbox = !isExplicitProd && (SANDBOX_ENVS.has(env) || SANDBOX_NAME_RE.test(app.name));
     if (isSandbox) {
-      testSet.add(flyName);
+      testSet.add(app.name);
     }
   }
 
-  if (allSet.size === 0) return undefined;
   return {
     all: Array.from(allSet).toSorted(),
     test: Array.from(testSet).toSorted(),

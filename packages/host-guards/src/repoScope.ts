@@ -269,16 +269,16 @@ export function inspectRepo(
     remotes.origin = originUrls;
   }
 
-  const headRaw = runHardenedGit(top, ["symbolic-ref", "-q", "--short", "HEAD"], config, callerEnv);
-  const headBranch = headRaw?.trim() || null;
+  const headRaw = runHardenedGit(top, ["symbolic-ref", "-q", "HEAD"], config, callerEnv);
+  const headBranch = headRaw?.trim().replace(/^refs\/heads\//, "") || null;
 
   const originHeadRaw = runHardenedGit(
     top,
-    ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+    ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
     config,
     callerEnv,
   );
-  const originHead = originHeadRaw?.trim().replace(/^origin\//, "") || null;
+  const originHead = originHeadRaw?.trim().replace(/^refs\/remotes\/origin\//, "") || null;
 
   const inScope = originUrls.some((u) => isUrlInScope(u, config));
   let slug = "?";

@@ -15,6 +15,8 @@ import {
 export interface GuardVerdict {
   readonly verdict: "allow" | "deny";
   readonly reason: string;
+  /** Optional specific guard capability name (e.g. `"git-push"`) for broker grant matching. */
+  readonly guard?: string | undefined;
   /** Optional repo slug (`owner/repo`) for broker-side scoped task/deploy grant matching. */
   readonly repo?: string | undefined;
   /** Optional provider target (e.g. Fly app name, Doppler project) for task/deploy grant matching. */
@@ -313,9 +315,17 @@ export function decidePush(
   const bases = resolveProtectedBases(cwd, configs, env, config, repo, urls);
   const updates = dryRunPushUpdates(cwd, configs, env, config, args);
   const target = repo !== null && repo.inScope ? repo : null;
+  const parsedUrlSlug = urls.map(parseGithubSlug).find((s) => s !== null);
+  const repoSlug =
+    target && target.slug !== "?"
+      ? target.slug
+      : parsedUrlSlug
+        ? `${parsedUrlSlug.owner}/${parsedUrlSlug.name}`
+        : undefined;
   if (updates === null) {
     return {
       verdict: "deny",
+      ...(repoSlug ? { repo: repoSlug } : {}),
       reason: formatMergeRefusal(
         `git push to ${remote}: git could not say which refs it would move (its dry run failed), and a push to an in-scope remote is never judged blind`,
         target,
@@ -323,24 +333,8 @@ export function decidePush(
       ),
     };
   }
-  for (const update of updates) {
-    const ref = update.dstRef;
-    for (const base of bases) {
-      const baseRef = `refs/heads/${base}`;
-      if (ref === baseRef || (ref.includes("*") && globMatch(baseRef, ref))) {
-        return {
-          verdict: "deny",
-          reason: formatMergeRefusal(
-            `git push to ${remote} ${base} (the base branch)`,
-            target,
-            config,
-          ),
-        };
-      }
-    }
-  }
   const pushUrls = collectPushUrls(cwd, configs, env, config, remote);
-  return checkPushContent({
+  const contentVerdict = checkPushContent({
     cwd,
     configs,
     env,
@@ -351,4 +345,26 @@ export function decidePush(
     updates,
     options,
   });
+  if (contentVerdict.verdict === "deny") {
+    return contentVerdict;
+  }
+  for (const update of updates) {
+    const ref = update.dstRef;
+    for (const base of bases) {
+      const baseRef = `refs/heads/${base}`;
+      if (ref === baseRef || (ref.includes("*") && globMatch(baseRef, ref))) {
+        return {
+          verdict: "deny",
+          guard: "git-push",
+          ...(repoSlug ? { repo: repoSlug } : {}),
+          reason: formatMergeRefusal(
+            `git push to ${remote} ${base} (the base branch)`,
+            target,
+            config,
+          ),
+        };
+      }
+    }
+  }
+  return ALLOW_VERDICT;
 }

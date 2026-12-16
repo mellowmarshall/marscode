@@ -7,6 +7,7 @@ import {
   hasNoVerifyFlag,
   isBranchCreation,
   isCheckoutBranchOp,
+  isSafeRemoteTrunkFastForwardMerge,
   splitGitGlobals,
   splitSimpleAliasArgs,
 } from "./gitArgParse.ts";
@@ -336,7 +337,10 @@ export function decideGit(
     repo.slug !== "?" ? repo.slug.split("/").pop()! : NodePath.basename(repo.primary);
   const trunk = repo.originHead || repo.bases()[0] || "main";
 
-  if (COMMIT_CREATING_SUBS.has(name)) {
+  if (
+    COMMIT_CREATING_SUBS.has(name) &&
+    !isSafeRemoteTrunkFastForwardMerge(sub, cwd, repo, runEnv, config)
+  ) {
     if (repo.headBranch && repo.bases().includes(repo.headBranch)) {
       return {
         verdict: "deny",

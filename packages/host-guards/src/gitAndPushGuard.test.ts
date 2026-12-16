@@ -455,4 +455,97 @@ describe("gitGuard and pushGuard against real git repos", () => {
       expect(res.verdict, args.join(" ")).toBe("deny");
     }
   });
+
+  it("allows pure git merge --ff-only of remote trunk on primary main while refusing commit-creating merges", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-ff-merge-"));
+    tempDirs.push(dir);
+    const { config, primaryDir } = setupRepoFixture(dir);
+
+    // Ensure untracked files on primary do not block pure remote-trunk --ff-only merges.
+    NodeFS.writeFileSync(NodePath.join(primaryDir, "untracked.tmp"), "local\n");
+
+    for (const allowed of [
+      ["merge", "--ff-only", "origin/main"],
+      ["merge", "-q", "--ff-only", "origin/main"],
+      ["merge", "--ff-only", "--stat", "refs/remotes/origin/main"],
+      ["merge", "--ff-only", "--", "origin/main"],
+    ]) {
+      expect(decideGit(allowed, {}, primaryDir, config).verdict, allowed.join(" ")).toBe("allow");
+    }
+
+    for (const denied of [
+      ["merge", "origin/main"],
+      ["merge", "--ff-only", "--no-ff", "origin/main"],
+      ["merge", "--ff-only", "--squash", "origin/main"],
+      ["merge", "--ff-only", "-m", "nope", "origin/main"],
+      ["merge", "--ff-only", "--no-verify", "origin/main"],
+      ["merge", "--ff-only", "origin/main", "HEAD"],
+      ["merge", "--ff-only", "feat/other"],
+      ["merge", "--ff-only", "HEAD"],
+    ]) {
+      expect(decideGit(denied, {}, primaryDir, config).verdict, denied.join(" ")).toBe("deny");
+    }
+
+    // Shadowing origin/main with a tag pointing at a different commit must be denied.
+    const featureDir = NodePath.join(dir, "wt-tag-shadow");
+    runGit(primaryDir, [
+      "worktree",
+      "add",
+      "-q",
+      "-b",
+      "feat/tag-shadow",
+      featureDir,
+      "origin/main",
+    ]);
+    NodeFS.writeFileSync(NodePath.join(featureDir, "shadow.txt"), "feature\n");
+    runGit(featureDir, ["add", "shadow.txt"]);
+    runGit(featureDir, ["commit", "-q", "-m", "feature commit"]);
+    const featureSha = runGit(featureDir, ["rev-parse", "HEAD"]);
+    runGit(primaryDir, ["tag", "origin/main", featureSha]);
+    expect(decideGit(["merge", "--ff-only", "origin/main"], {}, primaryDir, config).verdict).toBe(
+      "deny",
+    );
+    // Explicit refs/remotes/origin/main still resolves to the real remote trunk commit and is allowed.
+    expect(
+      decideGit(["merge", "--ff-only", "refs/remotes/origin/main"], {}, primaryDir, config).verdict,
+    ).toBe("allow");
+    runGit(primaryDir, ["tag", "-d", "origin/main"]);
+
+    // Tracked local changes must cause --ff-only merge on trunk to be denied.
+    NodeFS.writeFileSync(NodePath.join(primaryDir, "README.md"), "dirty tracked\n");
+    expect(decideGit(["merge", "--ff-only", "origin/main"], {}, primaryDir, config).verdict).toBe(
+      "deny",
+    );
+  });
+
+  it("tags base-branch push refusals with guard git-push and repo slug, while running content scan first", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-git-push-guard-"));
+    tempDirs.push(dir);
+    const { config, worktreeDir } = setupRepoFixture(dir);
+
+    const pushVerdict = decideGit(["push", "origin", "HEAD:main"], {}, worktreeDir, config);
+    expect(pushVerdict.verdict).toBe("deny");
+    expect(pushVerdict.guard).toBe("git-push");
+    expect(pushVerdict.repo).toBe("example-org/demo-app");
+
+    // A base-branch push that touches a protected allowlist file must fail content scan first without
+    // tagging guard: "git-push", so a 30m git-push task grant cannot bypass push content scans.
+    NodeFS.writeFileSync(NodePath.join(worktreeDir, ".gitleaks.toml"), "# modified\n");
+    runGit(worktreeDir, ["add", ".gitleaks.toml"]);
+    runGit(worktreeDir, ["commit", "-q", "-m", "modify allowlist"]);
+    const contentBlockedVerdict = decideGit(
+      ["push", "origin", "HEAD:main"],
+      {},
+      worktreeDir,
+      config,
+    );
+    expect(contentBlockedVerdict.verdict).toBe("deny");
+    expect(contentBlockedVerdict.guard).toBeUndefined();
+    expect(contentBlockedVerdict.reason).toContain(".gitleaks.toml");
+
+    // Non-push refusals keep default guard ("git") so git-push task grants never unlock them.
+    const commitVerdict = decideGit(["commit", "--no-verify", "-m", "x"], {}, worktreeDir, config);
+    expect(commitVerdict.verdict).toBe("deny");
+    expect(commitVerdict.guard).toBeUndefined();
+  });
 });

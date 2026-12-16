@@ -525,31 +525,37 @@ describe("GuardTaskGrants and broker consolidation", () => {
     NodeFS.mkdirSync(worktree);
     const signingDir = NodePath.join(dir, "signing");
     const nowMs = Date.parse("2026-12-08T12:00:00.000Z");
-    const clock = { now: () => new Date(nowMs).toISOString() };
-    const job = createJob(
-      dir,
-      {
-        repo: "example-org/example-repo",
-        primary: worktree,
-        worktree,
-        branch: "deps/auto-1",
-        base_branch: "main",
-        remote: "origin",
-        title: "chore(deps): update",
-        head_sha: "a".repeat(40),
-        auto_deps: true,
-      },
-      "body\n",
-      clock,
-    );
-    const first = new GuardJobBindings({ signingStateDir: signingDir });
-    expect(
-      first.bindSystem(dir, { jobId: job.id, worktree, branch: "deps/auto-1" }, nowMs),
-    ).toEqual({ ok: true });
+    vi.useFakeTimers();
+    vi.setSystemTime(nowMs);
+    try {
+      const clock = { now: () => new Date(nowMs).toISOString() };
+      const job = createJob(
+        dir,
+        {
+          repo: "example-org/example-repo",
+          primary: worktree,
+          worktree,
+          branch: "deps/auto-1",
+          base_branch: "main",
+          remote: "origin",
+          title: "chore(deps): update",
+          head_sha: "a".repeat(40),
+          auto_deps: true,
+        },
+        "body\n",
+        clock,
+      );
+      const first = new GuardJobBindings({ signingStateDir: signingDir });
+      expect(
+        first.bindSystem(dir, { jobId: job.id, worktree, branch: "deps/auto-1" }, nowMs),
+      ).toEqual({ ok: true });
 
-    // Simulate server restart: a new GuardJobBindings instance reloads the persisted binding.
-    const reloaded = new GuardJobBindings({ signingStateDir: signingDir });
-    expect(reloaded.get(job.id, nowMs)?.threadId).toBe(SYSTEM_JOB_THREAD_ID);
+      // Simulate server restart: a new GuardJobBindings instance reloads the persisted binding.
+      const reloaded = new GuardJobBindings({ signingStateDir: signingDir });
+      expect(reloaded.get(job.id, nowMs)?.threadId).toBe(SYSTEM_JOB_THREAD_ID);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resolves a job-bound once approval without deadlocking while still blocking generic preapprovals", async () => {
@@ -731,6 +737,54 @@ describe("GuardTaskGrants and broker consolidation", () => {
       ),
     ).toBeUndefined();
     expect(selectDeployGrantTargets(undefined, "default")).toEqual([]);
+
+    // Canonical FLEET_SHAPE_SCHEMA providers.* with non-literal Fly provider key isolates test vs prod.
+    const canonicalProvidersFleet = extractFleetTargetsFromJson(
+      JSON.stringify({
+        apps: {
+          api: {
+            provider: "fly-eu",
+            environment: "production",
+            paths: { config: ["apps/api/fly.toml"] },
+          },
+          "api-staging": {
+            provider: "fly-eu",
+            environment: "staging",
+            paths: { config: ["apps/api/fly.staging.toml"] },
+          },
+        },
+        providers: {
+          "fly-eu": {
+            kind: "fly",
+            why: "EU Fly apps",
+            apps: {
+              "acme-eu-api": { config: "apps/api/fly.toml", machines: [], volumes: [] },
+              "acme-eu-preview": { config: "apps/api/fly.staging.toml", machines: [], volumes: [] },
+              "acme-eu-worker-sbx": { machines: [], volumes: [] },
+            },
+          },
+          vault: {
+            kind: "doppler",
+            why: "Secrets",
+            project: "acme",
+            configs: {},
+          },
+        },
+      }),
+    );
+    expect(canonicalProvidersFleet).toEqual({
+      all: ["acme-eu-api", "acme-eu-preview", "acme-eu-worker-sbx"],
+      test: ["acme-eu-preview", "acme-eu-worker-sbx"],
+    });
+    expect(selectDeployGrantTargets(canonicalProvidersFleet, "test")).toEqual([
+      "acme-eu-preview",
+      "acme-eu-worker-sbx",
+    ]);
+    expect(selectDeployGrantTargets(canonicalProvidersFleet, "prod")).toEqual([
+      "acme-eu-api",
+      "acme-eu-preview",
+      "acme-eu-worker-sbx",
+    ]);
 
     const alive = new Set<number>([8000, 9001, 9002, 9101, 9102]);
     const tasks = new GuardTaskGrants({

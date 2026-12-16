@@ -38,6 +38,10 @@
       "types": "./src/digests.ts",
       "import": "./src/digests.ts"
     },
+    "./fleet-shape-targets": {
+      "types": "./src/fleetShapeTargets.ts",
+      "import": "./src/fleetShapeTargets.ts"
+    },
     "./plan": {
       "types": "./src/plan.ts",
       "import": "./src/plan.ts"

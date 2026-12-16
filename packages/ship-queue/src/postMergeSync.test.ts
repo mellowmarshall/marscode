@@ -697,4 +697,44 @@ describe("ship-queue version subcommand and marscode-sync.ts", () => {
     expect(fixture.markers(id)).toContain("SYNC_EXIT=1");
     expect(readLog(fixture.root, id)).toContain("refusing to sync stale");
   });
+
+  it("fast-forwards primary checkout despite untracked files and logs when skipped for tracked edits", async () => {
+    const fixture = makePostMergeFixture({
+      confText: "ship_repo=sync-repo\n",
+    });
+
+    // Place an untracked file in the primary checkout (e.g. local hook file).
+    NodeFS.mkdirSync(NodePath.join(fixture.primary, ".githooks"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(fixture.primary, ".githooks", "pre-push"),
+      "#!/bin/sh\nexit 0\n",
+    );
+
+    const wt1 = fixture.makeWorktree("feat/untracked-ff", { "ff1.txt": "first\n" });
+    const id1 = await fixture.submitOk(wt1, "feat/untracked-ff");
+    const unwatch1 = registerWatcher(fixture.root, id1, SELF);
+    try {
+      expect(await runJob(fixture.deps, id1)).toBe("ended");
+    } finally {
+      unwatch1();
+    }
+
+    const originMain1 = gitSync(fixture.primary, ["rev-parse", "origin/main"]);
+    expect(gitSync(fixture.primary, ["rev-parse", "HEAD"])).toBe(originMain1);
+    expect(NodeFS.existsSync(NodePath.join(fixture.primary, "ff1.txt"))).toBe(true);
+
+    // Tracked local modification must skip fast-forward and record the reason in the job log.
+    NodeFS.writeFileSync(NodePath.join(fixture.primary, "README.md"), "# dirty tracked\n");
+    const wt2 = fixture.makeWorktree("feat/tracked-skip", { "ff2.txt": "second\n" });
+    const id2 = await fixture.submitOk(wt2, "feat/tracked-skip");
+    const unwatch2 = registerWatcher(fixture.root, id2, SELF);
+    try {
+      expect(await runJob(fixture.deps, id2)).toBe("ended");
+    } finally {
+      unwatch2();
+    }
+
+    expect(gitSync(fixture.primary, ["rev-parse", "HEAD"])).toBe(originMain1);
+    expect(readLog(fixture.root, id2)).toContain("not fast-forwarded: tracked changes present");
+  });
 });
