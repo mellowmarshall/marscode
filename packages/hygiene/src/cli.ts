@@ -37,6 +37,8 @@ export interface CliIo {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly readStdin: () => string;
   readonly textGuard: () => boolean;
+  /** Programmatic test-only flag allowing denylist env overrides. Never enabled in DEFAULT_IO. */
+  readonly allowDenylistEnvOverride?: boolean | undefined;
 }
 
 const DEFAULT_IO: CliIo = {
@@ -70,7 +72,9 @@ type DenylistUse =
 
 function useDenylist(io: CliIo, publicOnly: boolean): DenylistUse {
   if (publicOnly) return { kind: "rules", rules: null };
-  const load = loadDenylist(io.env);
+  const load = loadDenylist(io.env, {
+    allowEnvOverride: io.allowDenylistEnvOverride === true,
+  });
   if (load.kind === "loaded") return { kind: "rules", rules: load.rules };
   const shown = displayPath(load.path, io.env);
   if (load.kind === "invalid") {

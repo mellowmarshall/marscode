@@ -20,12 +20,14 @@ const call = (overrides: Partial<ObservedMessage>): ObservedMessage => ({
 const noOwnNames = new Set<string>();
 
 describe("monitorMatchRules", () => {
-  it("watches method calls on every Secret Service interface", () => {
+  it("watches method calls on every Secret Service interface plus interface-less service/path calls", () => {
     expect(monitorMatchRules()).toEqual([
       "type='method_call',interface='org.freedesktop.Secret.Service'",
       "type='method_call',interface='org.freedesktop.Secret.Collection'",
       "type='method_call',interface='org.freedesktop.Secret.Item'",
       "type='method_call',interface='org.freedesktop.Secret.Session'",
+      "type='method_call',destination='org.freedesktop.secrets'",
+      "type='method_call',path_namespace='/org/freedesktop/secrets'",
     ]);
   });
 });
@@ -105,6 +107,77 @@ describe("classifySecretMessage", () => {
       interface: "org.freedesktop.Secret.Item",
       paths: ["/org/freedesktop/secrets/collection/login/42"],
     });
+  });
+
+  it("classifies interface-less calls targeting org.freedesktop.secrets or /org/freedesktop/secrets", () => {
+    expect(
+      classifySecretMessage(
+        call({
+          interface: undefined,
+          destination: "org.freedesktop.secrets",
+          member: "GetSecrets",
+          body: [["/org/freedesktop/secrets/collection/login/9"]],
+        }),
+        noOwnNames,
+      ),
+    ).toEqual({
+      kind: "getSecrets",
+      sender: ":1.42",
+      interface: "org.freedesktop.Secret.Service",
+      paths: ["/org/freedesktop/secrets/collection/login/9"],
+    });
+    expect(
+      classifySecretMessage(
+        call({
+          interface: undefined,
+          path: "/org/freedesktop/secrets/collection/login/9",
+          member: "GetSecret",
+          body: ["/org/freedesktop/secrets/session/s1"],
+        }),
+        noOwnNames,
+      ),
+    ).toEqual({
+      kind: "getSecrets",
+      sender: ":1.42",
+      interface: "org.freedesktop.Secret.Item",
+      paths: ["/org/freedesktop/secrets/collection/login/9"],
+    });
+    expect(
+      classifySecretMessage(
+        call({
+          interface: undefined,
+          destination: "org.freedesktop.secrets",
+          member: "OpenSession",
+        }),
+        noOwnNames,
+      ),
+    ).toEqual({ kind: "routine", sender: ":1.42" });
+    expect(
+      classifySecretMessage(
+        call({
+          interface: undefined,
+          destination: "org.freedesktop.secrets",
+          member: "SearchItems",
+        }),
+        noOwnNames,
+      ),
+    ).toEqual({
+      kind: "audit",
+      sender: ":1.42",
+      interface: "org.freedesktop.Secret.Service",
+      member: "SearchItems",
+    });
+    expect(
+      classifySecretMessage(
+        call({
+          interface: undefined,
+          destination: "org.freedesktop.secrets",
+          sender: ":1.7",
+          member: "GetSecrets",
+        }),
+        new Set([":1.7"]),
+      ),
+    ).toBeNull();
   });
 });
 

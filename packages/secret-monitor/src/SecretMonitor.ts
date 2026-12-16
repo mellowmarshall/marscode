@@ -187,6 +187,7 @@ export const startSecretMonitor = Effect.fn("SecretMonitor.start")(function* (
         interface: message.interface,
         member: message.member,
         sender: message.sender,
+        destination: message.destination,
         path: message.path,
         body: message.body,
       },

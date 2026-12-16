@@ -39,6 +39,8 @@ export interface GhTextGuardOptions extends TextReadOptions {
   readonly testMode?: boolean | undefined;
   /** Programmatic test-only exceptions.json paths override. */
   readonly exceptionsPaths?: ReadonlyArray<string> | undefined;
+  /** Programmatic test-only denylist file path override. */
+  readonly denylistPath?: string | undefined;
   readonly gitleaksBin?: string | null | undefined;
 }
 
@@ -287,7 +289,10 @@ function judgePosted(
   }
   const secretVerdict = scanPostedSecrets(tool, posted, options, where);
   if (secretVerdict.verdict === "deny") return secretVerdict;
-  const denylist = loadDenylist(options.env);
+  const denylist = loadDenylist(options.env, {
+    allowEnvOverride: options.testMode === true,
+    path: options.denylistPath,
+  });
   if (denylist.kind !== "loaded") {
     const repoDesc = isPrivateVisibility(visibility)
       ? "a hygiene-enforced private repo"

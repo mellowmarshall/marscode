@@ -495,5 +495,61 @@ describe("decideCloudCli read-only fly subcommands and flat provider=fly fleet-s
     ]) {
       expect(decideCloudCli(denied, repoDir, config).verdict, denied.join(" ")).toBe("deny");
     }
+
+    // FLY_APP env var, attached -a/-c flags, directory -c, positional deploy <dir> (preserving case), and unreadable explicit -c.
+    NodeFS.mkdirSync(NodePath.join(repoDir, "Apps", "Api"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "Apps", "Api", "fly.toml"),
+      'app = "canon-api"\n',
+      "utf8",
+    );
+    expect(
+      decideCloudCli(["fly", "m", "destroy", "m1"], repoDir, config, undefined, {
+        FLY_APP: "canon-api",
+      }).verdict,
+    ).toBe("deny");
+    expect(decideCloudCli(["fly", "deploy", "-acanon-api"], repoDir, config).verdict).toBe("deny");
+    expect(decideCloudCli(["fly", "deploy", "-cApps/Api/fly.toml"], repoDir, config).verdict).toBe(
+      "deny",
+    );
+    expect(decideCloudCli(["fly", "deploy", "-c", "Apps/Api"], repoDir, config).verdict).toBe(
+      "deny",
+    );
+    expect(decideCloudCli(["fly", "deploy", "Apps/Api"], repoDir, config).verdict).toBe("deny");
+    expect(
+      decideCloudCli(["fly", "deploy", "--build-arg", "K=V", "Apps/Api"], repoDir, config).verdict,
+    ).toBe("deny");
+    expect(
+      decideCloudCli(["fly", "deploy", "Apps/Api", "--wait-timeout", "5m"], repoDir, config)
+        .verdict,
+    ).toBe("deny");
+    expect(
+      decideCloudCli(
+        ["fly", "deploy", "--build-arg", "K=V"],
+        NodePath.join(repoDir, "Apps", "Api"),
+        config,
+      ).verdict,
+    ).toBe("deny");
+    // Explicit -a overrides FLY_APP when targeting an unprotected app.
+    expect(
+      decideCloudCli(
+        ["fly", "m", "destroy", "m1", "-a", "unprotected"],
+        repoDir,
+        config,
+        undefined,
+        {
+          FLY_APP: "canon-api",
+        },
+      ).verdict,
+    ).toBe("allow");
+    // Missing explicit -c without an app flag fails closed as preflight (noOwnerModal).
+    const missingCfg = decideCloudCli(
+      ["fly", "deploy", "-c", "nonexistent/fly.toml"],
+      repoDir,
+      config,
+    );
+    expect(missingCfg.verdict).toBe("deny");
+    expect(missingCfg.noOwnerModal).toBe(true);
+    expect(missingCfg.reason).toContain("host cloud preflight");
   });
 });

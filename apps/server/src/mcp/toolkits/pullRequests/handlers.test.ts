@@ -1848,13 +1848,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         });
         yield* harness.call("pull_request_review", {
           verdict: "request-changes",
-          body: [
-            "Two things.",
-            "",
-            "Co-authored-by: Thread <thread@agents.local>",
-            "Agent Session: provider-session-1",
-            `Agent Thread: ${THREAD_ID}`,
-          ].join("\n"),
+          body: "Two things.",
           comments: [
             { path: "b.ts", line: 10, startLine: 9, body: "Why?" },
             { path: "a.ts", line: 1, side: "old", body: "Keep this." },
@@ -1865,7 +1859,13 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           {
             number: 42,
             verdict: "request-changes",
-            body: "Two things.",
+            body: [
+              "Two things.",
+              "",
+              "Co-authored-by: Thread <thread@agents.local>",
+              "Agent Session: provider-session-1",
+              `Agent Thread: ${THREAD_ID}`,
+            ].join("\n"),
             comments: [
               {
                 path: "b.ts",

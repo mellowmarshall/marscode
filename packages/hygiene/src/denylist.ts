@@ -11,19 +11,48 @@ import { HYGIENE_CLASSES, type HygieneClass } from "./hygieneCatalog.ts";
 import type { DenylistLoad, DenyRule } from "./hygieneTypes.ts";
 
 const CLASS_IDS: ReadonlySet<string> = new Set(HYGIENE_CLASSES);
+const MAX_DENYLIST_BYTES = 512 * 1024;
 
-export function denylistPath(env: Readonly<Record<string, string | undefined>>): string {
-  const explicit = env.MARSCODE_HYGIENE_DENYLIST?.trim();
-  if (explicit) return explicit;
-  const home = env.HOME?.trim() || NodeOS.homedir();
-  const config = env.XDG_CONFIG_HOME?.trim() || NodePath.join(home, ".config");
-  return NodePath.join(config, "marscode", "public-hygiene.denylist");
+export interface LoadDenylistOptions {
+  /** Programmatic test-only flag allowing MARSCODE_HYGIENE_DENYLIST/HOME/XDG_CONFIG_HOME overrides. Never enabled in production. */
+  readonly allowEnvOverride?: boolean | undefined;
+  /** Explicit file path override (programmatic tests only). */
+  readonly path?: string | undefined;
+}
+
+function canonicalHomeDir(): string {
+  try {
+    const dir = NodeOS.userInfo().homedir;
+    if (dir && dir.trim()) return dir.trim();
+  } catch {
+    // Fall back to NodeOS.homedir when passwd lookup is unavailable.
+  }
+  return NodeOS.homedir();
+}
+
+export function denylistPath(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  options?: LoadDenylistOptions,
+): string {
+  if (options?.path?.trim()) return options.path.trim();
+  if (options?.allowEnvOverride === true) {
+    const explicit = env.MARSCODE_HYGIENE_DENYLIST?.trim();
+    if (explicit) return explicit;
+    const home = env.HOME?.trim() || canonicalHomeDir();
+    const config = env.XDG_CONFIG_HOME?.trim() || NodePath.join(home, ".config");
+    return NodePath.join(config, "marscode", "public-hygiene.denylist");
+  }
+  const home = canonicalHomeDir();
+  return NodePath.join(home, ".config", "marscode", "public-hygiene.denylist");
 }
 
 /** A path safe to print: the home directory (which names the owner) becomes `~`. */
 export function displayPath(path: string, env: Readonly<Record<string, string | undefined>>) {
-  const home = env.HOME?.trim() || NodeOS.homedir();
-  return home && path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
+  const homes = [canonicalHomeDir(), env.HOME?.trim()].filter((h): h is string => Boolean(h));
+  for (const home of homes) {
+    if (path.startsWith(`${home}/`)) return `~/${path.slice(home.length + 1)}`;
+  }
+  return path;
 }
 
 type ParseResult =
@@ -56,20 +85,35 @@ export function parseDenylist(text: string): ParseResult {
 
 export function loadDenylist(
   env: Readonly<Record<string, string | undefined>> = process.env,
+  options?: LoadDenylistOptions,
 ): DenylistLoad {
-  const path = denylistPath(env);
-  let stat: NodeFS.Stats;
+  const path = denylistPath(env, options);
+  const openFlags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
+  let fd: number;
   try {
-    stat = NodeFS.statSync(path);
-  } catch {
-    return { kind: "missing", path };
+    fd = NodeFS.openSync(path, openFlags);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing", path };
+    return { kind: "invalid", path, line: 0 };
   }
-  if (!stat.isFile() || (stat.mode & 0o077) !== 0) return { kind: "invalid", path, line: 0 };
   let text: string;
   try {
-    text = NodeFS.readFileSync(path, "utf8");
+    const stat = NodeFS.fstatSync(fd);
+    const wrongOwner = typeof process.getuid === "function" && stat.uid !== process.getuid();
+    if (
+      !stat.isFile() ||
+      (stat.mode & 0o077) !== 0 ||
+      wrongOwner ||
+      stat.size > MAX_DENYLIST_BYTES
+    ) {
+      return { kind: "invalid", path, line: 0 };
+    }
+    text = NodeFS.readFileSync(fd, "utf8");
   } catch {
     return { kind: "invalid", path, line: 0 };
+  } finally {
+    NodeFS.closeSync(fd);
   }
   const parsed = parseDenylist(text);
   return parsed.kind === "loaded" ? parsed : { kind: "invalid", path, line: parsed.line };

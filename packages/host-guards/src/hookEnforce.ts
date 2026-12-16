@@ -125,7 +125,7 @@ export async function enforceDirectGuard(
 
   const ruleVerdict: GuardVerdict =
     tool === "git"
-      ? decideGit(args, env, cwd, runtime.config, { procFs })
+      ? decideGit(args, env, cwd, runtime.config, { procFs, testMode: runtime.testMode })
       : decideGh(args, cwd, runtime.config, { procFs, env });
   const verdict =
     tool === "gh" && ruleVerdict.verdict === "allow"

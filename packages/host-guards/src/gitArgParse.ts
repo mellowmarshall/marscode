@@ -340,3 +340,123 @@ export function isSafeRemoteTrunkFastForwardMerge(
   );
   return trackedStatus !== null && trackedStatus.trim().length === 0;
 }
+
+const SAFE_FF_PULL_FLAGS = new Set([
+  "--ff-only",
+  "-q",
+  "--quiet",
+  "-v",
+  "--verbose",
+  "-n",
+  "--no-stat",
+  "--progress",
+  "--no-progress",
+  "--no-tags",
+  "--tags",
+  "-p",
+  "--prune",
+  "--no-rebase",
+  "--rebase=false",
+  "--no-autostash",
+  "--no-edit",
+]);
+
+const RECOVERY_ABORT_SUBS = new Set(["merge", "rebase", "cherry-pick", "revert", "am"]);
+
+/** True for pure recovery `--abort` commands that discard an in-progress conflict without creating commits. */
+export function isSafeRecoveryAbort(sub: ReadonlyArray<string>): boolean {
+  const name = sub[0];
+  if (!name || !RECOVERY_ABORT_SUBS.has(name)) return false;
+  let sawAbort = false;
+  for (const arg of sub.slice(1)) {
+    if (arg === "--abort") {
+      sawAbort = true;
+      continue;
+    }
+    if (arg === "-q" || arg === "--quiet") continue;
+    return false;
+  }
+  return sawAbort;
+}
+
+/**
+ * True only for a pure `git pull --ff-only` (implicit upstream or explicit `<remote> [refs/heads/]<base>`)
+ * on a configured base branch with a clean tracked working tree. Rejects `--rebase`, `--no-ff`,
+ * `--squash`, `--autostash`, non-base targets, and dirty tracked trees.
+ */
+function hasGitConfigOverride(configs: ReadonlyArray<string>, runEnv: NodeJS.ProcessEnv): boolean {
+  if (configs.length > 0) return true;
+  for (const [key, value] of Object.entries(runEnv)) {
+    if ((key === "GIT_CONFIG" || key.startsWith("GIT_CONFIG_")) && value && value.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isSafeRemoteTrunkFastForwardPull(
+  sub: ReadonlyArray<string>,
+  configs: ReadonlyArray<string>,
+  cwd: string,
+  repo: RepoInfo,
+  runEnv: NodeJS.ProcessEnv,
+  config: HostGuardsConfig,
+): boolean {
+  if (sub[0] !== "pull") return false;
+  if (hasGitConfigOverride(configs, runEnv)) return false;
+  const headBranch = repo.headBranch;
+  if (!headBranch || !repo.bases().includes(headBranch)) return false;
+
+  let sawFfOnly = false;
+  let afterEndOfOptions = false;
+  const positionals: string[] = [];
+  for (const arg of sub.slice(1)) {
+    if (afterEndOfOptions) {
+      positionals.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      afterEndOfOptions = true;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      if (!SAFE_FF_PULL_FLAGS.has(arg)) return false;
+      if (arg === "--ff-only") sawFfOnly = true;
+      continue;
+    }
+    positionals.push(arg);
+  }
+  if (!sawFfOnly || positionals.length > 2) return false;
+
+  const configuredRemote =
+    runHardenedGit(
+      cwd,
+      ["config", "--get", `branch.${headBranch}.remote`],
+      config,
+      runEnv,
+    )?.trim() || "origin";
+  const expectedMergeRef = `refs/heads/${headBranch}`;
+  if (positionals.length <= 1) {
+    if (positionals.length === 1 && positionals[0] !== configuredRemote) return false;
+    const mergeRefsRaw =
+      runHardenedGit(cwd, ["config", "--get-all", `branch.${headBranch}.merge`], config, runEnv) ??
+      "";
+    const mergeRefs = mergeRefsRaw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (mergeRefs.length !== 1 || mergeRefs[0] !== expectedMergeRef) return false;
+  } else {
+    const [remoteArg, refArg] = positionals;
+    if (remoteArg !== configuredRemote) return false;
+    if (refArg !== expectedMergeRef) return false;
+  }
+
+  const trackedStatus = runHardenedGit(
+    cwd,
+    ["status", "--porcelain", "--untracked-files=no"],
+    config,
+    runEnv,
+  );
+  return trackedStatus !== null && trackedStatus.trim().length === 0;
+}

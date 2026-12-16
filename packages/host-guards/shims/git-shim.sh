@@ -19,11 +19,28 @@ fi
 
 git_shim_ask=0
 git_shim_cfg=0
+git_shim_cfg_unsafe=0
+git_shim_eoo=0
 git_shim_sub=""
 git_shim_sub2=""
 git_shim_cwd="$PWD"
 
-[ -z "${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}${GIT_CONFIG_GLOBAL:-}${GIT_CONFIG_SYSTEM:-}" ] || git_shim_cfg=1
+if [ -n "${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}" ]; then
+  git_shim_cfg=1
+  git_shim_cfg_unsafe=1
+fi
+if [ -n "${GIT_CONFIG_GLOBAL:-}" ] && [ "${GIT_CONFIG_GLOBAL}" != "/dev/null" ]; then
+  git_shim_cfg=1
+  git_shim_cfg_unsafe=1
+elif [ -n "${GIT_CONFIG_GLOBAL:-}" ]; then
+  git_shim_cfg=1
+fi
+if [ -n "${GIT_CONFIG_SYSTEM:-}" ] && [ "${GIT_CONFIG_SYSTEM}" != "/dev/null" ]; then
+  git_shim_cfg=1
+  git_shim_cfg_unsafe=1
+elif [ -n "${GIT_CONFIG_SYSTEM:-}" ]; then
+  git_shim_cfg=1
+fi
 
 git_shim_args=("$@")
 git_shim_i=0
@@ -31,8 +48,18 @@ while [ "$git_shim_i" -lt "$#" ]; do
   git_shim_a="${git_shim_args[git_shim_i]}"
   if [ -z "$git_shim_sub" ]; then
     case "$git_shim_a" in
-      -c|--config-env)
+      -c)
         git_shim_cfg=1
+        git_shim_i=$((git_shim_i + 1))
+        git_shim_pair="${git_shim_args[git_shim_i]:-}"
+        case "$(printf '%s' "$git_shim_pair" | tr '[:upper:]' '[:lower:]')" in
+          core.fsmonitor=|core.hookspath=/dev/null) ;;
+          *) git_shim_cfg_unsafe=1 ;;
+        esac
+        ;;
+      --config-env)
+        git_shim_cfg=1
+        git_shim_cfg_unsafe=1
         git_shim_i=$((git_shim_i + 1))
         ;;
       -C)
@@ -45,29 +72,39 @@ while [ "$git_shim_i" -lt "$#" ]; do
       --git-dir|--work-tree|--namespace|--super-prefix|--attr-source|--list-cmds|--exec-path)
         git_shim_i=$((git_shim_i + 1))
         ;;
-      -c*|--config-env=*)
+      -c*)
         git_shim_cfg=1
+        git_shim_pair="${git_shim_a#-c}"
+        case "$(printf '%s' "$git_shim_pair" | tr '[:upper:]' '[:lower:]')" in
+          core.fsmonitor=|core.hookspath=/dev/null) ;;
+          *) git_shim_cfg_unsafe=1 ;;
+        esac
+        ;;
+      --config-env=*)
+        git_shim_cfg=1
+        git_shim_cfg_unsafe=1
         ;;
       -*) ;;
       *)
         git_shim_sub="$git_shim_a"
+        [ "$git_shim_cfg_unsafe" = 0 ] || git_shim_ask=1
         case "$git_shim_sub" in
           status|log|diff|show|rev-parse|rev-list|ls-files|ls-tree|ls-remote|cat-file|for-each-ref|show-ref|\
-          symbolic-ref|describe|blame|annotate|grep|shortlog|tag|restore|reset|add|rm|mv|\
-          fetch|init|remote|merge-base|name-rev|hash-object|update-index|write-tree|read-tree|\
-          commit-tree|update-ref|reflog|prune|fsck|count-objects|var|help|version|bisect|clean|archive|\
-          format-patch|diff-tree|diff-index|diff-files|cherry|show-branch|whatchanged|apply|notes|submodule|\
-          sparse-checkout|check-ignore|check-attr|check-ref-format|mktree|mktag|verify-commit|\
-          verify-tag|interpret-trailers|column|credential|rerere|range-diff|bundle|stripspace|unpack-objects|\
-          pack-objects|index-pack|get-tar-commit-id|merge-file|merge-tree|patch-id|replace|repack|fast-export) ;;
-          commit|checkout|switch|merge|cherry-pick|revert|am|push|stash|send-pack|http-push|subtree)
-            git_shim_ask=1
-            ;;
-          worktree) ;;
-          branch|rebase|pull|clone|gc|maintenance)
+          symbolic-ref|describe|blame|annotate|grep|shortlog|merge-base|name-rev|hash-object|\
+          reflog|fsck|count-objects|var|help|version|format-patch|diff-tree|diff-index|diff-files|\
+          cherry|show-branch|whatchanged|check-ignore|check-attr|check-ref-format|verify-commit|\
+          verify-tag|range-diff|merge-tree|patch-id) ;;
+          remote) ;;
+          tag|restore|reset|add|rm|mv|fetch|init|update-index|write-tree|read-tree|commit-tree|\
+          update-ref|prune|bisect|clean|archive|apply|notes|submodule|sparse-checkout|mktree|\
+          mktag|interpret-trailers|column|credential|rerere|bundle|stripspace|unpack-objects|\
+          pack-objects|index-pack|get-tar-commit-id|merge-file|replace|repack|fast-export|\
+          worktree|branch|clone|gc|maintenance|config)
             [ "$git_shim_cfg" = 0 ] || git_shim_ask=1
             ;;
-          config) ;;
+          commit|checkout|switch|merge|pull|rebase|cherry-pick|revert|am|push|stash|send-pack|http-push|subtree)
+            git_shim_ask=1
+            ;;
           *)
             git_shim_ask=1
             ;;
@@ -75,41 +112,64 @@ while [ "$git_shim_i" -lt "$#" ]; do
         ;;
     esac
   else
-    if [ -z "$git_shim_sub2" ] && [[ "$git_shim_a" != -* ]]; then
+    if [ "$git_shim_eoo" = 0 ] && [ "$git_shim_a" = "--" ]; then
+      git_shim_eoo=1
+      git_shim_i=$((git_shim_i + 1))
+      continue
+    fi
+    if [ -z "$git_shim_sub2" ] && { [ "$git_shim_eoo" = 1 ] || [[ "$git_shim_a" != -* ]]; }; then
       git_shim_sub2="$git_shim_a"
+    fi
+    if [ "$git_shim_sub" = "remote" ] && [ "$git_shim_cfg" = 1 ]; then
+      case "$git_shim_sub2" in
+        ""|get-url|show) ;;
+        *) git_shim_ask=1 ;;
+      esac
     fi
     if [ "$git_shim_sub" = "worktree" ] && [ "$git_shim_sub2" = "add" ]; then
       git_shim_ask=1
     fi
     if [ "$git_shim_sub" = "branch" ]; then
-      case "$git_shim_a" in
-        -a|--all|-r|--remotes|-l|--list|--show-current|-v|-vv|--merged|--no-merged|--contains|--no-contains|\
-        --contains=*|--no-contains=*|--merged=*|--no-merged=*|--sort=*|--format=*) ;;
-        *) git_shim_ask=1 ;;
-      esac
+      if [ "$git_shim_eoo" = 1 ]; then
+        git_shim_ask=1
+      else
+        case "$git_shim_a" in
+          -a|--all|-r|--remotes|-l|--list|--show-current|-v|-vv|--merged|--no-merged|--contains|--no-contains|\
+          --contains=*|--no-contains=*|--merged=*|--no-merged=*|--sort=*|--format=*) ;;
+          *) git_shim_ask=1 ;;
+        esac
+      fi
     fi
     if [ "$git_shim_sub" = "config" ]; then
       git_shim_lc="$(printf '%s' "$git_shim_a" | tr '[:upper:]' '[:lower:]')"
       case "$git_shim_lc" in
-        core.hookspath|include.path|includeif.*|rename-section|remove-section|edit|--rename-section*|--remove-section*|--edit|--ed|--edi|--ren*|--rem*|-e)
+        core.hookspath|include.path|includeif.*|rename-section|remove-section|edit)
           git_shim_ask=1
           ;;
-        -[a-z]*)
-          case "$git_shim_a" in
-            -*e*) git_shim_ask=1 ;;
-          esac
+      esac
+      if [ "$git_shim_eoo" = 0 ]; then
+        case "$git_shim_lc" in
+          --rename-section*|--remove-section*|--edit|--ed|--edi|--ren*|--rem*|-e)
+            git_shim_ask=1
+            ;;
+          -[a-z]*)
+            case "$git_shim_a" in
+              -*e*) git_shim_ask=1 ;;
+            esac
+            ;;
+        esac
+      fi
+    fi
+    if [ "$git_shim_eoo" = 0 ]; then
+      case "$git_shim_a" in
+        --no-v*) [ "${#git_shim_a}" -lt 6 ] || git_shim_ask=1 ;;
+        -[A-Za-z]*)
+          if [ "$git_shim_sub" = "commit" ]; then
+            case "$git_shim_a" in *n*) git_shim_ask=1 ;; esac
+          fi
           ;;
       esac
     fi
-    case "$git_shim_a" in
-      --) break ;;
-      --no-v*) [ "${#git_shim_a}" -lt 6 ] || git_shim_ask=1 ;;
-      -[A-Za-z]*)
-        if [ "$git_shim_sub" = "commit" ]; then
-          case "$git_shim_a" in *n*) git_shim_ask=1 ;; esac
-        fi
-        ;;
-    esac
   fi
   git_shim_i=$((git_shim_i + 1))
 done

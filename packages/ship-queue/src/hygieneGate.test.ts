@@ -79,7 +79,7 @@ function gate(
   return scannerHygieneGate(
     runner(visibility),
     env ?? { MARSCODE_HYGIENE_DENYLIST: denyFile, HOME: "/home/dev" },
-    exceptionsPaths ? { exceptionsPaths } : undefined,
+    { allowEnvOverride: true, ...(exceptionsPaths ? { exceptionsPaths } : {}) },
   );
 }
 
@@ -257,11 +257,10 @@ describe("scannerCommentHygieneGate and PR comment enforcement", () => {
       guard: { inspect: () => undefined, check: async () => ({ ok: true }) },
       secretScan: async () => [],
       hygieneScan: async () => ({ kind: "pass", log: "clean" }),
-      commentHygieneScan: scannerCommentHygieneGate(
-        procRunner,
-        env,
-        exceptionsPaths ? { exceptionsPaths } : undefined,
-      ),
+      commentHygieneScan: scannerCommentHygieneGate(procRunner, env, {
+        allowEnvOverride: true,
+        ...(exceptionsPaths ? { exceptionsPaths } : {}),
+      }),
       clock: { now: () => "2026-01-01T00:00:00.000Z" },
       isProcessAlive: () => true,
       self: { pid: process.pid, startTicks: "0" },

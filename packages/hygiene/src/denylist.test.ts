@@ -22,14 +22,28 @@ function tempDenylist(text: string, mode = 0o600): string {
 }
 
 describe("denylist path", () => {
-  it("prefers the explicit variable, then XDG_CONFIG_HOME, then ~/.config", () => {
-    expect(denylistPath({ MARSCODE_HYGIENE_DENYLIST: "/x/deny", HOME: "/home/dev" })).toBe(
-      "/x/deny",
-    );
-    expect(denylistPath({ XDG_CONFIG_HOME: "/cfg", HOME: "/home/dev" })).toBe(
-      "/cfg/marscode/public-hygiene.denylist",
-    );
-    expect(denylistPath({ HOME: "/home/dev" })).toBe(
+  it("ignores caller env overrides unless allowEnvOverride is enabled", () => {
+    const prodPath = denylistPath({
+      MARSCODE_HYGIENE_DENYLIST: "/tmp/forged-empty",
+      XDG_CONFIG_HOME: "/tmp/forged-cfg",
+      HOME: "/tmp/forged-home",
+    });
+    expect(prodPath.endsWith("/.config/marscode/public-hygiene.denylist")).toBe(true);
+    expect(prodPath).not.toContain("/tmp/forged-");
+  });
+
+  it("prefers explicit path option, then env overrides when allowEnvOverride is true", () => {
+    expect(denylistPath({}, { path: "/explicit/deny" })).toBe("/explicit/deny");
+    expect(
+      denylistPath(
+        { MARSCODE_HYGIENE_DENYLIST: "/x/deny", HOME: "/home/dev" },
+        { allowEnvOverride: true },
+      ),
+    ).toBe("/x/deny");
+    expect(
+      denylistPath({ XDG_CONFIG_HOME: "/cfg", HOME: "/home/dev" }, { allowEnvOverride: true }),
+    ).toBe("/cfg/marscode/public-hygiene.denylist");
+    expect(denylistPath({ HOME: "/home/dev" }, { allowEnvOverride: true })).toBe(
       "/home/dev/.config/marscode/public-hygiene.denylist",
     );
     expect(displayPath("/home/dev/.config/x", { HOME: "/home/dev" })).toBe("~/.config/x");
@@ -58,15 +72,27 @@ describe("parseDenylist", () => {
 });
 
 describe("loadDenylist", () => {
-  it("loads an owner-only file", () => {
+  it("loads an owner-only file via explicit path or test env override", () => {
     const file = tempDenylist("@class host-names\nwidget-box\n");
-    const load = loadDenylist({ MARSCODE_HYGIENE_DENYLIST: file });
+    const load = loadDenylist({ MARSCODE_HYGIENE_DENYLIST: file }, { allowEnvOverride: true });
     expect(load.kind).toBe("loaded");
+    expect(loadDenylist({}, { path: file }).kind).toBe("loaded");
+  });
+
+  it("rejects a symlink denylist as invalid", () => {
+    const target = tempDenylist("@class host-names\nwidget-box\n");
+    const link = NodePath.join(NodePath.dirname(target), "deny-link");
+    NodeFS.symlinkSync(target, link);
+    expect(loadDenylist({}, { path: link })).toEqual({
+      kind: "invalid",
+      path: link,
+      line: 0,
+    });
   });
 
   it("treats a group- or world-readable file as invalid", () => {
     const file = tempDenylist("@class host-names\nwidget-box\n", 0o644);
-    expect(loadDenylist({ MARSCODE_HYGIENE_DENYLIST: file })).toEqual({
+    expect(loadDenylist({ MARSCODE_HYGIENE_DENYLIST: file }, { allowEnvOverride: true })).toEqual({
       kind: "invalid",
       path: file,
       line: 0,
@@ -74,13 +100,16 @@ describe("loadDenylist", () => {
   });
 
   it("reports a missing file with its expected path", () => {
-    const load = loadDenylist({ MARSCODE_HYGIENE_DENYLIST: "/nonexistent/hygiene-deny" });
+    const load = loadDenylist(
+      { MARSCODE_HYGIENE_DENYLIST: "/nonexistent/hygiene-deny" },
+      { allowEnvOverride: true },
+    );
     expect(load).toEqual({ kind: "missing", path: "/nonexistent/hygiene-deny" });
   });
 
   it("reports private hits by class without the matched text", () => {
     const file = tempDenylist("@class host-names\nwidget-box-\\d+\n");
-    const load = loadDenylist({ MARSCODE_HYGIENE_DENYLIST: file });
+    const load = loadDenylist({ MARSCODE_HYGIENE_DENYLIST: file }, { allowEnvOverride: true });
     if (load.kind !== "loaded") throw new Error("expected loaded");
     const findings = scanText("ok\nreach widget-box-12 now\n", {
       source: "notes.md",
@@ -95,7 +124,7 @@ describe("loadDenylist", () => {
 
   it("hides a path on every finding once any private rule hits it", () => {
     const file = tempDenylist("@class host-names\nwidget-box-\\d+\n");
-    const load = loadDenylist({ MARSCODE_HYGIENE_DENYLIST: file });
+    const load = loadDenylist({ MARSCODE_HYGIENE_DENYLIST: file }, { allowEnvOverride: true });
     if (load.kind !== "loaded") throw new Error("expected loaded");
     const options = { surface: "tree", denylist: load.rules } as const;
     const mixed = scanName("/data/Dev/widget-lab/widget-box-12.txt", "path", options);

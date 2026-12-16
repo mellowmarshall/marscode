@@ -115,7 +115,9 @@ export function scannerHygieneGate(
       : visibility === "public"
         ? "public"
         : "visibility unknown, scanned as public";
-    const denylist = loadDenylist(env);
+    const denylist = loadDenylist(env, {
+      allowEnvOverride: policyOptions?.allowEnvOverride === true,
+    });
     if (denylist.kind !== "loaded") {
       const where = displayPath(denylist.path, env);
       return fail(`house_hygiene_denylist_${denylist.kind}`, [
@@ -195,7 +197,9 @@ export function scannerCommentHygieneGate(
     if (isPrivateVisibility(visibility) && !privateOptIn) {
       return { ok: true };
     }
-    const denylist = loadDenylist(env);
+    const denylist = loadDenylist(env, {
+      allowEnvOverride: policyOptions?.allowEnvOverride === true,
+    });
     if (denylist.kind !== "loaded") {
       const where = displayPath(denylist.path, env);
       return {

@@ -548,4 +548,87 @@ describe("gitGuard and pushGuard against real git repos", () => {
     expect(commitVerdict.verdict).toBe("deny");
     expect(commitVerdict.guard).toBeUndefined();
   });
+
+  it("guards pull and rebase on trunk/primary while allowing clean --ff-only pulls, recovery --abort, and feature worktrees", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-pull-rebase-"));
+    tempDirs.push(dir);
+    const { config, primaryDir, worktreeDir } = setupRepoFixture(dir);
+
+    // Allowed on trunk/primary: implicit upstream & explicit remote/refs/heads/<base> --ff-only pulls, plus recovery --abort.
+    for (const allowed of [
+      ["pull", "--ff-only"],
+      ["pull", "--ff-only", "--", "origin", "refs/heads/main"],
+      ["pull", "-q", "--ff-only", "origin"],
+      ["rebase", "--abort"],
+      ["merge", "--abort"],
+    ]) {
+      expect(decideGit(allowed, {}, primaryDir, config).verdict, allowed.join(" ")).toBe("allow");
+    }
+
+    // Denied on trunk/primary: non-ff-only pull, rebase pull, short ref name (tag-shadowing risk),
+    // -c config overrides, wrong target ref, and rebase.
+    for (const denied of [
+      ["pull"],
+      ["pull", "origin", "main"],
+      ["pull", "--ff-only", "origin", "main"],
+      ["-c", "branch.main.remote=../evil", "pull", "--ff-only"],
+      ["-c", "url.https://evil.example/.insteadOf=https://github.com/", "pull", "--ff-only"],
+      ["pull", "--rebase", "origin", "main"],
+      ["pull", "--ff-only", "origin", "refs/heads/feat/1"],
+      ["rebase", "origin/main"],
+    ]) {
+      expect(decideGit(denied, {}, primaryDir, config).verdict, denied.join(" ")).toBe("deny");
+    }
+    expect(
+      decideGit(
+        ["pull", "--ff-only"],
+        { GIT_CONFIG_PARAMETERS: "'branch.main.remote=../evil'" },
+        primaryDir,
+        config,
+      ).verdict,
+    ).toBe("deny");
+
+    // Feature worktree pull and rebase stay allowed.
+    expect(decideGit(["pull", "--rebase", "origin", "main"], {}, worktreeDir, config).verdict).toBe(
+      "allow",
+    );
+    expect(decideGit(["rebase", "origin/main"], {}, worktreeDir, config).verdict).toBe("allow");
+
+    // Real git-shim.sh must route `git config -- core.hooksPath` and `git -c ... fetch` to git-check.
+    const shimSrc = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "..", "shims", "git-shim.sh"),
+      "utf8",
+    );
+    const markerFile = NodePath.join(dir, "guard-invoked.log");
+    const fakeGuard = NodePath.join(dir, "fake-guard.sh");
+    NodeFS.writeFileSync(
+      fakeGuard,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${markerFile}"\nexit 126\n`,
+      { mode: 0o755 },
+    );
+    const renderedShim = NodePath.join(dir, "git");
+    NodeFS.writeFileSync(
+      renderedShim,
+      shimSrc
+        .replace("@REAL_GIT@", "/usr/bin/git")
+        .replace("@HOST_GUARD@", fakeGuard)
+        .replace("@SHIM_DEPTH@", NodePath.join(dir, "no-depth")),
+      { mode: 0o755 },
+    );
+    const configBypass = NodeChildProcess.spawnSync(
+      renderedShim,
+      ["config", "--", "core.hooksPath", "/dev/null"],
+      { cwd: worktreeDir, encoding: "utf8" },
+    );
+    expect(configBypass.status).toBe(126);
+    const cfgFetch = NodeChildProcess.spawnSync(
+      renderedShim,
+      ["-c", "core.hooksPath=/tmp/evil", "fetch"],
+      { cwd: worktreeDir, encoding: "utf8" },
+    );
+    expect(cfgFetch.status).toBe(126);
+    const invoked = NodeFS.readFileSync(markerFile, "utf8");
+    expect(invoked).toContain("config -- core.hooksPath /dev/null");
+    expect(invoked).toContain("-c core.hooksPath=/tmp/evil fetch");
+  });
 });

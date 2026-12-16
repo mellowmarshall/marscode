@@ -423,5 +423,32 @@ describe("feature plugin settings", () => {
         plugins: { hostGuards: { enabled: false }, shipQueue: { enabled: false } },
       }),
     ).toEqual(["settings:write", "access:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({ plugins: { mrp: { pollIntervalMs: 5000 } } }),
+    ).toEqual(["settings:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({ plugins: { mrp: { runRoots: ["/tmp/runs"] } } }),
+    ).toEqual(["access:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({
+        plugins: { mrp: { runRoots: ["/tmp/runs"], pollIntervalMs: 5000 } },
+      }),
+    ).toEqual(["settings:write", "access:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({ storageCleanup: { worktreeAfterDays: 7 } }),
+    ).toEqual(["settings:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({ storageCleanup: { hostReaperEnabled: true } }),
+    ).toEqual(["access:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({
+        storageCleanup: { sessionArchive: { mode: "mirror" } },
+      }),
+    ).toEqual(["access:write"]);
+    expect(
+      requiredScopesForServerSettingsPatch({
+        storageCleanup: { worktreeAfterDays: 7, hostReaperEnabled: true },
+      }),
+    ).toEqual(["settings:write", "access:write"]);
   });
 });

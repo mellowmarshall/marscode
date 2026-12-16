@@ -1578,7 +1578,7 @@ const make = Effect.gen(function* () {
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const { project, target, ref } = yield* locate(input);
-        yield* assertMergeAllowedForRepository(project);
+        yield* assertMergeAllowedForRepository(project, target.repository);
         const stack = input.stack === true ? yield* stackMergeScope(ref, input) : {};
         yield* pullRequests
           .runAction({

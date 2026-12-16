@@ -28,7 +28,7 @@ function redactUrlSecrets(value: string): string {
 }
 
 const FLY_NON_SECRET_VALUE_SHORTS = new Set(["a", "c", "o", "r", "A", "g"]);
-const FLY_NON_SECRET_VALUE_LONGS = new Set([
+export const FLY_NON_SECRET_VALUE_LONGS: ReadonlySet<string> = new Set([
   "--address",
   "--app",
   "--config",
@@ -41,7 +41,7 @@ const FLY_NON_SECRET_VALUE_LONGS = new Set([
   "--region",
 ]);
 
-function scanFlyShortFlag(
+export function scanFlyShortFlag(
   arg: string,
   nxt: string,
 ): {
