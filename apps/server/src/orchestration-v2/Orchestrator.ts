@@ -15,7 +15,7 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { sameThreadGroup, threadIssueKeysEqual } from "@t3tools/contracts";
+import { isListedThreadLineage, sameThreadGroup, threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -166,6 +166,7 @@ import {
   ContextHandoffServiceV2,
   readForkHistoryItems,
   readInheritedHandoffItems,
+  readSideChatDigest,
   visibleConversationItems,
   visibleDeltaRunOrdinals,
 } from "./ContextHandoffService.ts";
@@ -2756,11 +2757,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // An unknown task gives no evidence the question is obsolete.
     if (task === undefined) return false;
     const childThreadId = task.childThreadId;
-    if (
-      childThreadId === null ||
-      ["completed", "failed", "cancelled", "interrupted"].includes(task.status)
-    )
-      return true;
+    if (["completed", "failed", "cancelled", "interrupted"].includes(task.status)) return true;
+    // The linked task's follower withdraws its wake when the request closes there.
+    if (childThreadId === null) return task.remoteChild === undefined;
     const child = yield* projectionStore
       .getThreadRecords(childThreadId, ["runtimeRequests"])
       .pipe(
@@ -3098,15 +3097,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.modelSelection,
         queuedRun.modelSelection,
       );
-      // The picker may already have moved ahead of the native conversation.
-      const switchFromActiveProvider =
-        followsCurrent &&
+      const activeProviderDiffers =
         activeProviderThread !== undefined &&
         activeProviderThread.providerInstanceId !== queuedRun.providerInstanceId;
+      // The picker may already have moved ahead of the native conversation.
+      const switchFromActiveProvider = followsCurrent && activeProviderDiffers;
       // Another provider is handed what ran since it last saw the thread, so a provider switch
       // reads the whole history before planning the handoff.
       if (
-        switchFromActiveProvider ||
+        activeProviderDiffers ||
         (selectionChanged &&
           projection.thread.modelSelection.instanceId !== queuedRun.providerInstanceId)
       ) {
@@ -3233,6 +3232,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 run.ordinal <= latestHandoffRun.ordinal,
             );
       const needsFullContext = deliveryProviderThread.nativeThreadRef === null;
+      const inheritedItems =
+        !freshContext &&
+        !canResumeAcrossInstances &&
+        needsFullContext &&
+        contextBoundary === 0 &&
+        (coveredRuns.length > 0 ||
+          (activeProviderDiffers && pendingForkTransferForThread(projection) === undefined))
+          ? yield* readInheritedItems(projection.thread)
+          : [];
+      const hasHandoffHistory = coveredRuns.length > 0 || inheritedItems.length > 0;
+      const fromProviderInstanceId =
+        coveredRuns.length > 0
+          ? latestHandoffRun?.providerInstanceId
+          : activeProviderThread?.providerInstanceId;
       const legacyImportItems =
         projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
           ? yield* readHandoffItems(threadId, [null])
@@ -3241,7 +3254,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? ("full_thread_summary" as const)
         : ("delta_since_target_last_seen" as const);
       const transferId =
-        coveredRuns.length === 0
+        !hasHandoffHistory || fromProviderInstanceId === undefined
           ? null
           : yield* idAllocator.allocate
               .contextTransfer({
@@ -3269,40 +3282,48 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const handoff =
-        transferId === null || latestHandoffRun === undefined
+        transferId === null || fromProviderInstanceId === undefined
           ? null
           : yield* contextHandoffService
               .prepareProviderHandoff({
                 threadId,
                 targetRunId: queuedRun.id,
                 transferId,
-                fromProviderThreadIds: Array.from(
-                  new Set(
-                    coveredRuns.flatMap((run) =>
-                      run.providerThreadId === null ? [] : [run.providerThreadId],
-                    ),
-                  ),
-                ),
+                fromProviderThreadIds:
+                  coveredRuns.length > 0
+                    ? Array.from(
+                        new Set(
+                          coveredRuns.flatMap((run) =>
+                            run.providerThreadId === null ? [] : [run.providerThreadId],
+                          ),
+                        ),
+                      )
+                    : activeProviderThread === undefined
+                      ? []
+                      : [activeProviderThread.id],
                 toProviderThreadId: queuedProviderThread.id,
-                fromProviderInstanceId: latestHandoffRun.providerInstanceId,
+                fromProviderInstanceId,
                 toProviderInstanceId: queuedRun.providerInstanceId,
-                coveredRunOrdinals: {
-                  from: coveredRuns[0]!.ordinal,
-                  to: coveredRuns.at(-1)!.ordinal,
-                },
+                coveredRunOrdinals:
+                  coveredRuns.length > 0
+                    ? {
+                        from: coveredRuns[0]!.ordinal,
+                        to: coveredRuns.at(-1)!.ordinal,
+                      }
+                    : { from: 1, to: 1 },
                 runs: projection.runs,
                 strategy: handoffStrategy,
                 items: [
-                  ...(needsFullContext && contextBoundary === 0
-                    ? yield* readInheritedItems(projection.thread)
-                    : []),
+                  ...inheritedItems,
                   ...(needsFullContext && latestCompletedRun !== undefined
                     ? legacyImportItems
                     : []),
-                  ...(yield* readProviderSwitchItems(
-                    threadId,
-                    coveredRuns.map((run) => run.id),
-                  )),
+                  ...(coveredRuns.length === 0
+                    ? []
+                    : yield* readProviderSwitchItems(
+                        threadId,
+                        coveredRuns.map((run) => run.id),
+                      )),
                 ],
                 createdAt: now,
               })
@@ -3510,7 +3531,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               fromProviderThreadIds: activeHandoff.fromProviderThreadIds,
               toProviderThreadId: activeHandoff.toProviderThreadId,
               fromProviderInstanceIds: Array.from(
-                new Set(coveredRuns.map((run) => run.providerInstanceId)),
+                new Set(
+                  coveredRuns.length > 0
+                    ? coveredRuns.map((run) => run.providerInstanceId)
+                    : handoff !== null && fromProviderInstanceId !== undefined
+                      ? [fromProviderInstanceId]
+                      : [],
+                ),
               ),
               toProviderInstanceId: queuedRun.providerInstanceId,
               fromModelSelections: Array.from(
@@ -3591,7 +3618,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 },
               ]
             : []),
-          ...(handoff === null || transferId === null || latestHandoffRun === undefined
+          ...(handoff === null || transferId === null || fromProviderInstanceId === undefined
             ? []
             : [
                 {
@@ -3605,12 +3632,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     type: "provider_handoff" as const,
                     sourceThreadId: threadId,
                     targetThreadId: threadId,
-                    sourcePoint: contextSourcePointForRun(projection, latestHandoffRun),
+                    sourcePoint:
+                      coveredRuns.length > 0 && latestHandoffRun !== undefined
+                        ? contextSourcePointForRun(projection, latestHandoffRun)
+                        : { threadId },
                     basePoint:
                       needsFullContext || targetLastCompletedRun === undefined
                         ? null
                         : contextSourcePointForRun(projection, targetLastCompletedRun),
-                    sourceProviderInstanceId: latestHandoffRun.providerInstanceId,
+                    sourceProviderInstanceId: fromProviderInstanceId,
                     targetProviderInstanceId: queuedRun.providerInstanceId,
                     targetRunId: queuedRun.id,
                     status: "consumed" as const,
@@ -5637,9 +5667,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       thread.settledAt === null &&
       (thread.snoozedUntil == null || DateTime.isLessThanOrEqualTo(thread.snoozedUntil, now))
     ) {
+      // Only listed members count: older subagents still carry their parent's group, and
+      // nothing snoozes them, a side chat or a workflow step.
       const members = (yield* projectionStore
         .getShellSnapshot({ location: "active", unsettledOnly: true, groupId: command.group.id })
-        .pipe(mapDispatchError(command))).threads;
+        .pipe(mapDispatchError(command))).threads.filter((member) =>
+        isListedThreadLineage(member.lineage),
+      );
       const nowMs = DateTime.toEpochMillis(now);
       // As the client shows it: a wait marked for the user after the snooze wakes the member.
       const asleep = (member: (typeof members)[number]) =>
@@ -5718,7 +5752,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? { ...thread.limitRecovery, autoResume: false, snooze: false }
               : thread.limitRecovery,
             pullRequests: thread.pullRequests?.map((link) => withPullRequestWatch(link, undefined)),
-            unsettledAt: null,
+            // A settled group origin keeps anchoring its group by its reopen time, unless a later
+            // drag placed it instead: then the reopen time would lift the group above that drop.
+            unsettledAt: thread.activeOrderKey == null ? (thread.unsettledAt ?? null) : null,
             pinnedAt: null,
             pinOrderKey: null,
             activeOrderKey: null,
@@ -10277,23 +10313,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // first, so the cap truncates them first, then imported and run items.
     const sideChatParentRunIds = [
       // Queued messages have not reached the main thread yet.
-      ...sourceRunsAfterFork.filter((run) => run.status !== "queued").map((run) => run.id),
+      ...sourceRunsAfterFork
+        .filter((run) => run.status !== "queued" && run.status !== "rolled_back")
+        .map((run) => run.id),
       ...(sourceRun === null && sourceProjection?.thread.historyOrigin === "v1_import"
         ? [null]
         : []),
     ];
-    const sideChatParentItems =
+    const sideChatInheritedItems =
+      sideChatWithoutSource && sourceProjection !== null
+        ? yield* readInheritedItems(sourceProjection.thread)
+        : [];
+    const sideChatDigest =
       !sideChatFork || sourceProjection === null
         ? []
-        : [
-            ...(sideChatWithoutSource ? yield* readInheritedItems(sourceProjection.thread) : []),
-            ...(sideChatParentRunIds.length === 0
-              ? []
-              : visibleConversationItems(
-                  sourceProjection,
-                  yield* readHandoffItems(sourceProjection.thread.id, sideChatParentRunIds),
-                )),
-          ];
+        : yield* readSideChatDigest(projectionStore, sourceProjection, sideChatParentRunIds).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProjectionError({ threadId: sourceProjection.thread.id, cause }),
+            ),
+          );
     // The framing note goes in even when the parent has no activity after the fork point.
     const sideChatContextHandoff =
       !sideChatFork || pendingForkTransfer === undefined || sourceProjection === null
@@ -10308,8 +10347,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               fromProviderInstanceId:
                 pendingForkTransfer.sourceProviderInstanceId ?? modelSelection.instanceId,
               toProviderInstanceId: modelSelection.instanceId,
-              coveredRunOrdinals: visibleDeltaRunOrdinals(sourceProjection, sideChatParentItems),
-              parentItems: sideChatParentItems,
+              coveredRunOrdinals: visibleDeltaRunOrdinals(sourceProjection, [
+                ...sideChatInheritedItems,
+                ...sideChatDigest,
+              ]),
+              parentItems: [...sideChatInheritedItems, ...sideChatDigest.map(({ line }) => line)],
               createdAt: now,
             })
             .pipe(mapDispatchError(command));
@@ -10334,23 +10376,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       targetProviderThread === undefined ||
       targetProviderThread.nativeThreadRef === null ||
       requiresFullProviderSwitchContext;
-    const providerSwitchItems =
-      providerSwitchCoveredRuns.length === 0
-        ? []
-        : [
-            ...(providerSwitchNeedsFullContext && contextBoundary === 0
-              ? yield* readInheritedItems(projection.thread)
-              : []),
-            ...(latestCompletedRun !== undefined && providerSwitchNeedsFullContext
-              ? legacyImportItems
-              : []),
-            ...(yield* readProviderSwitchItems(
-              command.threadId,
-              providerSwitchCoveredRuns.map((run) => run.id),
-            )),
-          ];
+    const providerSwitchInheritedItems =
+      isProviderSwitch &&
+      !canResumeAcrossInstances &&
+      providerSwitchNeedsFullContext &&
+      contextBoundary === 0 &&
+      (providerSwitchCoveredRuns.length > 0 || pendingForkTransfer === undefined)
+        ? yield* readInheritedItems(projection.thread)
+        : [];
+    const hasProviderSwitchHistory =
+      providerSwitchCoveredRuns.length > 0 || providerSwitchInheritedItems.length > 0;
+    const providerSwitchFromProviderInstanceId =
+      providerSwitchCoveredRuns.length > 0
+        ? latestHandoffRun?.providerInstanceId
+        : activeProviderThread?.providerInstanceId;
+    const providerSwitchItems = !hasProviderSwitchHistory
+      ? []
+      : [
+          ...providerSwitchInheritedItems,
+          ...(latestCompletedRun !== undefined && providerSwitchNeedsFullContext
+            ? legacyImportItems
+            : []),
+          ...(providerSwitchCoveredRuns.length === 0
+            ? []
+            : yield* readProviderSwitchItems(
+                command.threadId,
+                providerSwitchCoveredRuns.map((run) => run.id),
+              )),
+        ];
     const providerSwitchTransferId =
-      providerSwitchCoveredRuns.length === 0 || latestHandoffRun === undefined
+      !hasProviderSwitchHistory || providerSwitchFromProviderInstanceId === undefined
         ? null
         : yield* mapDispatchError(command)(
             idAllocator.allocate.contextTransfer({
@@ -10371,27 +10426,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
     const providerSwitchHandoff =
-      providerSwitchTransferId === null || latestHandoffRun === undefined
+      providerSwitchTransferId === null || providerSwitchFromProviderInstanceId === undefined
         ? null
         : yield* contextHandoffService
             .prepareProviderHandoff({
               threadId: command.threadId,
               targetRunId: runId,
               transferId: providerSwitchTransferId,
-              fromProviderThreadIds: Array.from(
-                new Set(
-                  providerSwitchCoveredRuns.flatMap((run) =>
-                    run.providerThreadId === null ? [] : [run.providerThreadId],
-                  ),
-                ),
-              ),
+              fromProviderThreadIds:
+                providerSwitchCoveredRuns.length > 0
+                  ? Array.from(
+                      new Set(
+                        providerSwitchCoveredRuns.flatMap((run) =>
+                          run.providerThreadId === null ? [] : [run.providerThreadId],
+                        ),
+                      ),
+                    )
+                  : activeProviderThread === undefined
+                    ? []
+                    : [activeProviderThread.id],
               toProviderThreadId: ensuredProviderThread.id,
-              fromProviderInstanceId: latestHandoffRun.providerInstanceId,
+              fromProviderInstanceId: providerSwitchFromProviderInstanceId,
               toProviderInstanceId: modelSelection.instanceId,
-              coveredRunOrdinals: {
-                from: providerSwitchCoveredRuns[0]!.ordinal,
-                to: providerSwitchCoveredRuns.at(-1)!.ordinal,
-              },
+              coveredRunOrdinals:
+                providerSwitchCoveredRuns.length > 0
+                  ? {
+                      from: providerSwitchCoveredRuns[0]!.ordinal,
+                      to: providerSwitchCoveredRuns.at(-1)!.ordinal,
+                    }
+                  : { from: 1, to: 1 },
               strategy: providerSwitchNeedsFullContext
                 ? "full_thread_summary"
                 : "delta_since_target_last_seen",
@@ -10754,7 +10817,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             fromProviderThreadIds: activeHandoff.fromProviderThreadIds,
             toProviderThreadId: activeHandoff.toProviderThreadId,
             fromProviderInstanceIds: Array.from(
-              new Set(handoffSourceRuns.map((run) => run.providerInstanceId)),
+              new Set(
+                handoffSourceRuns.length > 0
+                  ? handoffSourceRuns.map((run) => run.providerInstanceId)
+                  : providerSwitchHandoff !== null &&
+                      providerSwitchFromProviderInstanceId !== undefined
+                    ? [providerSwitchFromProviderInstanceId]
+                    : [],
+              ),
             ),
             toProviderInstanceId: modelSelection.instanceId,
             fromModelSelections: handoffFromModelSelections,
@@ -10862,19 +10932,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       providerSwitchTransferId !== null &&
       providerSwitchHandoff !== null &&
-      latestHandoffRun !== undefined
+      providerSwitchFromProviderInstanceId !== undefined
     ) {
       const transfer: OrchestrationV2ContextTransfer = {
         id: providerSwitchTransferId,
         type: "provider_handoff",
         sourceThreadId: command.threadId,
         targetThreadId: command.threadId,
-        sourcePoint: contextSourcePointForRun(projection, latestHandoffRun),
+        sourcePoint:
+          providerSwitchCoveredRuns.length > 0 && latestHandoffRun !== undefined
+            ? contextSourcePointForRun(projection, latestHandoffRun)
+            : { threadId: command.threadId },
         basePoint:
           requiresFullProviderSwitchContext || targetLastCompletedRun === undefined
             ? null
             : contextSourcePointForRun(projection, targetLastCompletedRun),
-        sourceProviderInstanceId: latestHandoffRun.providerInstanceId,
+        sourceProviderInstanceId: providerSwitchFromProviderInstanceId,
         targetProviderInstanceId: modelSelection.instanceId,
         targetRunId: runId,
         status: "consumed",
@@ -12188,7 +12261,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     const { subagents } = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["subagents"])
+      .getThreadRecords(command.parentThreadId, ["subagents"], { subagentIds: [command.taskId] })
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
@@ -13138,6 +13211,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.decision === "decline" || command.decision === "cancel"
           ? ("cancelled" as const)
           : ("completed" as const);
+      let answerModel: ModelSelection | undefined;
       const replies: string[] = [];
       if (
         runtimeRequest.responseCapability.type === "message" &&
@@ -13150,16 +13224,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: "The question for this request was not found.",
           });
         }
-        const thread = yield* projectionStore
-          .getThread(command.threadId)
+        const { thread, runs } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs"], {
+            runStatuses: command.modelSelection
+              ? ["preparing", "starting", "running", "waiting", "queued"]
+              : [],
+          })
           .pipe(mapDispatchError(command));
         yield* refuseMovedThread(command, thread.handoff);
+        if (runs.length === 0) answerModel = command.modelSelection;
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
         if (
           !resolveProjectProviderInstanceEnabled(
             settings,
             thread.projectId,
-            thread.providerInstanceId,
+            answerModel?.instanceId ?? thread.providerInstanceId,
           )
         ) {
           return yield* new OrchestratorDispatchError({
@@ -13437,6 +13516,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
           createdBy: "user" as const,
           creationSource: "server" as const,
+          ...(answerModel === undefined ? {} : { modelSelection: answerModel }),
           dispatchMode,
         };
         yield* dispatchMessage(answer, events, effects);

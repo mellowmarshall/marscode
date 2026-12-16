@@ -22,6 +22,7 @@ import { type ProviderApprovalDecision, type RuntimeRequestId } from "@t3tools/c
 import {
   type PendingThreadRequests,
   type ThreadUserInputQuestion,
+  questionAnswerModel,
   seedUserInputDraftAnswers,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
@@ -294,6 +295,8 @@ export function useSelectedThreadRequests() {
         })),
       );
     }
+    const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
+    const pick = appAtomRegistry.get(composerDraftsAtom)[threadKey]?.modelSelection;
     userInputResponsesInFlight.current.add(responseKey);
     setRespondingUserInputId(activePendingUserInput.requestId);
     const result = await respondToUserInput({
@@ -302,6 +305,7 @@ export function useSelectedThreadRequests() {
         threadId: selectedThreadShell.id,
         requestId: activePendingUserInput.requestId,
         answers: activePendingUserInputAnswers,
+        ...questionAnswerModel(activePendingUserInput, selectedThreadShell.modelSelection, pick),
         ...(attachmentsByQuestionId.size > 0
           ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
           : {}),

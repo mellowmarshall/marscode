@@ -287,7 +287,9 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (options: Ha
     Layer.provideMerge(layerProjects),
   );
   const overrides =
-    options.issueOverrides === null ? undefined : (options.issueOverrides ?? defaultIssueOverrides);
+    options.issueOverrides === null
+      ? undefined
+      : { ...defaultIssueOverrides, ...options.issueOverrides };
   const layerIssueService =
     overrides === undefined
       ? layerRealIssueService
@@ -603,7 +605,7 @@ describe("issue toolkit handlers", () => {
             [
               "Initial issue details.",
               "",
-              "Co-authored-by: Thread <thread@agents.local>",
+              "Co-authored-by: thread-1 <thread-1@agents.local>",
               "Agent Session: provider-session-1",
               `Agent Thread: ${THREAD_ID}`,
             ].join("\n"),
@@ -615,7 +617,7 @@ describe("issue toolkit handlers", () => {
           });
           const stampedComment = commentBodies[0]!;
           expect(stampedComment).toContain("Investigating now.");
-          expect(stampedComment).toContain("Co-authored-by: Thread <thread@agents.local>");
+          expect(stampedComment).toContain("Co-authored-by: thread-1 <thread-1@agents.local>");
           expect(stampedComment).toContain("Agent Session: provider-session-1");
           expect(stampedComment).toContain(`Agent Thread: ${THREAD_ID}`);
 

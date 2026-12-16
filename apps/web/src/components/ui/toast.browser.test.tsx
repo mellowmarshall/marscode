@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { ToastProvider, toastManager } from "./toast";
+import { AnchoredToastProvider, ToastProvider, toastManager } from "./toast";
 
 describe("toastManager", () => {
   it("shows a toast added before any provider mounted", async () => {
@@ -63,5 +63,18 @@ describe("toastManager", () => {
       expect(escapeEvents[0]?.defaultPrevented).toBe(true);
       expect(bubbledToWindow).toBe(0);
     });
+  });
+
+  it("keeps the empty anchored toast viewport out of the accessibility tree", async () => {
+    await using _screen = await render(<AnchoredToastProvider>{null}</AnchoredToastProvider>);
+
+    const anchoredViewport = document.querySelector("[data-slot=toast-viewport-anchored]");
+    expect(anchoredViewport).toHaveAttribute("aria-live", "polite");
+    expect(anchoredViewport).not.toHaveAttribute("tabindex");
+    expect(anchoredViewport).toHaveProperty("onclick", null);
+    expect(document.querySelector("[data-slot=toast-portal-anchored]")).toHaveAttribute(
+      "role",
+      "none",
+    );
   });
 });
