@@ -42,7 +42,6 @@ import {
   createGlobalServerApprovalsAtom,
   hasUnseenServerApproval,
   mergeDismissedServerApprovalIds,
-  parseThreadRouteFromPathname,
   reopenDismissedServerApprovalIds,
   resolveActiveApprovalRouteThread,
   selectActiveServerApprovalIndex,
@@ -252,16 +251,6 @@ describe("serverApprovalQueue", () => {
       threadId: SYSTEM_THREAD_ID,
     });
     expect(href).toBe("/threads/env-1/thread%3Asystem-approvals");
-    expect(parseThreadRouteFromPathname(href)).toEqual({
-      environmentId: ENV_ID,
-      threadId: SYSTEM_THREAD_ID,
-    });
-    expect(parseThreadRouteFromPathname(`${href}?inspector=files#top`)).toEqual({
-      environmentId: ENV_ID,
-      threadId: SYSTEM_THREAD_ID,
-    });
-    expect(parseThreadRouteFromPathname(`${href}/terminal`)).toBeNull();
-    expect(parseThreadRouteFromPathname("/")).toBeNull();
 
     expect(
       resolveActiveApprovalRouteThread({

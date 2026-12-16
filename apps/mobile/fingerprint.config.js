@@ -2,11 +2,54 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const util = require("node:util");
+
+/** @param {string} filePath */
+function readEnvFile(filePath) {
+  return fs.existsSync(filePath) ? util.parseEnv(fs.readFileSync(filePath, "utf8")) : {};
+}
+
+function loadMobileRepoEnv(baseEnv = process.env, repoRoot = path.resolve(__dirname, "../..")) {
+  return {
+    ...readEnvFile(path.join(repoRoot, ".env")),
+    ...readEnvFile(path.join(repoRoot, ".env.local")),
+    ...baseEnv,
+  };
+}
+
+/**
+ * @param {{ type: "file"; filePath: string } | { type: "contents"; id: string }} source
+ * @param {Buffer | string | null} chunk
+ * @returns {Buffer | string | null}
+ */
+function fileHookTransform(source, chunk) {
+  if (source.type !== "contents" || source.id !== "expoConfig" || typeof chunk !== "string") {
+    return chunk;
+  }
+  try {
+    const parsed = JSON.parse(chunk);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      parsed.updates &&
+      typeof parsed.updates === "object" &&
+      typeof parsed.updates.codeSigningCertificate === "string"
+    ) {
+      parsed.updates.codeSigningCertificate = "<code-signing-certificate>";
+      return JSON.stringify(parsed);
+    }
+  } catch {
+    // Leave non-JSON payloads untouched.
+  }
+  return chunk;
+}
+
+const repoEnv = loadMobileRepoEnv();
 
 // Include the major version, which Expo ignores, to prevent OTAs reaching older store binaries.
 const appConfig = fs.readFileSync(path.join(__dirname, "app.config.ts"), "utf8");
 const version =
-  process.env.T3CODE_MOBILE_VERSION ??
+  repoEnv.T3CODE_MOBILE_VERSION?.trim() ||
   appConfig.match(/^ {2}version: repoEnv\.T3CODE_MOBILE_VERSION \?\? "([^"]+)"/m)?.[1];
 const majorVersion = version?.match(/^(\d+)\./)?.[1];
 if (!majorVersion) {
@@ -23,7 +66,7 @@ const extraSources = [
   },
 ];
 
-const codeSigningCertPath = process.env.T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE?.trim();
+const codeSigningCertPath = repoEnv.T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE?.trim();
 if (codeSigningCertPath) {
   const resolvedCertPath = path.resolve(__dirname, codeSigningCertPath);
   if (!fs.existsSync(resolvedCertPath)) {
@@ -45,4 +88,5 @@ if (codeSigningCertPath) {
 module.exports = {
   nativeModuleSourceType: "files",
   extraSources,
+  fileHookTransform,
 };

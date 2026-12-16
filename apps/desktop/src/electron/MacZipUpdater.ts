@@ -6,6 +6,8 @@ import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { MacUpdater } from "electron-updater";
 
+import { parseAppUpdateYmlEntries } from "../updates/appUpdateYml.ts";
+
 const CODESIGN_TIMEOUT_MS = 15_000;
 const DITTO_TIMEOUT_MS = 120_000;
 const PLUTIL_TIMEOUT_MS = 15_000;
@@ -63,11 +65,14 @@ interface PendingMacDownload {
   readonly version: string;
 }
 
+type ExplicitFeedMode = "unset" | "inherit" | "generic" | "non-generic";
+
 interface MacZipState {
   active: boolean;
-  checkedExplicitGenericFeed?: boolean;
+  checkedFeedMode: ExplicitFeedMode;
   appBundlePath: string | null;
   patched: boolean;
+  originalUpdateDownloaded: MacUpdaterInternals["updateDownloaded"] | null;
   installing: boolean;
   pendingDownload: PendingMacDownload | null;
 }
@@ -79,8 +84,10 @@ function getOrCreateState(updater: object): MacZipState {
   if (!state) {
     state = {
       active: false,
+      checkedFeedMode: "unset",
       appBundlePath: null,
       patched: false,
+      originalUpdateDownloaded: null,
       installing: false,
       pendingDownload: null,
     };
@@ -110,16 +117,8 @@ export function resolveRunningMacAppBundle(execPath: string): string | null {
 
 /** Extracts the `provider:` scalar from `app-update.yml`, lowercased. */
 export function parseAppUpdateProvider(rawYaml: string): string | null {
-  const match = /^\s*provider:\s*(.+?)\s*$/m.exec(rawYaml);
-  if (!match?.[1]) return null;
-  const trimmed = match[1].trim();
-  const unquoted =
-    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) ||
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2)
-      ? trimmed.slice(1, -1)
-      : trimmed;
-  const normalized = unquoted.trim().toLowerCase();
-  return normalized.length > 0 ? normalized : null;
+  const provider = parseAppUpdateYmlEntries(rawYaml).provider;
+  return provider ? provider.toLowerCase() : null;
 }
 
 /**
@@ -260,8 +259,12 @@ async function shouldUseMacZipUpdater(
   if (!appBundlePath) {
     return { eligible: false, appBundlePath: null };
   }
-  let isGenericFeed = options.explicitGenericFeed === true;
-  if (!isGenericFeed) {
+  let isGenericFeed: boolean;
+  if (options.explicitGenericFeed === true) {
+    isGenericFeed = true;
+  } else if (options.explicitGenericFeed === false) {
+    isGenericFeed = false;
+  } else {
     try {
       const readFile = deps.readFile ?? ((p) => NodeFSP.readFile(p, "utf8"));
       const rawYaml = await readFile(updater.app.appUpdateConfigPath);
@@ -287,21 +290,39 @@ async function shouldUseMacZipUpdater(
  */
 export async function prepareMacUpdaterForDownload(
   updater: MacUpdater | MacUpdaterInternals,
-  options: { readonly explicitGenericFeed?: boolean } = {},
+  options: { readonly explicitGenericFeed?: boolean | undefined } = {},
   deps: MacZipUpdaterDeps = {},
 ): Promise<boolean> {
   const internals = updater as unknown as MacUpdaterInternals;
   const state = getOrCreateState(internals);
-  const explicitGenericFeed = options.explicitGenericFeed === true;
-  if (state.checkedExplicitGenericFeed !== explicitGenericFeed) {
-    const decision = await shouldUseMacZipUpdater(internals, { explicitGenericFeed }, deps);
+  const feedMode: ExplicitFeedMode =
+    options.explicitGenericFeed === true
+      ? "generic"
+      : options.explicitGenericFeed === false
+        ? "non-generic"
+        : "inherit";
+  if (state.checkedFeedMode !== feedMode) {
+    const decision = await shouldUseMacZipUpdater(
+      internals,
+      options.explicitGenericFeed === undefined
+        ? {}
+        : { explicitGenericFeed: options.explicitGenericFeed },
+      deps,
+    );
     state.active = decision.eligible;
     state.appBundlePath = decision.appBundlePath;
-    state.checkedExplicitGenericFeed = explicitGenericFeed;
+    state.checkedFeedMode = feedMode;
+    if (!decision.eligible) {
+      state.pendingDownload = null;
+    }
   }
   if (!state.active) return false;
   if (!state.patched) {
-    internals.updateDownloaded = async function (_zipFileInfo, event) {
+    state.originalUpdateDownloaded = internals.updateDownloaded;
+    internals.updateDownloaded = async function (this: MacUpdaterInternals, zipFileInfo, event) {
+      if (!state.active) {
+        return state.originalUpdateDownloaded!.call(this, zipFileInfo, event);
+      }
       state.pendingDownload = {
         downloadedFile: event.downloadedFile,
         version: event.version,

@@ -114,10 +114,13 @@ const layerDesktopSshEnvironment = Layer.unwrap(
   Effect.gen(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const env = yield* HostProcess.Environment;
+    const fsContext = yield* Effect.context<FileSystem.FileSystem>();
     return DesktopSshEnvironment.layer({
       // Per connect: the login shell's environment is installed after this layer is built.
-      resolveCliRunner: Effect.sync(() =>
-        DesktopSshEnvironment.resolveDesktopSshCliRunner(environment, env),
+      resolveCliRunner: Effect.suspend(() =>
+        DesktopSshEnvironment.resolveDesktopSshCliRunnerEffect(environment, env).pipe(
+          Effect.provide(fsContext),
+        ),
       ),
       resolveLauncherId: yield* Effect.cached(
         DesktopSshEnvironment.readOrCreateLauncherId(

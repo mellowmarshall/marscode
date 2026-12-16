@@ -8,14 +8,31 @@ export type AppUpdateYmlConfig = typeof AppUpdateYmlConfig.Type;
 
 const decodeAppUpdateYmlConfig = Schema.decodeUnknownEffect(AppUpdateYmlConfig);
 
-function parseAppUpdateYml(raw: string): Effect.Effect<Option.Option<AppUpdateYmlConfig>> {
+export function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  const unquoted =
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2)
+      ? trimmed.slice(1, -1)
+      : trimmed;
+  return unquoted.trim();
+}
+
+export function parseAppUpdateYmlEntries(raw: string): Record<string, string> {
   const entries: Record<string, string> = {};
-  for (const line of raw.split("\n")) {
-    const match = line.match(/^(\w+):\s*(.+)$/);
-    if (match?.[1] && match[2]) {
-      entries[match[1]] = match[2].trim();
+  for (const line of raw.split(/\r?\n/)) {
+    const match = /^\s*(\w+):\s*(.+?)\s*$/.exec(line);
+    if (!match?.[1] || !match[2]) continue;
+    const value = unquoteYamlScalar(match[2]);
+    if (value.length > 0) {
+      entries[match[1]] = value;
     }
   }
+  return entries;
+}
+
+function parseAppUpdateYml(raw: string): Effect.Effect<Option.Option<AppUpdateYmlConfig>> {
+  const entries = parseAppUpdateYmlEntries(raw);
 
   return decodeAppUpdateYmlConfig(entries).pipe(
     Effect.map((config) => (config.provider ? Option.some(config) : Option.none())),
@@ -37,9 +54,9 @@ export const readAppUpdateYml = (appUpdateYmlPath: string) =>
 
 export const genericFeedUrl = (config: Option.Option<AppUpdateYmlConfig>): string | undefined =>
   Option.getOrUndefined(
-    Option.flatMap(config, ({ provider, url }) =>
-      provider === "generic" && url
-        ? Option.some(url.replace(/^(["'])(.*)\1$/, "$2"))
-        : Option.none(),
-    ),
+    Option.flatMap(config, ({ provider, url }) => {
+      if (provider?.toLowerCase() !== "generic" || !url) return Option.none();
+      const unquoted = unquoteYamlScalar(url);
+      return unquoted.length > 0 ? Option.some(unquoted) : Option.none();
+    }),
   );

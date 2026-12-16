@@ -178,4 +178,57 @@ describe("bootStatus", () => {
     vi.advanceTimersByTime(5_000);
     expect(dom.statusEl.hidden).toBe(true);
   });
+
+  it("suppresses boot-shell-status while boot-shell-progress is visible and hands off cleanly to recovering", async () => {
+    using _timers = fakeTimers();
+    using dom = mountBootDom();
+    const progressEl = dom.bootShell.querySelector("#boot-shell-progress") as HTMLElement;
+    let listener: ((status: DesktopStartupStatus) => void) | undefined;
+
+    const cleanup = mountBootStartupStatus({
+      delayMs: 2_000,
+      bridge: {
+        getLocalEnvironmentEnabled: () => true,
+        getDatabaseMigrationProgress: async () => ({ current: 1, total: 3, long: false }),
+        getStartupStatus: async () => ({
+          phase: "migrating",
+          migrationCurrent: 1,
+          migrationTotal: 3,
+          migrationName: "116_Test",
+        }),
+        onStartupStatus: (next) => {
+          listener = next;
+          return () => undefined;
+        },
+      },
+    });
+    using _cleanup = { [Symbol.dispose]: cleanup };
+
+    // Upstream progress bar shows during migration: boot-shell-status must stay hidden (no duplicate text).
+    progressEl.hidden = false;
+    listener?.({
+      phase: "migrating",
+      migrationCurrent: 2,
+      migrationTotal: 3,
+      migrationName: "116_Test",
+    });
+    vi.advanceTimersByTime(3_000);
+    expect(dom.statusEl.hidden).toBe(true);
+    expect(dom.textEl.textContent).toBe("");
+
+    // Recovering status arriving while progress bar is still visible waits until progress hides.
+    listener?.({
+      phase: "recovering",
+      migrationCurrent: null,
+      migrationTotal: null,
+      migrationName: null,
+    });
+    expect(dom.statusEl.hidden).toBe(true);
+
+    // Once upstream hides #boot-shell-progress, #boot-shell-status immediately displays Finishing startup….
+    progressEl.hidden = true;
+    await Promise.resolve();
+    expect(dom.statusEl.hidden).toBe(false);
+    expect(dom.textEl.textContent).toBe("Finishing startup…");
+  });
 });

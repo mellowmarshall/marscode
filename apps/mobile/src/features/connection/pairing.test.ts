@@ -32,12 +32,30 @@ describe("buildPairingUrl", () => {
 });
 
 describe("extractPairingUrlFromQrPayload", () => {
-  it("unwraps mobile deep links that carry an encoded pairing url", () => {
+  it("unwraps mobile deep links that carry an encoded pairing url for built-in and configured schemes", () => {
     expect(
       extractPairingUrlFromQrPayload(
         "t3code://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpairing-token",
       ),
     ).toBe("https://remote.example.com/pair#token=pairing-token");
+
+    expect(
+      extractPairingUrlFromQrPayload(
+        "t3code-preview://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dpreview-tok",
+      ),
+    ).toBe("https://remote.example.com/pair#token=preview-tok");
+
+    expect(
+      extractPairingUrlFromQrPayload(
+        "marscode-custom://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dcustom-tok",
+        ["t3code", "marscode-custom"],
+      ),
+    ).toBe("https://remote.example.com/pair#token=custom-tok");
+
+    // Unrecognized scheme passes through untouched.
+    const unknown =
+      "other-app://pair?pairingUrl=https%3A%2F%2Fremote.example.com%2Fpair%23token%3Dignored";
+    expect(extractPairingUrlFromQrPayload(unknown, ["t3code", "marscode-custom"])).toBe(unknown);
   });
 });
 
