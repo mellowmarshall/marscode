@@ -28,6 +28,36 @@ vi.mock("../../src/devtools/jobs/jobsStore", async (importOriginal) => {
   };
 });
 
+vi.mock("../../src/components/settings/SettingsScopeContext", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../src/components/settings/SettingsScopeContext")>();
+  const env = {
+    environmentId: EnvironmentId.make("env-local"),
+    label: "host-a",
+    connection: { phase: "connected" as const },
+  };
+  return {
+    ...actual,
+    useSettingsScope: () => ({
+      environment: env,
+      connectedEnvironments: [env],
+      target: { kind: "environment" as const, environmentId: env.environmentId },
+    }),
+  };
+});
+
+vi.mock("../../src/devtools/devtoolsStreams", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/devtools/devtoolsStreams")>();
+  return {
+    ...actual,
+    useSharedCapabilities: () => ({
+      capabilities: { canApproveGuards: true },
+      checked: true,
+      unsupported: false,
+    }),
+  };
+});
+
 vi.mock("../../src/state/environments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/state/environments")>();
   return { ...actual, usePrimaryEnvironmentId: () => "env-local" };
@@ -92,6 +122,8 @@ function mockFetch(path: string) {
         rules: [{ path: "/srv/results", maxAgeDays: 14, keepLatest: 3, enabled: true }],
         protectedHistoryRoots: [],
       });
+    case "/reaper/proposals":
+      return ok({ proposals: [] });
     case "/storage/scan":
       return ok({
         manifest: null,
