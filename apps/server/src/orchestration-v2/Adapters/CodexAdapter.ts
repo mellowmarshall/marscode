@@ -1926,6 +1926,10 @@ function codexThreadRuntimeParams(input: {
           ...codexUserMcpServers(tools.servers, input.threadId),
           [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
             ...t3Server,
+            http_headers: {
+              ...t3Server.http_headers,
+              [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred",
+            },
             disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
           },
           // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
@@ -1939,6 +1943,8 @@ function codexThreadRuntimeParams(input: {
             enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
             omit_tools_from: ["code_mode", "deferred"],
           },
+          "features.mcp_tool_list_changed": true,
+          suppress_unstable_features_warning: true,
         };
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),

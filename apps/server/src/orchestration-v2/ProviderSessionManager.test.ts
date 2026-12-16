@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
+  type OrchestratorMcpTaskRole,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -45,6 +46,7 @@ import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as AgentMcpServers from "../mcp/AgentMcpServers.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -333,6 +335,7 @@ function makeThreadCreatedEvent(input: {
   readonly now: DateTime.Utc;
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
+  readonly delegatedRole?: OrchestratorMcpTaskRole;
   readonly toolOverrides?: ThreadToolOverrides;
 }) {
   return Effect.gen(function* () {
@@ -375,6 +378,7 @@ function makeThreadCreatedEvent(input: {
       lastVisitedAt: null,
       deletedAt: null,
       ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+      ...(input.delegatedRole === undefined ? {} : { delegatedRole: input.delegatedRole }),
     };
     return {
       id: yield* input.idAllocator.allocate.event({ threadId: input.threadId }),
@@ -2660,4 +2664,93 @@ it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_o
       Effect.scoped,
     );
   }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 expands role wildcard and per-project agent MCP server disables",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const projectId = ProjectId.make("project-provider-session-manager-role-mcp");
+      const parentThreadId = ThreadId.make("thread-provider-session-manager-role-parent");
+      const reviewThreadId = ThreadId.make("thread-provider-session-manager-role-review");
+      const implThreadId = ThreadId.make("thread-provider-session-manager-role-impl");
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        yield* seedBrowserAccessProject(projectId);
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: reviewThreadId,
+              now,
+              projectId,
+              delegatedBy: parentThreadId,
+              delegatedRole: "review",
+            }),
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: implThreadId,
+              now,
+              projectId,
+              delegatedBy: parentThreadId,
+              delegatedRole: "implementation",
+            }),
+          ],
+        });
+        for (const threadId of [reviewThreadId, implThreadId]) {
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* manager
+            .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+            .pipe(Effect.ignore);
+        }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            mcpConfigs,
+            serverSettingsLayer: ServerSettings.layerTest({
+              mcpServers: {
+                docs: {
+                  enabled: true,
+                  transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+                },
+              },
+              projectSettingsOverrides: {
+                [projectId]: {
+                  disabledAgentMcpServers: { figma: true },
+                },
+              },
+            }),
+          }).pipe(
+            Layer.provide(
+              Layer.succeed(AgentMcpServers.AgentMcpServers, {
+                list: Effect.succeed({ servers: [] }),
+                listNames: Effect.succeed(["desktop-gui", "docs", "figma", "tracker"]),
+              }),
+            ),
+          ),
+        ),
+        Effect.scoped,
+      );
+
+      const configs = yield* Ref.get(mcpConfigs);
+      assert.deepEqual(configs[0]?.tools?.disabledAgentMcpServers, [
+        "desktop-gui",
+        "figma",
+        "tracker",
+      ]);
+      assert.deepEqual(configs[1]?.tools?.disabledAgentMcpServers, ["figma"]);
+    }),
 );

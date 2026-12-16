@@ -141,8 +141,40 @@ export type DisabledSkills = typeof DisabledSkills.Type;
  * off for the project; `false` turns one the environment disabled back on.
  * An absent name inherits.
  */
+export const OrchestratorMcpTaskRole = Schema.Literals([
+  "implementation",
+  "research",
+  "review",
+  "design",
+  "test",
+  "general",
+]);
+export type OrchestratorMcpTaskRole = typeof OrchestratorMcpTaskRole.Type;
+
 export const DisabledSkillsProjectOverride = Schema.Record(TrimmedNonEmptyString, Schema.Boolean);
 export type DisabledSkillsProjectOverride = typeof DisabledSkillsProjectOverride.Type;
+
+export const DisabledAgentMcpServersProjectOverride = Schema.Record(
+  TrimmedNonEmptyString,
+  Schema.Boolean,
+);
+export type DisabledAgentMcpServersProjectOverride =
+  typeof DisabledAgentMcpServersProjectOverride.Type;
+
+export const DisabledAgentMcpServersByRole = Schema.Struct({
+  implementation: Schema.optionalKey(DisabledAgentMcpServersProjectOverride),
+  research: Schema.optionalKey(DisabledAgentMcpServersProjectOverride),
+  review: Schema.optionalKey(DisabledAgentMcpServersProjectOverride),
+  design: Schema.optionalKey(DisabledAgentMcpServersProjectOverride),
+  test: Schema.optionalKey(DisabledAgentMcpServersProjectOverride),
+  general: Schema.optionalKey(DisabledAgentMcpServersProjectOverride),
+});
+export type DisabledAgentMcpServersByRole = typeof DisabledAgentMcpServersByRole.Type;
+
+export const DEFAULT_DISABLED_AGENT_MCP_SERVERS_BY_ROLE: DisabledAgentMcpServersByRole = {
+  review: { "*": true },
+  research: { "*": true },
+};
 
 /**
  * A thread's own switches, by name. `true` turns a server or skill on for the
@@ -152,6 +184,7 @@ export type DisabledSkillsProjectOverride = typeof DisabledSkillsProjectOverride
  */
 export const ThreadToolOverrides = Schema.Struct({
   mcpServers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
+  agentMcpServers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
   skills: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
 });
 export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;

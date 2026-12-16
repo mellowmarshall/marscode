@@ -1932,12 +1932,17 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         Layer.build,
       );
       const httpClient = yield* HttpClient.HttpClient;
-      const session = (token: string, exposure?: "deferred" | "deferred-proxy") =>
+      const session = (
+        token: string,
+        exposure?: "deferred" | "deferred-proxy",
+        extraHeaders?: Readonly<Record<string, string>>,
+      ) =>
         Effect.gen(function* () {
           const headers = {
             accept: "application/json, text/event-stream",
             authorization: `Bearer ${token}`,
             ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
+            ...extraHeaders,
           };
           const initialize = yield* httpClient.post("/mcp", {
             headers,
@@ -2003,9 +2008,11 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         });
 
       const deferring = yield* session(deferringToken, "deferred");
+      const directOnly = yield* session(deferringToken, undefined, { "t3-direct-tools": "1" });
       const proxying = yield* session(proxyToken, "deferred-proxy");
       const other = yield* session(otherToken);
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
+      expect(yield* directOnly.listed).toEqual(["delegate_task"]);
       expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
       expect(yield* other.listed).toEqual([
         "delegate_task",
@@ -2028,6 +2035,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         (yield* deferring.call("tool_search", { query: "browser" })).result?.structuredContent,
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
+      expect(yield* directOnly.listed).toEqual(["delegate_task"]);
 
       // Proxy deferred mode (Antigravity): returns inputSchema, skips disabled tools and list_changed, keeps fixed list.
       const proxySearchRaw = yield* proxying.callRaw("tool_search", { query: "browser" });

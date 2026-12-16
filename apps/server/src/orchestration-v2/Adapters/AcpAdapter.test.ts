@@ -1698,6 +1698,191 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "persists delivered ACP instructions across reconnects, sends mode-only switches, and reinjects after silent or idle compaction",
+    () =>
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("acp-persist-instructions");
+        const threadId = ThreadId.make("thread-acp-persist-instructions");
+        yield* setMcpSession({
+          id: "persist-instructions",
+          threadId,
+          instanceId,
+          capabilities: new Set(["preview"]),
+        });
+
+        const first = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          flavor: { supportsCompaction: true },
+          runtime: {
+            onForkSession: (id) => Effect.succeed(acpStartResult(`${id}-fork`)),
+            onPrompt: Effect.fn("persist.turn1")(function* (_p, _o, ctrl) {
+              yield* ctrl.emitSessionUpdate({
+                sessionUpdate: "usage_update",
+                used: 60_000,
+                size: 1_000_000,
+              });
+              return { stopReason: "end_turn" as const };
+            }),
+          },
+        });
+        assert.equal((yield* first.thread.turn("First turn.")).terminal.status, "completed");
+        assertReinjectedInstructions(
+          promptTextBlocks(first.controller().prompts().at(-1)),
+          "First turn.",
+        );
+        const persistedAfterTurn1 = first
+          .eventsOf("provider_thread.updated")
+          .at(-1)?.providerThread;
+        assert.isDefined(persistedAfterTurn1?.nativeMetadata?.acpInstructions?.instructions);
+        assert.isDefined(persistedAfterTurn1?.nativeMetadata?.acpInstructions?.toolInstructions);
+        assert.isDefined(persistedAfterTurn1?.nativeMetadata?.acpInstructions?.runtimeInstructions);
+        const forked = yield* first.harness.session.forkThread({
+          sourceProviderThread: persistedAfterTurn1!,
+          targetThreadId: ThreadId.make("thread-acp-persist-instructions-fork"),
+        });
+        assert.equal(
+          forked.nativeMetadata?.acpInstructions?.sessionId,
+          forked.nativeThreadRef?.nativeId,
+        );
+        assert.equal(
+          forked.nativeMetadata?.acpInstructions?.instructions,
+          persistedAfterTurn1?.nativeMetadata?.acpInstructions?.instructions,
+        );
+
+        // Fresh ACP runtime resuming the same native session sends the bare prompt.
+        const second = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          ensureThread: false,
+          flavor: { supportsCompaction: true },
+          runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+        });
+        const resumed = yield* second.harness.session.resumeThread({
+          threadId,
+          providerThread: persistedAfterTurn1!,
+          modelSelection: second.modelSelection,
+          runtimePolicy: second.runtimePolicy,
+        });
+        const startOnSecond = Effect.fn("persist.secondTurn")(function* (
+          text: string,
+          providerThread: OrchestrationV2ProviderThread,
+          interactionMode: "default" | "plan" = "default",
+          ordinal = 2,
+        ) {
+          const turnInput = yield* second.turnInputFor(providerThread, text, ordinal);
+          yield* second.harness.session.startTurn({
+            ...turnInput,
+            runtimePolicy: { ...turnInput.runtimePolicy, interactionMode },
+          });
+          const terminal = yield* second.harness.awaitEventOf(
+            "turn.terminal",
+            (event) => event.runOrdinal === ordinal,
+          );
+          assert.equal(terminal.status, "completed");
+          return {
+            blocks: promptTextBlocks(second.controller().prompts().at(-1)),
+            providerThread:
+              second.eventsOf("provider_thread.updated").at(-1)?.providerThread ?? providerThread,
+          };
+        });
+
+        const afterReconnect = yield* startOnSecond(
+          "Second turn after restart.",
+          resumed,
+          "default",
+          2,
+        );
+        assert.deepEqual(afterReconnect.blocks, [
+          { type: "text", text: "Second turn after restart." },
+        ]);
+
+        // Switching only interactionMode sends the compact mode block without re-sending orchestration text.
+        const planTurn = yield* startOnSecond(
+          "Plan the change.",
+          afterReconnect.providerThread,
+          "plan",
+          3,
+        );
+        assert.equal(planTurn.blocks.length, 1);
+        assert.include(planTurn.blocks[0]?.text ?? "", "T3 Code interaction mode: Plan");
+        assert.notInclude(planTurn.blocks[0]?.text ?? "", "T3 Code orchestration");
+
+        // Silent compaction (usage drops below half of >= 20k) clears persisted digests.
+        yield* second.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 60_000,
+          size: 1_000_000,
+        });
+        yield* second.controller().emitSessionUpdate({
+          sessionUpdate: "usage_update",
+          used: 15_000,
+          size: 1_000_000,
+        });
+        const afterSilentDrop = (yield* second.harness.awaitEventOf(
+          "provider_thread.updated",
+          (event) =>
+            event.providerThread.contextUsage?.usedTokens === 15_000 &&
+            event.providerThread.nativeMetadata?.acpInstructions?.instructions === undefined,
+        )).providerThread;
+        assert.isUndefined(afterSilentDrop.nativeMetadata?.acpInstructions?.instructions);
+
+        // Even after another runtime restart, instructions are reinjected.
+        const third = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          ensureThread: false,
+          flavor: { supportsCompaction: true },
+          runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+        });
+        const resumedAfterDrop = yield* third.harness.session.resumeThread({
+          threadId,
+          providerThread: afterSilentDrop!,
+          modelSelection: third.modelSelection,
+          runtimePolicy: third.runtimePolicy,
+        });
+        const reinjectedTurnInput = yield* third.turnInputFor(
+          resumedAfterDrop,
+          "After silent compaction.",
+          4,
+        );
+        yield* third.harness.session.startTurn(reinjectedTurnInput);
+        const reinjectedTerminal = yield* third.harness.awaitEventOf("turn.terminal");
+        assert.equal(reinjectedTerminal.status, "completed");
+        assertReinjectedInstructions(
+          promptTextBlocks(third.controller().prompts().at(-1)),
+          "After silent compaction.",
+        );
+
+        // Idle protocol compaction right after resumeThread persists cleared digests.
+        const afterReinject = third.eventsOf("provider_thread.updated").at(-1)?.providerThread;
+        assert.isDefined(afterReinject?.nativeMetadata?.acpInstructions?.instructions);
+        const fourth = yield* openAcpHarness({
+          instanceId,
+          threadId,
+          ensureThread: false,
+          flavor: { supportsCompaction: true },
+          runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+        });
+        yield* fourth.harness.session.resumeThread({
+          threadId,
+          providerThread: afterReinject!,
+          modelSelection: fourth.modelSelection,
+          runtimePolicy: fourth.runtimePolicy,
+        });
+        yield* fourth
+          .controller()
+          .emitSessionUpdate(u.compact("compact-idle-after-resume", "completed"));
+        const clearedIdle = (yield* fourth.harness.awaitEventOf(
+          "provider_thread.updated",
+          (event) =>
+            event.providerThread.nativeMetadata?.acpInstructions?.instructions === undefined,
+        )).providerThread;
+        assert.isUndefined(clearedIdle.nativeMetadata?.acpInstructions?.instructions);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect.each([
     { ending: "agent stays alive", agentExits: false },
     { ending: "agent exits", agentExits: true },
@@ -4387,6 +4572,7 @@ describe("AcpAdapter", () => {
         },
       });
       assert.isString(rolledBack.providerThread.nativeThreadRef?.nativeId);
+      assert.isUndefined(rolledBack.providerThread.nativeMetadata?.acpInstructions?.instructions);
       assert.equal(
         acp.runtimeInputs[1]?.processEnvironment?.T3_ACP_MCP_AUTHORIZATION,
         "Bearer rollback-target-token",
@@ -5336,6 +5522,7 @@ describe("AcpAdapter", () => {
         const postRestart = yield* runTurn("After restart", "Updated Jira issue PROJ-43");
         assert.isAbove(acp.spawnCount(), 1);
         assert.include(postRestart.prompt, tag("Updated Jira issue PROJ-43"));
+        assert.notInclude(postRestart.prompt, "<t3_code_instructions>");
       }).pipe(Effect.provide(layerTest)),
   );
 

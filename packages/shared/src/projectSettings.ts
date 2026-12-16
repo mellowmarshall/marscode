@@ -1,4 +1,5 @@
 import {
+  type DisabledAgentMcpServersProjectOverride,
   type DisabledSkills,
   type DisabledSkillsProjectOverride,
   type McpServerConfig,
@@ -158,6 +159,14 @@ function resolveProjectOverrides(
       sources[key] = "project";
       continue;
     }
+    if (key === "disabledAgentMcpServers") {
+      effective[key] = mergeProjectDisabledAgentMcpServers(
+        settings.disabledAgentMcpServers,
+        overrides.disabledAgentMcpServers,
+      );
+      sources[key] = "project";
+      continue;
+    }
     if (
       (key === "textGenerationModelSelection" || key === "defaultModelSelection") &&
       value !== undefined &&
@@ -238,6 +247,19 @@ export function mergeProjectDisabledSkills(
     else disabled.delete(name.toLowerCase());
   }
   return [...disabled.values()].sort();
+}
+
+function mergeProjectDisabledAgentMcpServers(
+  environment: ReadonlyArray<string>,
+  project: DisabledAgentMcpServersProjectOverride | undefined,
+): ReadonlyArray<string> {
+  if (project === undefined) return environment;
+  const disabled = new Set(environment);
+  for (const [name, off] of Object.entries(project)) {
+    if (off) disabled.add(name);
+    else disabled.delete(name);
+  }
+  return [...disabled].sort();
 }
 
 /** New name-only projects use their checkout until the first thread, even when the default is worktree. */
