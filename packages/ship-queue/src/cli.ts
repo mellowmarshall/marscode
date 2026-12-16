@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- Headless `ship-queue` CLI: submit, watch, status, cancel, and the queue worker.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Headless `ship-queue` CLI: submit, watch, status, cancel, and the queue worker.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -33,19 +33,18 @@ import { isEnded, isJobId, jobLogPath, listJobIds, readJob, readLog } from "./jo
 import { lastMarker, SHIP_QUEUE_STAGE_AFTER, SHIP_QUEUE_STAGE_MARKERS } from "./markers.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { currentProcessIdentity, isProcessAlive } from "./processIdentity.ts";
-import { claimLock, releaseLock, versionWorkerLockPath, workerLockPath } from "./processLocks.ts";
 import { submitJob } from "./submit.ts";
 import { parseSubmitReviewFlags } from "./submitReview.ts";
 import type { ShipQueueDeps } from "./types.ts";
 import { fileChangeWaiter, watchJob } from "./watcher.ts";
-import { cancelJob, dispatchRepoDrains, hasOpenJobsForWorker, runDueWork } from "./worker.ts";
+import { cancelJob } from "./worker.ts";
 import { hasLiveWorkerForJob, launchDetachedWorker } from "./workerLauncher.ts";
-import { readCurrentWorkerVersion, resolveCurrentWorkerVersion } from "./workerVersion.ts";
+import { runWork } from "./workerLoop.ts";
+import { resolveCurrentWorkerVersion } from "./workerVersion.ts";
 
 const QUIET_MS = 300_000;
 export const WATCHER_WAIT_MS = 60_000;
 const WATCH_POLL_MS = 2_000;
-const WORK_TICK_MS = 2_000;
 // A launched worker takes a moment to claim its lock; a watch does not launch another meanwhile.
 const WORKER_RELAUNCH_MS = 30_000;
 
@@ -223,62 +222,6 @@ function watchJobWithWorker(
       id,
     ),
   });
-}
-
-/** One worker per pinned version (zero global drain lock across versions), recorded with its start time. */
-async function runWork(
-  deps: ShipQueueDeps,
-  io: CliIo,
-  once: boolean,
-  tickMs: number = WORK_TICK_MS,
-): Promise<number> {
-  const selfVersion = deps.workerVersion?.version;
-  const primaryLock = selfVersion
-    ? versionWorkerLockPath(deps.root, selfVersion)
-    : workerLockPath(deps.root);
-  if (!claimLock(primaryLock, deps.self, deps.isProcessAlive)) {
-    io.stdout("ship-queue: a worker is already running\n");
-    return 0;
-  }
-  const legacyLock = workerLockPath(deps.root);
-  if (selfVersion) {
-    // Best-effort legacy lock pointer; never blocks a newer version worker when an older one is draining.
-    claimLock(legacyLock, deps.self, deps.isProcessAlive);
-  }
-  const activeRepos = new Map<string, Promise<void>>();
-  let fatalErr: unknown = null;
-  try {
-    if (once) {
-      const res = await runDueWork(deps);
-      for (const id of res.ended) io.stdout(`ended job=${id}\n`);
-      return 0;
-    }
-    for (;;) {
-      dispatchRepoDrains(deps, activeRepos, {
-        onEnded: (id) => io.stdout(`ended job=${id}\n`),
-        onError: (err) => {
-          fatalErr ??= err;
-        },
-      });
-      if (fatalErr !== null) throw fatalErr;
-      const currentVersion = readCurrentWorkerVersion(deps.root)?.version;
-      if (activeRepos.size === 0 && !hasOpenJobsForWorker(deps.root, selfVersion, currentVersion)) {
-        return 0;
-      }
-      await new Promise((resolve) => setTimeout(resolve, tickMs));
-    }
-  } catch (err) {
-    // A detached worker has no terminal; its own failures land beside the queue.
-    NodeFS.appendFileSync(
-      NodePath.join(deps.root, "worker.log"),
-      `${deps.clock.now()} worker ${deps.self.pid}: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`,
-    );
-    return 1;
-  } finally {
-    if (activeRepos.size > 0) await Promise.allSettled(activeRepos.values());
-    releaseLock(primaryLock, deps.self);
-    if (selfVersion) releaseLock(legacyLock, deps.self);
-  }
 }
 
 function runStatus(deps: ShipQueueDeps, io: CliIo, args: ReadonlyArray<string>): number {

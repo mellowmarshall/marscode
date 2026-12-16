@@ -319,6 +319,7 @@ export function dispatchRepoDrains(
   hooks: {
     readonly onEnded?: (jobId: string) => void;
     readonly onError?: (err: unknown) => void;
+    readonly allTasks?: Set<Promise<void>>;
   } = {},
 ): number {
   let started = 0;
@@ -351,9 +352,11 @@ export function dispatchRepoDrains(
           hooks.onError?.(err);
         } finally {
           if (activeRepos.get(repo) === task) activeRepos.delete(repo);
+          hooks.allTasks?.delete(task);
         }
       });
     activeRepos.set(repo, task);
+    hooks.allTasks?.add(task);
   }
   return started;
 }

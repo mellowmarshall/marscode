@@ -4,7 +4,13 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { isEnded, readJob, updateJob } from "./jobStore.ts";
-import { liveWorker, liveWorkerForVersion, type IsAlive } from "./processLocks.ts";
+import {
+  liveWorker,
+  liveWorkerForVersion,
+  pruneDeadWorkerLocks,
+  type IsAlive,
+} from "./processLocks.ts";
+import { workerScopeDescription } from "./workerScope.ts";
 import {
   isSafeVersionId,
   readCurrentWorkerVersion,
@@ -230,6 +236,9 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
     }
   }
 
+  // Prune any stale dead worker locks (and reap orphaned transient scopes from prior SIGKILL/crashes).
+  pruneDeadWorkerLocks(input.root, input.isAlive);
+
   const running = liveWorkerForVersion(input.root, target.version, input.isAlive);
   if (running) {
     return {
@@ -258,6 +267,9 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
         "--scope",
         "--quiet",
         "--collect",
+        `--description=${workerScopeDescription(target.version)}`,
+        "-p",
+        "TimeoutStopSec=5s",
         "--",
         node,
         target.entryPath,
