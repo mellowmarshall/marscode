@@ -1,6 +1,10 @@
 import { requestGuardGrant, useGuardGrant } from "@t3tools/guard-protocol/client";
+import type {
+  GuardRootProvisionSource,
+  GuardRootProvisionSpec,
+} from "@t3tools/guard-protocol/root-provision-request";
 
-import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
+import { normalizeArch, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
 import {
   buildRootGrantRequest,
   buildWslProvisionLines,
@@ -9,6 +13,7 @@ import {
   SELF_SUDO_TOKEN,
   type RootGrantRequest,
 } from "./rootGrant.ts";
+import type { HostToolDrift, ToolDriftReport } from "./toolDrift.ts";
 
 export interface HostRootGrantPlan {
   readonly request: RootGrantRequest;
@@ -25,6 +30,7 @@ export interface RootDriftApprovalInput {
   readonly tools: ReadonlyArray<string>;
   readonly automatedRoot: boolean;
   readonly reason: string;
+  readonly rootProvision?: GuardRootProvisionSpec | undefined;
 }
 
 export interface RootDriftApprovalResult {
@@ -93,6 +99,149 @@ export function rootDriftApprovalCommand(
   ];
 }
 
+function formatBoundedList(items: ReadonlyArray<string>, maxItems: number): string {
+  if (items.length <= maxItems) return items.join(", ");
+  return `${items.slice(0, maxItems).join(", ")} +${items.length - maxItems} more`;
+}
+
+function requiredToolNames(specs: ReadonlyArray<string>): Set<string> {
+  const out = new Set<string>();
+  for (const spec of specs) {
+    const at = spec.indexOf("@");
+    out.add(at >= 0 ? spec.slice(0, at) : spec);
+  }
+  return out;
+}
+
+export function buildRootDriftProvisionContext(input: {
+  readonly source: GuardRootProvisionSource;
+  readonly manifest: CiHostsManifest;
+  readonly report: ToolDriftReport;
+  readonly hostDrift: HostToolDrift;
+  readonly grantPlan: HostRootGrantPlan;
+  readonly cooldownMinutes: number;
+}): { readonly rootProvision: GuardRootProvisionSpec; readonly reason: string } {
+  const affectedRepos = [...new Set(input.hostDrift.affectedRepos)].toSorted();
+  const affectedSet = new Set(affectedRepos);
+  const affectedStatuses = input.report.repos.filter((r) => affectedSet.has(r.repo));
+  const zeroRepos = affectedStatuses.filter((r) => r.zeroSatisfyingHosts);
+  const strandedRepos = affectedStatuses.filter(
+    (r) => !r.zeroSatisfyingHosts && r.strandedOnSingleHost,
+  );
+  const otherRepos = affectedStatuses.filter(
+    (r) => !r.zeroSatisfyingHosts && !r.strandedOnSingleHost,
+  );
+
+  const relevantRequiredTools = new Set<string>();
+  const relevantEligibleHosts = new Set<string>();
+  for (const status of affectedStatuses) {
+    for (const tool of requiredToolNames(status.requiredTools)) relevantRequiredTools.add(tool);
+    for (const h of status.eligibleHosts) relevantEligibleHosts.add(h);
+  }
+
+  const peerNotes: string[] = [];
+  for (const offHost of input.report.offHosts) {
+    if (offHost !== input.hostDrift.host) peerNotes.push(`${offHost}: off`);
+  }
+  for (const unreachable of input.report.unreachableHosts) {
+    if (unreachable !== input.hostDrift.host) peerNotes.push(`${unreachable}: unreachable`);
+  }
+  for (const peer of input.report.hosts) {
+    if (peer.host === input.hostDrift.host) continue;
+    const touchesAffected =
+      peer.affectedRepos.some((r) => affectedSet.has(r)) || relevantEligibleHosts.has(peer.host);
+    if (!touchesAffected) continue;
+    const relevantMissing =
+      relevantRequiredTools.size > 0
+        ? peer.missing.filter((m) => relevantRequiredTools.has(m.tool))
+        : peer.missing;
+    const shownMissing = relevantMissing.length > 0 ? relevantMissing : peer.missing;
+    if (shownMissing.length === 0) continue;
+    peerNotes.push(
+      `${peer.host}: missing ${formatBoundedList(
+        shownMissing.map((m) => m.tool),
+        3,
+      )}`,
+    );
+  }
+
+  const boundedPeers =
+    peerNotes.length <= 6
+      ? peerNotes
+      : [...peerNotes.slice(0, 6), `+${peerNotes.length - 6} more hosts`];
+  const peerSuffix = boundedPeers.length > 0 ? ` (${boundedPeers.join("; ")})` : "";
+
+  let whyNow: string;
+  let urgencySuffix = "";
+  if (zeroRepos.length > 0) {
+    const names = formatBoundedList(
+      zeroRepos.map((r) => r.repo),
+      4,
+    );
+    const verb = zeroRepos.length === 1 ? "has" : "have";
+    const extraStranded =
+      strandedRepos.length > 0
+        ? ` ${formatBoundedList(
+            strandedRepos.map((r) => r.repo),
+            3,
+          )} stranded on 1 CI host.`
+        : "";
+    whyNow = `${names} ${verb} 0 satisfying CI hosts${peerSuffix}.${extraStranded}`;
+    urgencySuffix = " (0 satisfying CI hosts)";
+  } else if (strandedRepos.length > 0) {
+    const names = formatBoundedList(
+      strandedRepos.map((r) => r.repo),
+      4,
+    );
+    const verb = strandedRepos.length === 1 ? "is" : "are";
+    const strandedHosts = [
+      ...new Set(strandedRepos.map((r) => r.strandedHost).filter(Boolean) as string[]),
+    ];
+    const hostClause = strandedHosts.length === 1 ? ` (${strandedHosts[0]})` : "";
+    whyNow = `${names} ${verb} stranded on 1 CI host${hostClause}${peerSuffix}.`;
+    urgencySuffix = " (stranded on 1 CI host)";
+  } else if (otherRepos.length > 0) {
+    const names = formatBoundedList(
+      otherRepos.map((r) => r.repo),
+      4,
+    );
+    const verb = otherRepos.length === 1 ? "declares" : "declare";
+    const satisfying = [
+      ...new Set(
+        otherRepos.flatMap((r) => r.satisfyingHosts).filter((h) => h !== input.hostDrift.host),
+      ),
+    ].toSorted();
+    const satNote =
+      satisfying.length > 0 ? `; currently satisfied on ${formatBoundedList(satisfying, 4)}` : "";
+    whyNow = `${names} ${verb} ${input.grantPlan.tools.join(", ")}, which ${input.hostDrift.host} lacks${satNote}${peerSuffix}.`;
+  } else {
+    whyNow = `${input.hostDrift.host} lacks cataloged CI tools (${input.grantPlan.tools.join(", ")})${peerSuffix}.`;
+  }
+
+  const optionalTools = input.grantPlan.tools.filter(
+    (tool) => input.manifest.toolchain[tool]?.optional === true,
+  );
+  const toolsList = input.grantPlan.tools.join(", ");
+  const reposClause = affectedRepos.length > 0 ? ` for ${formatBoundedList(affectedRepos, 4)}` : "";
+  const reason = `Install ${toolsList} on ${input.hostDrift.host}${reposClause}${urgencySuffix}`;
+
+  const rootProvision: GuardRootProvisionSpec = {
+    source: input.source,
+    host: input.hostDrift.host,
+    ...(input.hostDrift.os ? { os: input.hostDrift.os } : {}),
+    ...(input.hostDrift.arch ? { arch: input.hostDrift.arch } : {}),
+    tools: [...input.grantPlan.tools],
+    ...(optionalTools.length > 0 ? { optionalTools } : {}),
+    affectedRepos,
+    whyNow,
+    commands: [...input.grantPlan.grantLines],
+    automatedRoot: input.grantPlan.automatedRoot,
+    cooldownMinutes: Math.max(1, Math.min(1440, Math.round(input.cooldownMinutes))),
+  };
+
+  return { rootProvision, reason };
+}
+
 /** Human-readable refusal prompt describing the exact sudo/apt commands to approve. */
 export function rootDriftApprovalRefusal(
   input: Pick<RootDriftApprovalInput, "host" | "tools" | "automatedRoot" | "grantLines">,
@@ -126,6 +275,7 @@ export function makeGuardProtocolRootDriftApproval(options?: {
       cwd,
       refusal: rootDriftApprovalRefusal(input),
       proposedReason: input.reason,
+      ...(input.rootProvision ? { rootProvision: input.rootProvision } : {}),
       ...socket,
     });
     if (requested.ok) {
@@ -161,6 +311,23 @@ export async function authorizeHostRootProvision(input: {
   if (!plan) {
     return { approved: false, error: "unable to build root grant plan for requested tools" };
   }
+  const hostOs = (input.probe.__os ?? "").trim().toLowerCase();
+  const hostArch = normalizeArch(input.probe.__arch ?? "");
+  const optionalTools = plan.tools.filter(
+    (tool) => input.manifest.toolchain[tool]?.optional === true,
+  );
+  const rootProvision: GuardRootProvisionSpec = {
+    source: "cli-provision",
+    host: input.host.name,
+    ...(hostOs ? { os: hostOs } : {}),
+    ...(hostArch ? { arch: hostArch } : {}),
+    tools: [...plan.tools],
+    ...(optionalTools.length > 0 ? { optionalTools } : {}),
+    affectedRepos: [],
+    whyNow: `Manual root provisioning requested on ${input.host.name} for ${plan.tools.join(", ")}.`,
+    commands: [...plan.grantLines],
+    automatedRoot: plan.automatedRoot,
+  };
   return input.requestRootApproval({
     host: input.host.name,
     queueRoot: input.queueRoot,
@@ -169,6 +336,7 @@ export async function authorizeHostRootProvision(input: {
     tools: plan.tools,
     automatedRoot: plan.automatedRoot,
     reason: `Provision root tools (${plan.tools.join(", ")}) on CI host ${input.host.name}`,
+    rootProvision,
   });
 }
 

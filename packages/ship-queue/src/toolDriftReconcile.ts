@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Bounded, non-root automated CI host tool-drift convergence loop with per-host backoff and dedup.
 import * as NodePath from "node:path";
 
+import type { GuardRootProvisionSource } from "@t3tools/guard-protocol/root-provision-request";
 import { loadCiHostsManifest, resolveCiHostsPath } from "./ciHosts.ts";
 import { resolveMarscodePrimary } from "./ciHostSync.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
@@ -18,7 +19,11 @@ import {
   readToolDriftReconcileState,
   type HostReconcileState,
 } from "./toolDriftReconcileState.ts";
-import { buildHostRootGrantPlan, type RootDriftApprovalFn } from "./toolDriftRootApproval.ts";
+import {
+  buildHostRootGrantPlan,
+  buildRootDriftProvisionContext,
+  type RootDriftApprovalFn,
+} from "./toolDriftRootApproval.ts";
 
 export const DEFAULT_DRIFT_SWEEP_INTERVAL_MS = 5 * 60_000;
 export const DEFAULT_MIN_RETRY_BACKOFF_MS = 5 * 60_000;
@@ -42,6 +47,7 @@ export interface ReconcileToolDriftInput {
   readonly cooldownAfterSuccessMs?: number | undefined;
   readonly force?: boolean | undefined;
   readonly freshProbe?: boolean | undefined;
+  readonly source?: GuardRootProvisionSource | undefined;
   /** Optional owner approval hook for cataloged root/apt tools; omitted skips root execution. */
   readonly requestRootApproval?: RootDriftApprovalFn | undefined;
   readonly onProgress?: ((line: string) => void) | undefined;
@@ -243,7 +249,15 @@ export async function reconcileToolDrift(
     try {
       let approvedRootTools: string[] = [];
       let approvedRootSpecs: string[] = [];
-      if (canAskRoot && grantPlan && input.requestRootApproval) {
+      if (canAskRoot && grantPlan && manifest && input.requestRootApproval) {
+        const context = buildRootDriftProvisionContext({
+          source: input.source ?? "cli-drift-reconcile",
+          manifest,
+          report: beforeRes.report,
+          hostDrift,
+          grantPlan,
+          cooldownMinutes: Math.max(1, Math.round(maxBackoffMs / 60_000)),
+        });
         const approval = await input.requestRootApproval({
           host: hostDrift.host,
           queueRoot: input.queueRoot,
@@ -251,7 +265,8 @@ export async function reconcileToolDrift(
           grantLines: grantPlan.grantLines,
           tools: grantPlan.tools,
           automatedRoot: grantPlan.automatedRoot,
-          reason: `Install cataloged CI apt tools (${grantPlan.tools.join(", ")}) on ${hostDrift.host} for ${hostDrift.affectedRepos.join(", ")}`,
+          reason: context.reason,
+          rootProvision: context.rootProvision,
         });
         const approvalAtMs = nowFn();
         if (!approval.transient) {

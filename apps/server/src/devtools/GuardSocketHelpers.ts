@@ -14,6 +14,11 @@ import {
   type PendingGuardRequest,
 } from "@t3tools/guard-protocol/protocol";
 import {
+  matchesRootProvisionCommand,
+  parseGuardRootProvisionSpec,
+  type GuardRootProvisionSpec,
+} from "@t3tools/guard-protocol/root-provision-request";
+import {
   parseTaskSpec,
   resolveGitOriginSlug,
   resolveGitRepoRoot,
@@ -375,6 +380,13 @@ export function enqueuePendingGuardRequest(input: {
       ? input.reqRepo || normalizeRepoSlug(NodePath.basename(safeDirectoryScope))
       : "";
   const taskUpgradeEligible = Boolean(taskUpgradeRepo && taskUpgradeScopeDir);
+  let rootProvision: GuardRootProvisionSpec | undefined;
+  if (guard === "owner-check" && msg.root_provision !== undefined) {
+    const parsedRoot = parseGuardRootProvisionSpec(msg.root_provision);
+    if (parsedRoot.ok && matchesRootProvisionCommand(parsedRoot.rootProvision, displayCommand)) {
+      rootProvision = parsedRoot.rootProvision;
+    }
+  }
   const request: PendingGuardRequest = {
     requestId,
     guard,
@@ -396,16 +408,19 @@ export function enqueuePendingGuardRequest(input: {
     ...(osvAdvisories ? { osvAdvisories } : {}),
     ...(jobId ? { jobId } : {}),
     ...(deploy ? { deploy } : {}),
+    ...(rootProvision ? { rootProvision } : {}),
     ...(taskUpgradeEligible ? { taskUpgradeEligible: true } : {}),
   };
 
   const summary = deploy
     ? `${deploy.repo} deploy ${deploy.sha.slice(0, 7)}`
-    : task
-      ? task.summary
-      : osvAdvisories
-        ? `OSV waiver (${osvAdvisories.length} advisories)`
-        : (bundle?.summary ?? displayCommand.slice(0, 3).join(" "));
+    : rootProvision
+      ? `CI host root install: ${rootProvision.host} (${rootProvision.tools.join(", ")})`
+      : task
+        ? task.summary
+        : osvAdvisories
+          ? `OSV waiver (${osvAdvisories.length} advisories)`
+          : (bundle?.summary ?? displayCommand.slice(0, 3).join(" "));
   const scope = task ? "task" : bundleEligible && !deploy ? "bundle" : "once";
   const timer = setTimeout(() => {
     ctx.store.recordEvent({

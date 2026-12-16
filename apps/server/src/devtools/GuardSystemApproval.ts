@@ -9,6 +9,11 @@ import {
 } from "@t3tools/guard-protocol/protocol";
 import { redactArgvCommand } from "@t3tools/guard-protocol/redaction";
 import {
+  matchesRootProvisionCommand,
+  parseGuardRootProvisionSpec,
+  type GuardRootProvisionSpec,
+} from "@t3tools/guard-protocol/root-provision-request";
+import {
   rootDriftApprovalCommand,
   rootDriftApprovalRefusal,
   type RootDriftApprovalFn,
@@ -43,6 +48,7 @@ export interface SystemOwnerApprovalInput {
   readonly cwd: string;
   readonly refusal: string;
   readonly proposedReason: string;
+  readonly rootProvision?: GuardRootProvisionSpec | undefined;
   readonly timeoutMs?: number | undefined;
 }
 
@@ -79,7 +85,7 @@ export function requestSystemOwnerApproval(
               ? { approved: true, approvedBy: String(payload.approved_by ?? "human") }
               : {
                   approved: false,
-                  transient: decision === "expired" || decision === "disconnected",
+                  transient: decision === "disconnected",
                   error: reason || `request ${decision}`,
                 },
           );
@@ -99,6 +105,13 @@ export function requestSystemOwnerApproval(
   const nowMs = Date.now();
   const timeoutMs = input.timeoutMs ?? deps.getDefaultRequestTimeoutMs();
   const requestId = `t3r_${NodeCrypto.randomBytes(10).toString("hex")}`;
+  const parsedRootProvision =
+    input.rootProvision !== undefined ? parseGuardRootProvisionSpec(input.rootProvision) : null;
+  const rootProvision =
+    parsedRootProvision?.ok &&
+    matchesRootProvisionCommand(parsedRootProvision.rootProvision, displayCommand)
+      ? parsedRootProvision.rootProvision
+      : undefined;
   const request: PendingGuardRequest = {
     requestId,
     guard: input.guard,
@@ -114,8 +127,11 @@ export function requestSystemOwnerApproval(
     expiresAt: new Date(nowMs + timeoutMs).toISOString(),
     bundleEligible: false,
     wholeCommitGates: [],
+    ...(rootProvision ? { rootProvision } : {}),
   };
-  const summary = displayCommand.slice(0, 3).join(" ");
+  const summary = rootProvision
+    ? `CI host root install: ${rootProvision.host} (${rootProvision.tools.join(", ")})`
+    : displayCommand.slice(0, 3).join(" ");
 
   return new Promise<RootDriftApprovalResult>((resolve) => {
     const waiters = new Set<
@@ -127,7 +143,7 @@ export function requestSystemOwnerApproval(
             ? { approved: true, approvedBy: String(payload.approved_by ?? "human") }
             : {
                 approved: false,
-                transient: decision === "expired" || decision === "disconnected",
+                transient: decision === "disconnected",
                 error: reason || `request ${decision}`,
               },
         );
@@ -188,5 +204,6 @@ export function makeBrokerRootDriftApproval(broker: GuardGrantBroker): RootDrift
       cwd: input.queueRoot,
       refusal: rootDriftApprovalRefusal(input),
       proposedReason: input.reason,
+      ...(input.rootProvision ? { rootProvision: input.rootProvision } : {}),
     });
 }

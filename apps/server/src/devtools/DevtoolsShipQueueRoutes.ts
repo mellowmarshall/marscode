@@ -78,6 +78,7 @@ export const registerShipQueueDepsScheduler = Effect.fn(
             reconcileDueToolDrift({
               queueRoot,
               marscodeRoot,
+              source: "tool-drift-scheduler",
               ...(broker ? { requestRootApproval: makeBrokerRootDriftApproval(broker) } : {}),
             }),
           ).pipe(Effect.asVoid)

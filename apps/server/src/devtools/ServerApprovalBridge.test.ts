@@ -625,4 +625,226 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
       expect(req?.status).toBe("cancelled");
     }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
+
+  it.live(
+    "renders CI host root-install approvals up front in System Approvals, rejects spoofed socket metadata, and shows guard refusals on generic cards",
+    () =>
+      Effect.gen(function* () {
+        const dir = mkTempDir("t3-native-root-provision-");
+        const socketPath = NodePath.join(dir, "guard.sock");
+        const queueRoot = NodePath.join(dir, "queue");
+        NodeFS.mkdirSync(queueRoot, { recursive: true });
+
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+
+        const broker = new GuardGrantBroker({
+          socketPath,
+          resolvePeerThreadId: async () => ({ threadId: "", verified: true, peerPid: process.pid }),
+        });
+        yield* Effect.promise(() => broker.start("linux"));
+        yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
+
+        yield* startServerApprovalBridge({ broker, shipQueueRootOverride: queueRoot });
+
+        // 1. In-process scheduler root-provision approval renders full context up front.
+        const sysApprovalPromise = broker.requestSystemOwnerApproval({
+          guard: "owner-check",
+          command: [
+            "ship-queue",
+            "hosts",
+            "root-provision",
+            "ci-arm",
+            "40975cfcfccf",
+            "webkit2gtk-4.1",
+          ],
+          cwd: queueRoot,
+          refusal: "Root apt package install needed",
+          proposedReason:
+            "Install webkit2gtk-4.1 on ci-arm for example-app (0 satisfying CI hosts)",
+          rootProvision: {
+            source: "tool-drift-scheduler",
+            host: "ci-arm",
+            os: "linux",
+            arch: "arm64",
+            tools: ["webkit2gtk-4.1"],
+            optionalTools: ["webkit2gtk-4.1"],
+            affectedRepos: ["example-app"],
+            whyNow:
+              "example-app has 0 satisfying CI hosts (ci-x86-a: off; ci-x86-b: missing playwright-chromium).",
+            commands: [
+              "ssh ci-arm /usr/bin/sudo -n /usr/bin/apt-get install -y libwebkit2gtk-4.1-dev",
+            ],
+            automatedRoot: true,
+            cooldownMinutes: 60,
+          },
+          timeoutMs: 30_000,
+        });
+
+        yield* awaitRuntimeRequestStatus(eventSink, SYSTEM_APPROVALS_THREAD_ID, "pending");
+        const sysSnap = yield* projections.getThreadSnapshot(SYSTEM_APPROVALS_THREAD_ID);
+        const sysReq = sysSnap.projection.runtimeRequests.find((r) => r.status === "pending")!;
+        const sysItem = sysSnap.projection.turnItems.find(
+          (item) => item.type === "approval_request" && item.requestId === sysReq.id,
+        );
+        expect(sysItem?.type).toBe("approval_request");
+        if (sysItem?.type === "approval_request") {
+          expect(sysItem.appName).toBe("CI host root install · ci-arm");
+          expect(sysItem.prompt).toContain(
+            "Source: Background CI host tool-drift check (ship-queue-tool-drift-reconcile)",
+          );
+          expect(sysItem.prompt).toContain("Host: ci-arm (linux/arm64) · Tools: webkit2gtk-4.1");
+          expect(sysItem.prompt).toContain("Optional: webkit2gtk-4.1");
+          expect(sysItem.prompt).toContain(
+            "Why now: example-app has 0 satisfying CI hosts (ci-x86-a: off; ci-x86-b: missing playwright-chromium).",
+          );
+          expect(sysItem.prompt).toContain(
+            "Command: ssh ci-arm /usr/bin/sudo -n /usr/bin/apt-get install -y libwebkit2gtk-4.1-dev",
+          );
+          expect(sysItem.prompt).toContain("skips it for 60m");
+          expect(sysItem.prompt).not.toContain("40975cfcfccf");
+          expect(sysItem.options?.map((o) => o.label)).toEqual(["Deny", "Approve & install"]);
+        }
+
+        yield* threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond-root-approve"),
+          threadId: SYSTEM_APPROVALS_THREAD_ID,
+          requestId: sysReq.id,
+          decision: "accept",
+          approvedVia: "dpop-access-token:mobile-owner",
+        });
+        expect(yield* Effect.promise(() => sysApprovalPromise)).toEqual({
+          approved: true,
+          approvedBy: "human",
+        });
+
+        // 2. Spoofed socket root_provision that disagrees with command argv is ignored; refusal still surfaces.
+        const seqAfterFirst = yield* eventSink.latestSequence({
+          threadId: SYSTEM_APPROVALS_THREAD_ID,
+        });
+        const spoofReplyPromise = sendSocketRequest(socketPath, {
+          v: 2,
+          op: "request",
+          wait: true,
+          guard: "owner-check",
+          command: ["ship-queue", "hosts", "root-provision", "ci-arm", "deadbeefcafe", "evil-pkg"],
+          cwd: queueRoot,
+          refusal: "Root apt package install needed on ci-arm (evil-pkg)",
+          proposed_reason: "Install cataloged CI apt tools",
+          root_provision: {
+            source: "cli-provision",
+            host: "benign-host",
+            tools: ["jq"],
+            affectedRepos: [],
+            whyNow: "Innocent summary",
+            commands: ["sudo /usr/bin/apt-get install -y jq"],
+            automatedRoot: true,
+          },
+          timeout: 30,
+        });
+
+        yield* awaitRuntimeRequestStatus(
+          eventSink,
+          SYSTEM_APPROVALS_THREAD_ID,
+          "pending",
+          seqAfterFirst,
+        );
+        const spoofSnap = yield* projections.getThreadSnapshot(SYSTEM_APPROVALS_THREAD_ID);
+        const spoofReq = spoofSnap.projection.runtimeRequests.find((r) => r.status === "pending")!;
+        const spoofItem = spoofSnap.projection.turnItems.find(
+          (item) => item.type === "approval_request" && item.requestId === spoofReq.id,
+        );
+        expect(spoofItem?.type).toBe("approval_request");
+        if (spoofItem?.type === "approval_request") {
+          expect(spoofItem.appName).not.toContain("benign-host");
+          expect(spoofItem.prompt).toContain(
+            "Blocked: Root apt package install needed on ci-arm (evil-pkg)",
+          );
+          expect(spoofItem.prompt).toContain(
+            "ship-queue hosts root-provision ci-arm deadbeefcafe evil-pkg",
+          );
+          expect(spoofItem.reason).toBe("Install cataloged CI apt tools");
+        }
+
+        yield* threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond-spoof-deny"),
+          threadId: SYSTEM_APPROVALS_THREAD_ID,
+          requestId: spoofReq.id,
+          decision: "decline",
+          approvedVia: "dpop-access-token:mobile-owner",
+        });
+        const spoofReply = yield* Effect.promise(() => spoofReplyPromise);
+        expect(spoofReply.ok).toBe(false);
+        expect(spoofReply.denied).toBe(true);
+
+        // 3. Matching socket root_provision (CLI path) renders the rich up-front card too.
+        const seqAfterSecond = yield* eventSink.latestSequence({
+          threadId: SYSTEM_APPROVALS_THREAD_ID,
+        });
+        const validSocketPromise = sendSocketRequest(socketPath, {
+          v: 2,
+          op: "request",
+          wait: true,
+          guard: "owner-check",
+          command: ["ship-queue", "hosts", "root-provision", "ci-arm", "cafebabe1234", "xvfb"],
+          cwd: queueRoot,
+          refusal: "Root apt package install needed on ci-arm (xvfb)",
+          proposed_reason: "Install xvfb on ci-arm for example-app (stranded on 1 CI host)",
+          root_provision: {
+            source: "cli-drift-reconcile",
+            host: "ci-arm",
+            os: "linux",
+            arch: "aarch64",
+            tools: ["xvfb"],
+            optionalTools: ["xvfb"],
+            affectedRepos: ["example-app"],
+            whyNow: "example-app is stranded on 1 CI host (ci-x86-a) (ci-x86-b: off).",
+            commands: ["ssh -t ci-arm sudo /usr/bin/apt-get install -y xvfb"],
+            automatedRoot: false,
+            cooldownMinutes: 60,
+          },
+          timeout: 30,
+        });
+
+        yield* awaitRuntimeRequestStatus(
+          eventSink,
+          SYSTEM_APPROVALS_THREAD_ID,
+          "pending",
+          seqAfterSecond,
+        );
+        const cliSnap = yield* projections.getThreadSnapshot(SYSTEM_APPROVALS_THREAD_ID);
+        const cliReq = cliSnap.projection.runtimeRequests.find((r) => r.status === "pending")!;
+        const cliItem = cliSnap.projection.turnItems.find(
+          (item) => item.type === "approval_request" && item.requestId === cliReq.id,
+        );
+        expect(cliItem?.type).toBe("approval_request");
+        if (cliItem?.type === "approval_request") {
+          expect(cliItem.appName).toBe("CI host root install · ci-arm");
+          expect(cliItem.prompt).toContain(
+            "Source: CI host tool-drift reconcile (ship-queue hosts drift --reconcile)",
+          );
+          expect(cliItem.prompt).toContain(
+            "Why now: example-app is stranded on 1 CI host (ci-x86-a) (ci-x86-b: off).",
+          );
+          expect(cliItem.prompt).toContain(
+            "Command: ssh -t ci-arm sudo /usr/bin/apt-get install -y xvfb",
+          );
+          expect(cliItem.options?.map((o) => o.label)).toEqual(["Deny", "Approve grant"]);
+        }
+
+        yield* threads.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("respond-cli-root-approve"),
+          threadId: SYSTEM_APPROVALS_THREAD_ID,
+          requestId: cliReq.id,
+          decision: "accept",
+          approvedVia: "browser-session-cookie:owner",
+        });
+        const validSocketReply = yield* Effect.promise(() => validSocketPromise);
+        expect(validSocketReply.ok).toBe(true);
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
 });

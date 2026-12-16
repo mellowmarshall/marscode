@@ -38,6 +38,16 @@ export function guardThreadNoticeText(
     }
     return `Host guard: the deploy approval request for ${ref} expired without an owner decision.`;
   }
+  if (req.rootProvision) {
+    const label = `${req.rootProvision.host} (${req.rootProvision.tools.join(", ")})`;
+    if (decision === "approved") {
+      return `Host guard: the owner approved CI host root install on ${label} (${reason}).`;
+    }
+    if (decision === "denied") {
+      return `Host guard: the owner denied CI host root install on ${label}: ${reason}.`;
+    }
+    return `Host guard: the CI host root install request on ${label} expired without an owner decision.`;
+  }
   if (req.task) {
     if (decision === "approved") {
       return `Host guard: the owner approved the 30-minute task grant (${req.task.summary}). Continue the task; matching commands are authorized automatically.`;
