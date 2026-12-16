@@ -116,6 +116,10 @@ vi.mock("../../state/environments", () => ({
   }),
 }));
 
+vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => true,
+}));
+
 vi.mock("../../state/threads", () => ({
   globalServerApprovalsAtom: globalEntriesAtom,
   threadEnvironment: { respondToApproval: {} },

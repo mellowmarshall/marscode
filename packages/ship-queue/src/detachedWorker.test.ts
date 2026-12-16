@@ -10,12 +10,18 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runShipQueueCli } from "./cli.ts";
 import { jobsDir, readJob, readLog } from "./jobStore.ts";
-import { workerLockPath } from "./processLocks.ts";
+import { isProcessAlive } from "./processIdentity.ts";
+import { pruneDeadWorkerLocks, versionWorkerLockPath, workerLockPath } from "./processLocks.ts";
 import {
   withoutAppImageRuntime,
   withoutEphemeralTempDir,
   withoutTestOverrides,
 } from "./workerLauncher.ts";
+import {
+  isOwnedWorkerScopeUnit,
+  parseTransientScopeFromCgroup,
+  stopDeadWorkerScopeUnit,
+} from "./workerScope.ts";
 import { stageWorkerVersion } from "./workerVersion.ts";
 
 const CLI = NodePath.join(import.meta.dirname, "cli.ts");
@@ -381,6 +387,192 @@ describe("detached worker", () => {
     expect(forged.received).toEqual([]);
     await gone(workerLockPath(lane.root));
   });
+});
+
+const hasLiveUserSystemd =
+  process.env.SHIP_QUEUE_NO_SYSTEMD !== "1" &&
+  Boolean(process.env.XDG_RUNTIME_DIR) &&
+  NodeFS.existsSync(NodePath.join(process.env.XDG_RUNTIME_DIR!, "systemd", "private")) &&
+  NodeChildProcess.spawnSync("systemd-run", ["--version"], { stdio: "ignore" }).status === 0 &&
+  NodeChildProcess.spawnSync("systemctl", ["--version"], { stdio: "ignore" }).status === 0;
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function isSystemdUnitInactive(unitName: string): boolean {
+  const runtimeDir = process.env.XDG_RUNTIME_DIR;
+  const unitFile = runtimeDir ? NodePath.join(runtimeDir, "systemd", "transient", unitName) : null;
+  if (unitFile && NodeFS.existsSync(unitFile)) return false;
+  const res = NodeChildProcess.spawnSync("systemctl", ["--user", "is-active", unitName], {
+    stdio: "ignore",
+  });
+  return res.status !== 0;
+}
+
+describe("systemd worker scope cleanup", () => {
+  it.runIf(hasLiveUserSystemd)(
+    "reaps SIGTERM-ignoring orphaned grandchildren and collects the transient scope on worker exit",
+    async () => {
+      const branch = "feat/911-scope-exit";
+      const lane = makeLane(branch, "scope.txt", "scope\n");
+      const orphanPidFile = NodePath.join(lane.tmp, "orphan.pid");
+      const scopeCgroupFile = NodePath.join(lane.tmp, "worker.cgroup");
+
+      NodeFS.writeFileSync(
+        NodePath.join(lane.tmp, "bin", "playbook"),
+        [
+          "#!/usr/bin/env bash",
+          'cat /proc/self/cgroup > "$ORPHAN_CGROUP_FILE"',
+          "setsid bash -c 'trap \"\" TERM; while true; do sleep 60; done' </dev/null >/dev/null 2>&1 &",
+          'echo "$!" > "$ORPHAN_PID_FILE"',
+          'while [ $# -gt 0 ]; do [ "$1" = --out ] && printf "PLAYBOOK REVIEW: PASS\\n" > "$2"; shift; done',
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      cleanups.push(() => {
+        if (NodeFS.existsSync(orphanPidFile)) {
+          const pid = Number.parseInt(NodeFS.readFileSync(orphanPidFile, "utf8").trim(), 10);
+          if (Number.isInteger(pid) && pid > 1 && isPidAlive(pid)) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // already gone
+            }
+          }
+        }
+        if (NodeFS.existsSync(scopeCgroupFile)) {
+          const scope = parseTransientScopeFromCgroup(NodeFS.readFileSync(scopeCgroupFile, "utf8"));
+          if (scope) stopDeadWorkerScopeUnit(scope.unitName);
+        }
+      });
+
+      const env = {
+        ...lane.env,
+        ORPHAN_PID_FILE: orphanPidFile,
+        ORPHAN_CGROUP_FILE: scopeCgroupFile,
+      };
+      const { id } = submit(lane, branch, "Reap scope orphan", env);
+      const { code } = await watchToEnd(lane, id, env);
+      expect(code, readLog(lane.root, id)).toBe(0);
+
+      await gone(workerLockPath(lane.root));
+      await gone(versionWorkerLockPath(lane.root, "harness"));
+
+      const orphanPid = Number.parseInt(NodeFS.readFileSync(orphanPidFile, "utf8").trim(), 10);
+      expect(orphanPid).toBeGreaterThan(1);
+      const scope = parseTransientScopeFromCgroup(NodeFS.readFileSync(scopeCgroupFile, "utf8"));
+      expect(scope).not.toBeNull();
+
+      await expect.poll(() => !isPidAlive(orphanPid), { timeout: 5_000 }).toBe(true);
+      await expect
+        .poll(() => isSystemdUnitInactive(scope!.unitName), { timeout: 5_000 })
+        .toBe(true);
+    },
+  );
+
+  it.runIf(hasLiveUserSystemd)(
+    "stops and collects an orphaned transient scope after a worker crashes with SIGKILL",
+    async () => {
+      const branch = "feat/911-scope-sigkill";
+      const lane = makeLane(branch, "crash.txt", "crash\n");
+      const orphanPidFile = NodePath.join(lane.tmp, "orphan.pid");
+      const scopeCgroupFile = NodePath.join(lane.tmp, "worker.cgroup");
+      const lockPath = versionWorkerLockPath(lane.root, "harness");
+
+      NodeFS.writeFileSync(
+        NodePath.join(lane.tmp, "bin", "playbook"),
+        [
+          "#!/usr/bin/env bash",
+          'if [ ! -f "$ORPHAN_PID_FILE" ]; then',
+          '  cat /proc/self/cgroup > "$ORPHAN_CGROUP_FILE"',
+          "  setsid sleep 120 </dev/null >/dev/null 2>&1 &",
+          '  echo "$!" > "$ORPHAN_PID_FILE"',
+          "fi",
+          'while [ $# -gt 0 ]; do [ "$1" = --out ] && printf "PLAYBOOK REVIEW: CHALLENGED\\n- hold worker for SIGKILL test\\n" > "$2"; shift; done',
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      let recordedWorkerPid = 0;
+      let recordedScopeUnit: string | null = null;
+      cleanups.push(() => {
+        if (recordedWorkerPid > 1 && isPidAlive(recordedWorkerPid)) {
+          try {
+            process.kill(recordedWorkerPid, "SIGKILL");
+          } catch {
+            // already gone
+          }
+        }
+        if (NodeFS.existsSync(orphanPidFile)) {
+          const pid = Number.parseInt(NodeFS.readFileSync(orphanPidFile, "utf8").trim(), 10);
+          if (Number.isInteger(pid) && pid > 1 && isPidAlive(pid)) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {
+              // already gone
+            }
+          }
+        }
+        if (recordedScopeUnit) stopDeadWorkerScopeUnit(recordedScopeUnit);
+      });
+
+      const env = {
+        ...lane.env,
+        ORPHAN_PID_FILE: orphanPidFile,
+        ORPHAN_CGROUP_FILE: scopeCgroupFile,
+      };
+      const { id } = submit(lane, branch, "Recover SIGKILL scope", env);
+      const parked = await watchToEnd(lane, id, env);
+      expect(parked.code, readLog(lane.root, id)).toBe(4);
+
+      const lock = JSON.parse(NodeFS.readFileSync(lockPath, "utf8")) as {
+        pid: number;
+        scopeUnit?: string;
+      };
+      const orphanPid = Number.parseInt(NodeFS.readFileSync(orphanPidFile, "utf8").trim(), 10);
+      const scope = parseTransientScopeFromCgroup(NodeFS.readFileSync(scopeCgroupFile, "utf8"));
+      expect(scope).not.toBeNull();
+      recordedWorkerPid = lock.pid;
+      recordedScopeUnit = scope!.unitName;
+
+      expect(lock.scopeUnit).toBe(scope!.unitName);
+      expect(isOwnedWorkerScopeUnit(scope!.unitName)).toBe(true);
+      const unitFile = NodePath.join(
+        process.env.XDG_RUNTIME_DIR!,
+        "systemd",
+        "transient",
+        scope!.unitName,
+      );
+      expect(NodeFS.readFileSync(unitFile, "utf8")).toContain("TimeoutStopSec=5s");
+      expect(isPidAlive(lock.pid)).toBe(true);
+      expect(isPidAlive(orphanPid)).toBe(true);
+
+      // Simulate OOM/SIGKILL so the worker's finally block never runs.
+      process.kill(lock.pid, "SIGKILL");
+      await expect.poll(() => !isPidAlive(lock.pid), { timeout: 5_000 }).toBe(true);
+      // Confirm the orphaned grandchild keeps the transient scope leaked until recovery runs.
+      expect(isPidAlive(orphanPid)).toBe(true);
+      expect(isOwnedWorkerScopeUnit(scope!.unitName)).toBe(true);
+
+      // Recovery prunes the dead lock and asks systemd to stop the orphaned scope.
+      pruneDeadWorkerLocks(lane.root, isProcessAlive);
+      expect(NodeFS.existsSync(lockPath)).toBe(false);
+
+      await expect.poll(() => !isPidAlive(orphanPid), { timeout: 5_000 }).toBe(true);
+      await expect
+        .poll(() => isSystemdUnitInactive(scope!.unitName), { timeout: 5_000 })
+        .toBe(true);
+    },
+  );
 });
 
 describe("worker environment", () => {

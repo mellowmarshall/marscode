@@ -5,12 +5,14 @@ import * as NodePath from "node:path";
 
 import { repoLockPath } from "./jobStore.ts";
 import { parseProcessIdentity, sameProcess, type ProcessIdentity } from "./processIdentity.ts";
+import { isTransientScopeUnitName, stopDeadWorkerScopeUnit } from "./workerScope.ts";
 
 export type IsAlive = (identity: ProcessIdentity) => boolean;
 
 interface LockContents {
   readonly holder: ProcessIdentity;
   readonly token: string;
+  readonly scopeUnit?: string | undefined;
 }
 
 function readLock(lockPath: string): LockContents | null {
@@ -23,8 +25,16 @@ function readLock(lockPath: string): LockContents | null {
   const holder = parseProcessIdentity(text);
   if (!holder) return null;
   try {
-    const token = (JSON.parse(text) as { token?: unknown }).token;
-    return { holder, token: typeof token === "string" ? token : "" };
+    const parsed = JSON.parse(text) as { token?: unknown; scopeUnit?: unknown };
+    const scopeUnit =
+      typeof parsed.scopeUnit === "string" && isTransientScopeUnitName(parsed.scopeUnit)
+        ? parsed.scopeUnit
+        : undefined;
+    return {
+      holder,
+      token: typeof parsed.token === "string" ? parsed.token : "",
+      ...(scopeUnit ? { scopeUnit } : {}),
+    };
   } catch {
     return null;
   }
@@ -37,9 +47,18 @@ export function lockHolder(lockPath: string): ProcessIdentity | null {
 const UNREADABLE_LOCK: LockContents = { holder: { pid: 0, startTicks: null }, token: "" };
 
 /** Hard-links a fully written file into place: atomic, and it fails when a lock already exists. */
-function linkNewLock(lockPath: string, self: ProcessIdentity, token: string): boolean {
+function linkNewLock(
+  lockPath: string,
+  self: ProcessIdentity,
+  token: string,
+  scopeUnit?: string,
+): boolean {
   const tmp = `${lockPath}.${self.pid}.${token}.tmp`;
-  NodeFS.writeFileSync(tmp, JSON.stringify({ ...self, token }), { mode: 0o600 });
+  const payload =
+    scopeUnit && isTransientScopeUnitName(scopeUnit)
+      ? { ...self, token, scopeUnit }
+      : { ...self, token };
+  NodeFS.writeFileSync(tmp, JSON.stringify(payload), { mode: 0o600 });
   try {
     NodeFS.linkSync(tmp, lockPath);
     return true;
@@ -55,12 +74,12 @@ function linkNewLock(lockPath: string, self: ProcessIdentity, token: string): bo
  * Moves a dead holder's lock aside. The rename is atomic, so of two callers racing for the same
  * stale lock only one moves it; a caller that finds it moved a fresh lock instead puts it back.
  */
-function removeStaleLock(lockPath: string, stale: LockContents, token: string): void {
+function removeStaleLock(lockPath: string, stale: LockContents, token: string): boolean {
   const aside = `${lockPath}.stale.${token}`;
   try {
     NodeFS.renameSync(lockPath, aside);
   } catch {
-    return;
+    return false;
   }
   const moved = readLock(aside);
   if (moved && moved.token !== stale.token) {
@@ -69,19 +88,31 @@ function removeStaleLock(lockPath: string, stale: LockContents, token: string): 
     } catch {
       // another caller has linked its own lock since; it verifies that one itself
     }
+    NodeFS.rmSync(aside, { force: true });
+    return false;
   }
   NodeFS.rmSync(aside, { force: true });
+  const deadScopeUnit = moved?.scopeUnit ?? stale.scopeUnit;
+  if (deadScopeUnit) {
+    stopDeadWorkerScopeUnit(deadScopeUnit);
+  }
+  return true;
 }
 
 /**
  * Takes the lock for `self`; a lock whose holder died (or whose pid was reused) is stale and
  * taken over. Ownership counts only once the file reads back with this claim's own token.
  */
-export function claimLock(lockPath: string, self: ProcessIdentity, isAlive: IsAlive): boolean {
+export function claimLock(
+  lockPath: string,
+  self: ProcessIdentity,
+  isAlive: IsAlive,
+  options?: { readonly scopeUnit?: string | undefined },
+): boolean {
   NodeFS.mkdirSync(NodePath.dirname(lockPath), { recursive: true });
   const token = NodeCrypto.randomUUID();
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (linkNewLock(lockPath, self, token)) {
+    if (linkNewLock(lockPath, self, token, options?.scopeUnit)) {
       const now = readLock(lockPath);
       return now !== null && now.token === token && sameProcess(now.holder, self);
     }
@@ -166,13 +197,31 @@ export function liveWorkerForVersion(
   isAlive: IsAlive,
 ): ProcessIdentity | null {
   if (!SAFE_WORKER_VERSION_RE.test(version)) return null;
-  const holder = lockHolder(versionWorkerLockPath(root, version));
-  return holder && isAlive(holder) ? holder : null;
+  const lockFile = versionWorkerLockPath(root, version);
+  const current = readLock(lockFile);
+  if (!current) return null;
+  if (isAlive(current.holder)) return current.holder;
+  removeStaleLock(lockFile, current, NodeCrypto.randomUUID());
+  return null;
+}
+
+/** Prunes dead legacy and versioned worker locks (and stops their orphaned transient scopes). */
+export function pruneDeadWorkerLocks(root: string, isAlive: IsAlive): void {
+  const legacyFile = workerLockPath(root);
+  const current = readLock(legacyFile);
+  if (current && !isAlive(current.holder)) {
+    removeStaleLock(legacyFile, current, NodeCrypto.randomUUID());
+  }
+  liveVersionedWorkers(root, isAlive);
 }
 
 /** The live queue worker, if any: what a restarted MarsCode reattaches to instead of starting another. */
 export function liveWorker(root: string, isAlive: IsAlive): ProcessIdentity | null {
-  const holder = lockHolder(workerLockPath(root));
-  if (holder && isAlive(holder)) return holder;
+  const legacyFile = workerLockPath(root);
+  const current = readLock(legacyFile);
+  if (current) {
+    if (isAlive(current.holder)) return current.holder;
+    removeStaleLock(legacyFile, current, NodeCrypto.randomUUID());
+  }
   return liveVersionedWorkers(root, isAlive)[0]?.identity ?? null;
 }
