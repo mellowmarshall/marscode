@@ -16,6 +16,7 @@ import { createFleetEventStream, type FleetSseListener } from "./FleetSseStream.
 import type {
   FleetAction,
   FleetAlertsPanel,
+  FleetHostsPanel,
   FleetHostTelemetry,
   FleetNodeState,
   FleetSnapshot,
@@ -31,8 +32,6 @@ const ACTIVE_HOST_INTERVAL_MS = 1_000;
 const ACTIVE_SCANS_INTERVAL_MS = 5_000;
 const BACKGROUND_INTERVAL_MS = 30_000;
 const ON_DEMAND_SCAN_TTL_MS = 15_000;
-const KICK_LEASE_MS = 12_000;
-const KICK_MIN_INTERVAL_MS = 4_500;
 const WORKTREES_TTL_MS = 60_000;
 
 export interface NativeFleetServiceDeps {
@@ -72,15 +71,12 @@ export class NativeFleetService {
   private readonly now: () => number;
   private readonly worktrees: FleetCachedPanel<FleetWorktreesPanel | null>;
   private readonly onProcessTable: NativeFleetServiceDeps["onProcessTable"];
+  private lastEmittedHostsPanel: FleetHostsPanel | null = null;
   private lastForwardedTable: ReadonlyArray<ParsedPsProcess> | null = null;
 
   private readonly activeListeners = new Set<FleetSseListener>();
   private readonly passiveListeners = new Set<FleetSseListener>();
   private readonly actions: FleetActionTracker;
-  private readonly kickedNodes = new Map<
-    string,
-    { readonly expiresAt: number; lastProbedAt: number }
-  >();
 
   private bgTimer: ReturnType<typeof setInterval> | null = null;
   private activeHostTimer: ReturnType<typeof setInterval> | null = null;
@@ -167,7 +163,7 @@ export class NativeFleetService {
       void this.sampleLocalHost(true).catch(() => undefined);
       this.activeHostTimer = setInterval(() => {
         void this.sampleLocalHost(true).catch(() => undefined);
-        void this.tickKickedRemotes().catch(() => undefined);
+        this.tickKickedRemotes();
       }, ACTIVE_HOST_INTERVAL_MS);
       this.activeHostTimer.unref();
     }
@@ -258,6 +254,7 @@ export class NativeFleetService {
       this.forwardProcessTable();
       this.emit("servers", servers);
       this.emit("sessions", sessions);
+      this.syncHostsPanelAndEmit();
       this.emit("alerts", this.getAlerts());
       this.emit("nodes", this.getNodesMap());
     } catch {
@@ -290,7 +287,9 @@ export class NativeFleetService {
   private async probeAllRemotes(): Promise<void> {
     if (this.closed || this.probingRemotes) return;
     const manifest = readCiHostsManifest(this.manifestPath);
-    if (manifest.length === 0) return;
+    if (manifest.length === 0 && Object.keys(this.remoteProber.getCachedNodes()).length === 0) {
+      return;
+    }
     this.probingRemotes = true;
     try {
       await this.remoteProber.probeManifest(manifest, this.hostname);
@@ -302,36 +301,16 @@ export class NativeFleetService {
     }
   }
 
-  private async tickKickedRemotes(): Promise<void> {
-    const now = Date.now();
-    const manifest = readCiHostsManifest(this.manifestPath);
-    for (const [name, lease] of this.kickedNodes) {
-      if (lease.expiresAt <= now) {
-        this.kickedNodes.delete(name);
-        continue;
-      }
-      if (now - lease.lastProbedAt < KICK_MIN_INTERVAL_MS) continue;
-      lease.lastProbedAt = now;
-      const hostEntry = manifest.find((h) => h.name === name);
-      const sshAlias = hostEntry?.ssh ?? (manifest.some((h) => h.on === name) ? name : null);
-      if (!sshAlias) continue;
-      void this.remoteProber
-        .probeTarget({ name, ssh: sshAlias, note: hostEntry?.note })
-        .then(() => {
-          this.emit("nodes", this.getNodesMap());
-        })
-        .catch(() => undefined);
-    }
+  private tickKickedRemotes(): void {
+    this.remoteProber.tickKicked(readCiHostsManifest(this.manifestPath), () => {
+      this.emit("nodes", this.getNodesMap());
+    });
   }
 
   kickNode(hostName: string): { readonly ok: boolean } {
-    const now = Date.now();
-    const existing = this.kickedNodes.get(hostName);
-    this.kickedNodes.set(hostName, {
-      expiresAt: now + KICK_LEASE_MS,
-      lastProbedAt: existing?.lastProbedAt ?? 0,
+    this.remoteProber.kick(hostName, readCiHostsManifest(this.manifestPath), () => {
+      this.emit("nodes", this.getNodesMap());
     });
-    void this.tickKickedRemotes().catch(() => undefined);
     return { ok: true };
   }
 
@@ -423,8 +402,25 @@ export class NativeFleetService {
     return this.actions.get(id);
   }
 
+  private syncHostsPanelAndEmit(): void {
+    const panel = this.ciHosts.getPanel();
+    const prev = this.lastEmittedHostsPanel;
+    if (
+      prev &&
+      prev.report === panel.report &&
+      prev.running === panel.running &&
+      prev.error === panel.error
+    ) {
+      return;
+    }
+    this.lastEmittedHostsPanel = panel;
+    this.emit("hosts", panel);
+  }
+
   private emitHostsAndAlerts(): void {
-    this.emit("hosts", this.ciHosts.getPanel());
+    const panel = this.ciHosts.getPanel();
+    this.lastEmittedHostsPanel = panel;
+    this.emit("hosts", panel);
     this.emit("alerts", this.getAlerts());
   }
 

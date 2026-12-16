@@ -1117,6 +1117,38 @@ describe("devdeckTypes & ThreadDevtoolsPanel helpers", () => {
     expect(probeOnly.ssh).toBe("host-c-wsl");
   });
 
+  it("does not mark a live online node offline when an older hosts-check probe has reached=false", () => {
+    const merged = mergeFleetHosts({
+      localHost: { name: "host-a" },
+      localServers: [],
+      localSessions: [],
+      localAlerts: [],
+      nodes: {
+        "host-b": {
+          status: "up",
+          ssh: "host-b",
+          host: { name: "host-b", cpu_pct: 5, load1: 0.2 },
+        },
+      },
+      hostsReport: {
+        report: {
+          hosts: [
+            {
+              name: "host-b",
+              ssh: "host-b",
+              reached: false,
+              ci_off: false,
+            },
+          ],
+        },
+      },
+      shipPanel: null,
+    });
+    const remote = merged.find((h) => h.id === "host-b");
+    expect(remote?.status).toBe("online");
+    expect(remote?.problem).toBeNull();
+  });
+
   it("classifies live states and status badge variants accurately", () => {
     expect(isShipQueueJobLive({ id: "a", state: "needs-root" })).toBe(true);
     expect(isShipQueueJobLive({ id: "b", state: "parked" })).toBe(true);

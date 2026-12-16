@@ -174,6 +174,7 @@ export class NativeServersScanner {
     readonly map: ReadonlyMap<string, { readonly cpuPct: number; readonly memBytes: number }>;
   } | null = null;
   private statsRefreshInFlight: Promise<void> | null = null;
+  private statsGeneration = 0;
   private lastDockerPsStdout = "";
   private lastDevItems: ReadonlyArray<FleetServerItem> = [];
   private latestServers: ReadonlyArray<FleetServerItem> = [];
@@ -209,6 +210,7 @@ export class NativeServersScanner {
   private async fetchDockerStats(): Promise<
     ReadonlyMap<string, { readonly cpuPct: number; readonly memBytes: number }>
   > {
+    const gen = this.statsGeneration;
     const now = Date.now();
     if (this.statsCache && now - this.statsCache.at < DOCKER_STATS_CACHE_MS) {
       return this.statsCache.map;
@@ -231,7 +233,9 @@ export class NativeServersScanner {
         });
       }
     }
-    this.statsCache = { at: now, map };
+    if (this.statsGeneration === gen) {
+      this.statsCache = { at: Date.now(), map };
+    }
     return map;
   }
 
@@ -239,9 +243,10 @@ export class NativeServersScanner {
     const now = Date.now();
     if (this.statsCache && now - this.statsCache.at < DOCKER_STATS_CACHE_MS) return;
     if (this.statsRefreshInFlight) return;
+    const gen = this.statsGeneration;
     const run = this.fetchDockerStats()
       .then((stats) => {
-        if (!this.lastDockerPsStdout) return;
+        if (this.statsGeneration !== gen || !this.lastDockerPsStdout) return;
         const dockerItems = parseDockerPsLines(this.lastDockerPsStdout, stats);
         const merged = [...dockerItems, ...this.lastDevItems];
         this.latestServers = merged;
@@ -353,11 +358,21 @@ export class NativeServersScanner {
     ]);
 
     this.lastDockerPsStdout = dockerPsStdout;
-    const statsMap = this.statsCache?.map ?? new Map();
-    const dockerItems = dockerPsStdout ? parseDockerPsLines(dockerPsStdout, statsMap) : [];
     const hasRunning =
       dockerPsStdout.length > 0 &&
       dockerPsStdout.split("\n").some((line) => line.split("\t")[2] === "running");
+    if (!hasRunning) {
+      this.statsGeneration += 1;
+      this.statsCache = null;
+    }
+    const nowMs = Date.now();
+    const maxStatsAgeMs =
+      (options?.includeStats ?? false) ? DOCKER_STATS_CACHE_MS * 2 : DOCKER_STATS_CACHE_MS;
+    const statsMap =
+      hasRunning && this.statsCache && nowMs - this.statsCache.at < maxStatsAgeMs
+        ? this.statsCache.map
+        : new Map();
+    const dockerItems = dockerPsStdout ? parseDockerPsLines(dockerPsStdout, statsMap) : [];
 
     const dockerPorts = new Set<number>();
     for (const item of dockerItems) {
@@ -408,6 +423,7 @@ export class NativeServersScanner {
           message: res.stderr.trim() || `docker ${verb} ${containerName} failed`,
         };
       }
+      this.statsGeneration += 1;
       this.statsCache = null;
       return { ok: true, message: `${verb === "start" ? "Started" : "Stopped"} ${containerName}` };
     }

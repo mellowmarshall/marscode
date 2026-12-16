@@ -89,6 +89,10 @@ export function hostOffFilePath(queueRoot: string, hostName: string): string {
   return NodePath.join(queueRoot, "hosts", `${hostName}.off`);
 }
 
+export function hostProbeFilePath(queueRoot: string, hostName: string): string {
+  return NodePath.join(queueRoot, "hosts", `${hostName}.probe`);
+}
+
 export function readHostOffState(queueRoot: string, hostName: string): HostOffState | null {
   const filePath = hostOffFilePath(queueRoot, hostName);
   if (!NodeFS.existsSync(filePath)) return null;
@@ -284,6 +288,124 @@ export async function probeCiHost(input: {
   return parsed;
 }
 
+export function evaluateHostCheckEntry(input: {
+  readonly host: CiHostEntry;
+  readonly manifest: CiHostsManifest;
+  readonly probe: Readonly<Record<string, string>> | null;
+  readonly off: HostOffState | null;
+  readonly probedAt: string | null;
+}): { readonly entry: HostCheckEntry; readonly hasDrift: boolean } {
+  const { host, manifest, probe, off, probedAt } = input;
+  // Moving a data root out of /home needs root, so the Fleet card shows it as a needs-root row.
+  const homeRoot = dataRootUnderHome(host.data_root);
+  const drift: HostCheckDriftRow[] = homeRoot
+    ? [{ text: dataRootUnderHomeNote(host.data_root), state: "needs-root" }]
+    : [];
+  let hasDrift = homeRoot;
+  if (!probe) {
+    return {
+      hasDrift: true,
+      entry: {
+        name: host.name,
+        ssh: host.ssh,
+        reached: false,
+        probed_at: null,
+        platform: null,
+        arch: null,
+        tools: [],
+        drift,
+        notes: [],
+        data_root_under_home: homeRoot,
+        grants: null,
+        no_grant: [],
+        grant_error: "",
+        ci_off: Boolean(off),
+        ci_off_at: off?.at || null,
+        ci_off_by: off?.by || null,
+        ci_off_reason: off?.reason || null,
+      },
+    };
+  }
+
+  const platform = probe.__os ?? null;
+  const tools: HostCheckToolRow[] = [];
+  const needsRootLacks: string[] = [];
+  for (const [toolName, toolSpec] of Object.entries(manifest.toolchain)) {
+    const state = evaluateToolState(toolName, manifest.toolchain, probe);
+    if (state === "missing" || state === "needs-root" || state === "unknown") hasDrift = true;
+    const version = probe[toolName] ?? null;
+    if (state === "needs-root") {
+      needsRootLacks.push(`${toolName}@${toolSpec.version} (has ${version ?? "missing"})`);
+    }
+    tools.push({
+      name: toolName,
+      range: toolSpec.version,
+      version,
+      state,
+      install: toolSpec.install ? "user" : "root",
+      ...(state !== "ok" && state !== "not-for-host" && toolSpec.note
+        ? { note: toolSpec.note }
+        : {}),
+    });
+  }
+
+  let grants: HostCheckEntry["grants"] = null;
+  const noGrant: Array<{ readonly tool: string; readonly why: string }> = [];
+  let grantError = "";
+  if (needsRootLacks.length > 0) {
+    const planned = planToolProvides(manifest.toolchain, platform ?? "", needsRootLacks);
+    const rootTools: string[] = [];
+    for (const item of planned) {
+      if (item.kind === "root" || item.kind === "both") rootTools.push(item.tool);
+      else if (item.kind === "none")
+        noGrant.push({ tool: item.tool, why: item.reason ?? "no grant" });
+    }
+    if (rootTools.length > 0) {
+      try {
+        const req = buildRootGrantRequest(manifest.toolchain, [
+          {
+            host: host.name,
+            ssh: host.ssh ?? "",
+            home: probe.__home ?? "/root",
+            os: platform ?? "",
+            tools: rootTools,
+            ...(host.wsl ? { wsl: host.wsl } : {}),
+          },
+        ]);
+        const first = req.hosts[0];
+        if (first) {
+          grants = { host: first.host, grant: first.grant, local: first.local };
+        }
+      } catch (err) {
+        grantError = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
+  return {
+    hasDrift,
+    entry: {
+      name: host.name,
+      ssh: host.ssh,
+      reached: true,
+      probed_at: probedAt,
+      platform,
+      arch: probe.__arch ? normalizeArch(probe.__arch) : null,
+      tools,
+      drift,
+      notes: [],
+      data_root_under_home: homeRoot,
+      grants,
+      no_grant: noGrant,
+      grant_error: grantError,
+      ci_off: Boolean(off),
+      ci_off_at: off?.at || null,
+      ci_off_by: off?.by || null,
+      ci_off_reason: off?.reason || null,
+    },
+  };
+}
+
 /** Runs a native schema-1 `hosts check` across one or all manifest hosts with zero CLI shell-out. */
 export async function checkCiHosts(input: {
   readonly queueRoot: string;
@@ -314,12 +436,6 @@ export async function checkCiHosts(input: {
 
   for (const host of hostsToCheck) {
     const off = readHostOffState(input.queueRoot, host.name);
-    // Moving a data root out of /home needs root, so the Fleet card shows it as a needs-root row.
-    const homeRoot = dataRootUnderHome(host.data_root);
-    const drift: HostCheckDriftRow[] = homeRoot
-      ? [{ text: dataRootUnderHomeNote(host.data_root), state: "needs-root" }]
-      : [];
-    if (homeRoot) hasDrift = true;
     const probe = await probeCiHost({
       queueRoot: input.queueRoot,
       manifest,
@@ -328,104 +444,15 @@ export async function checkCiHosts(input: {
       fresh: true,
       deps: input.deps,
     });
-    if (!probe) {
-      hasDrift = true;
-      entries.push({
-        name: host.name,
-        ssh: host.ssh,
-        reached: false,
-        probed_at: null,
-        platform: null,
-        arch: null,
-        tools: [],
-        drift,
-        notes: [],
-        data_root_under_home: homeRoot,
-        grants: null,
-        no_grant: [],
-        grant_error: "",
-        ci_off: Boolean(off),
-        ci_off_at: off?.at || null,
-        ci_off_by: off?.by || null,
-        ci_off_reason: off?.reason || null,
-      });
-      continue;
-    }
-
-    const platform = probe.__os ?? null;
-    const tools: HostCheckToolRow[] = [];
-    const needsRootLacks: string[] = [];
-    for (const [toolName, toolSpec] of Object.entries(manifest.toolchain)) {
-      const state = evaluateToolState(toolName, manifest.toolchain, probe);
-      if (state === "missing" || state === "needs-root" || state === "unknown") hasDrift = true;
-      const version = probe[toolName] ?? null;
-      if (state === "needs-root") {
-        needsRootLacks.push(`${toolName}@${toolSpec.version} (has ${version ?? "missing"})`);
-      }
-      tools.push({
-        name: toolName,
-        range: toolSpec.version,
-        version,
-        state,
-        install: toolSpec.install ? "user" : "root",
-        ...(state !== "ok" && state !== "not-for-host" && toolSpec.note
-          ? { note: toolSpec.note }
-          : {}),
-      });
-    }
-
-    let grants: HostCheckEntry["grants"] = null;
-    const noGrant: Array<{ readonly tool: string; readonly why: string }> = [];
-    let grantError = "";
-    if (needsRootLacks.length > 0) {
-      const planned = planToolProvides(manifest.toolchain, platform ?? "", needsRootLacks);
-      const rootTools: string[] = [];
-      for (const item of planned) {
-        if (item.kind === "root" || item.kind === "both") rootTools.push(item.tool);
-        else if (item.kind === "none")
-          noGrant.push({ tool: item.tool, why: item.reason ?? "no grant" });
-      }
-      if (rootTools.length > 0) {
-        try {
-          const req = buildRootGrantRequest(manifest.toolchain, [
-            {
-              host: host.name,
-              ssh: host.ssh ?? "",
-              home: probe.__home ?? "/root",
-              os: platform ?? "",
-              tools: rootTools,
-              ...(host.wsl ? { wsl: host.wsl } : {}),
-            },
-          ]);
-          const first = req.hosts[0];
-          if (first) {
-            grants = { host: first.host, grant: first.grant, local: first.local };
-          }
-        } catch (err) {
-          grantError = err instanceof Error ? err.message : String(err);
-        }
-      }
-    }
-
-    entries.push({
-      name: host.name,
-      ssh: host.ssh,
-      reached: true,
-      probed_at: at,
-      platform,
-      arch: probe.__arch ? normalizeArch(probe.__arch) : null,
-      tools,
-      drift,
-      notes: [],
-      data_root_under_home: homeRoot,
-      grants,
-      no_grant: noGrant,
-      grant_error: grantError,
-      ci_off: Boolean(off),
-      ci_off_at: off?.at || null,
-      ci_off_by: off?.by || null,
-      ci_off_reason: off?.reason || null,
+    const evaluated = evaluateHostCheckEntry({
+      host,
+      manifest,
+      probe,
+      off,
+      probedAt: probe ? at : null,
     });
+    if (evaluated.hasDrift) hasDrift = true;
+    entries.push(evaluated.entry);
   }
 
   return {

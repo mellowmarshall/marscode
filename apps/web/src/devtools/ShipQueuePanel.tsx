@@ -66,9 +66,11 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
   const repos = Array.from(
     new Set(shipJobs.map((j) => j.repo).filter(Boolean) as string[]),
   ).toSorted();
+  const effectiveRepoFilter =
+    repoFilter !== "all" && repos.includes(repoFilter) ? repoFilter : "all";
   const needle = deferredQuery.trim().toLowerCase();
   const filtered = shipJobs.filter((j) => {
-    if (repoFilter !== "all" && j.repo !== repoFilter) return false;
+    if (effectiveRepoFilter !== "all" && j.repo !== effectiveRepoFilter) return false;
     if (!needle) return true;
     const hay =
       `${j.id ?? ""} ${j.repo ?? ""} ${j.title ?? ""} ${j.branch ?? ""} ${j.pr ?? ""}`.toLowerCase();
@@ -132,10 +134,10 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
             />
           </InputGroup>
           {repos.length > 1 ? (
-            <Select value={repoFilter} onValueChange={(v) => v && setRepoFilter(v)}>
+            <Select value={effectiveRepoFilter} onValueChange={(v) => v && setRepoFilter(v)}>
               <SelectTrigger size="sm" className="w-40" aria-label={gt`Filter by repository`}>
                 <SelectValue>
-                  {repoFilter === "all" ? gt`All repos` : repoLabel(repoFilter)}
+                  {effectiveRepoFilter === "all" ? gt`All repos` : repoLabel(effectiveRepoFilter)}
                 </SelectValue>
               </SelectTrigger>
               <SelectPopup align="start">
@@ -348,7 +350,7 @@ function ShipQueuePanelInner({ environmentId }: { readonly environmentId: Enviro
 export function ShipQueuePanel(props: { readonly environmentId: EnvironmentId | null }) {
   return (
     <DevtoolsErrorBoundary panelName="Ship Queue" resetKeys={[props.environmentId]}>
-      <ShipQueuePanelInner {...props} />
+      <ShipQueuePanelInner key={props.environmentId ?? "none"} {...props} />
     </DevtoolsErrorBoundary>
   );
 }

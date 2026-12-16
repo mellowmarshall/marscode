@@ -105,7 +105,7 @@ export function parseDockerPsLines(
       container: cleanName,
       ...(image ? { image } : {}),
       ...(workingDir ? { cwd: workingDir } : {}),
-      ...(stat ? { cpu_pct: stat.cpuPct, mem_bytes: stat.memBytes } : {}),
+      ...(state === "up" && stat ? { cpu_pct: stat.cpuPct, mem_bytes: stat.memBytes } : {}),
       ...(uptimeS !== undefined ? { uptime_s: uptimeS } : {}),
       can_start: state !== "up",
       can_stop: state === "up",

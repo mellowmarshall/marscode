@@ -55,6 +55,10 @@ vi.mock("react", () => ({
   },
 }));
 
+let capabilitiesFetchImpl:
+  | (() => Promise<{ readonly ok: boolean; readonly status: number; readonly data?: unknown }>)
+  | null = null;
+
 vi.mock("./devtoolsClient", () => ({
   hasConnectedEnvironment: () => envConnected,
   subscribeEnvironmentConnected: (envId: string, listener: (connected: boolean) => void) => {
@@ -70,6 +74,7 @@ vi.mock("./devtoolsClient", () => ({
   },
   fetchDevtoolsJson: async (_envId: string, subPath: string) => {
     if (subPath === "/capabilities") {
+      if (capabilitiesFetchImpl) return capabilitiesFetchImpl();
       return {
         ok: true,
         status: 200,
@@ -111,6 +116,7 @@ describe("devtoolsStreams connection recovery", () => {
 
   beforeEach(() => {
     envConnected = false;
+    capabilitiesFetchImpl = null;
     envConnListeners.clear();
     capturedSubscribes.length = 0;
     FakeEventSource.instances = [];
@@ -164,5 +170,74 @@ describe("devtoolsStreams connection recovery", () => {
     const recoveredSnap = streams.useSharedDevdeck(envId, "passive");
     expect(recoveredSnap.live).toBe(true);
     expect(recoveredSnap.error).toBeNull();
+  });
+
+  it("re-runs forced ensureCapabilities even when an in-flight non-forced probe succeeds", async () => {
+    vi.resetModules();
+    const streams = await import("./devtoolsStreams");
+    const envId = "env-caps-force" as EnvironmentId;
+    setMockConnected(envId, true);
+
+    let callCount = 0;
+    let resolveFirst!: (val: { ok: boolean; status: number; data: unknown }) => void;
+    capabilitiesFetchImpl = () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        data: { host: "second-fresh", platform: "linux", guardBrokerListening: true },
+      });
+    };
+
+    const first = streams.ensureCapabilities(envId, false);
+    const forced = streams.ensureCapabilities(envId, true);
+    resolveFirst({
+      ok: true,
+      status: 200,
+      data: { host: "first-stale", platform: "linux", guardBrokerListening: false },
+    });
+
+    await first;
+    const forcedSnap = await forced;
+    expect(callCount).toBe(2);
+    expect(forcedSnap.capabilities?.host).toBe("second-fresh");
+    expect(forcedSnap.capabilities?.guardBrokerListening).toBe(true);
+  });
+
+  it("replaces omitted panels on full active snapshot and clears live on idle teardown", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.resetModules();
+      const streams = await import("./devtoolsStreams");
+      const envId = "env-active-teardown" as EnvironmentId;
+      setMockConnected(envId, true);
+
+      streams.useSharedDevdeck(envId, "active");
+      await flushMicrotasks();
+      const es = FakeEventSource.instances.at(-1)!;
+      es.onopen?.();
+      es.emit("snapshot", {
+        host: { name: "h1" },
+        ship: { hosts: { hosts: [{ name: "legacy" }] } },
+      });
+      expect(streams.useSharedDevdeck(envId, "active").panels?.ship).not.toBeNull();
+
+      // Next full active snapshot omits legacy `ship` panel -> must clear it.
+      es.emit("snapshot", { host: { name: "h1" }, servers: [] });
+      expect(streams.useSharedDevdeck(envId, "active").panels?.ship).toBeNull();
+
+      // Unsubscribe all listeners and advance past idle teardown grace -> live becomes false.
+      for (const unsub of capturedSubscribes.splice(0)) unsub();
+      vi.advanceTimersByTime(16_000);
+      expect(es.closed).toBe(true);
+      expect(streams.useSharedDevdeck(envId, "active").live).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

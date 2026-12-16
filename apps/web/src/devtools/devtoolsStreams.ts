@@ -220,14 +220,12 @@ export function ensureCapabilities(
     return ch.inFlight;
   }
   ch.pendingForce = false;
-  let succeeded = false;
   ch.inFlight = fetchDevtoolsJson<DevtoolsCapabilities>(envId, "/capabilities")
     .then((res) => {
       if (res.status === 404) {
         ch.fetchedAtMs = Date.now();
         ch.snapshot = { capabilities: null, unsupported: true, checked: true };
       } else if (res.ok && res.data) {
-        succeeded = true;
         ch.fetchedAtMs = Date.now();
         ch.snapshot = { capabilities: res.data, unsupported: false, checked: true };
       } else {
@@ -239,12 +237,11 @@ export function ensureCapabilities(
       return ch.snapshot;
     })
     .finally(() => {
+      const needsFollowup = ch.pendingForce;
+      ch.pendingForce = false;
       ch.inFlight = null;
-      if (ch.pendingForce && !succeeded) {
-        ch.pendingForce = false;
+      if (needsFollowup) {
         void ensureCapabilities(envId, true);
-      } else {
-        ch.pendingForce = false;
       }
     });
   return ch.inFlight;
@@ -386,8 +383,9 @@ function applyDevdeckSnapshotJson(ch: DevdeckChannel, rawData: string): void {
     }
     ch.hasConnectedOnce = true;
     ch.lastRawByPanel.clear();
+    const basePanels = ch.connectedMode === "passive" ? ch.snapshot.panels : null;
     ch.snapshot = {
-      panels: mergeDevdeckPanels(ch.snapshot.panels, {
+      panels: mergeDevdeckPanels(basePanels, {
         ...("host" in parsed ? { host: parseHostTelemetry(parsed.host) } : {}),
         ...("servers" in parsed ? { servers: parseServers(parsed.servers) } : {}),
         ...("sessions" in parsed ? { sessions: parseSessions(parsed.sessions) } : {}),
@@ -644,32 +642,7 @@ function connectDevdeckChannel(ch: DevdeckChannel): void {
 
       es.addEventListener("snapshot", ((ev: MessageEvent<string>) => {
         if (ch.generation !== gen) return;
-        try {
-          const parsed = JSON.parse(ev.data) as Record<string, unknown>;
-          if (parsed && typeof parsed === "object") {
-            ch.hasConnectedOnce = true;
-            ch.lastRawByPanel.clear();
-            ch.snapshot = {
-              panels: mergeDevdeckPanels(ch.snapshot.panels, {
-                ...("host" in parsed ? { host: parseHostTelemetry(parsed.host) } : {}),
-                ...("servers" in parsed ? { servers: parseServers(parsed.servers) } : {}),
-                ...("sessions" in parsed ? { sessions: parseSessions(parsed.sessions) } : {}),
-                ...("nodes" in parsed ? { nodes: parseNodes(parsed.nodes) } : {}),
-                ...("hosts" in parsed ? { hosts: parseHosts(parsed.hosts) } : {}),
-                ...("alerts" in parsed ? { alerts: parseAlerts(parsed.alerts) } : {}),
-                ...("ship" in parsed ? { ship: parseShip(parsed.ship) } : {}),
-                ...("worktrees" in parsed ? { worktrees: parseWorktrees(parsed.worktrees) } : {}),
-              }),
-              live: true,
-              error: null,
-              unsupported: false,
-              status: "ready",
-            };
-            notifyDevdeck(ch);
-          }
-        } catch {
-          // ignore
-        }
+        applyDevdeckSnapshotJson(ch, ev.data);
       }) as EventListener);
 
       const bindPanel = <K extends keyof SharedDevdeckPanels>(
@@ -788,6 +761,10 @@ function makeDevdeckSubscriber(channel: DevdeckChannel, mode: DevdeckStreamMode)
           channel.teardownTimer = null;
           if (channel.listeners.size === 0) {
             closeDevdeckConn(channel);
+            if (channel.snapshot.live) {
+              channel.snapshot = { ...channel.snapshot, live: false };
+              syncDevdeckStatus(channel);
+            }
             channel.backoffMs = 1_500;
             maybeReleaseEnvConnectionWatcher(channel.envId);
           }

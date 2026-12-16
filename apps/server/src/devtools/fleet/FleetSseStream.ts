@@ -35,6 +35,10 @@ export function createFleetEventStream(deps: FleetSseStreamDeps): ReadableStream
   let listener: FleetSseListener | null = null;
   let stallTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
+  let snapshotSent = false;
+  const pendingByEvent = new Map<string, unknown>();
+  const pendingActions: unknown[] = [];
+  const MAX_PENDING_ACTIONS = 32;
 
   const clearStallTimer = () => {
     if (stallTimer) {
@@ -47,6 +51,8 @@ export function createFleetEventStream(deps: FleetSseStreamDeps): ReadableStream
     if (closed) return;
     closed = true;
     clearStallTimer();
+    pendingByEvent.clear();
+    pendingActions.length = 0;
     if (listener) {
       bucket.delete(listener);
       listener = null;
@@ -54,32 +60,84 @@ export function createFleetEventStream(deps: FleetSseStreamDeps): ReadableStream
     deps.onIdleStop();
   };
 
+  let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+  const armStallTimer = () => {
+    if (stallTimer || closed) return;
+    stallTimer = setTimeout(() => {
+      const ctrl = streamController;
+      teardown();
+      try {
+        ctrl?.close();
+      } catch {
+        // already closed
+      }
+    }, SSE_STALL_TIMEOUT_MS);
+    stallTimer.unref();
+  };
+
+  const tryEnqueue = (eventName: string, payload: unknown): boolean => {
+    if (closed || !streamController) return false;
+    if ((streamController.desiredSize ?? 0) <= 0) {
+      armStallTimer();
+      return false;
+    }
+    clearStallTimer();
+    try {
+      streamController.enqueue(
+        encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`),
+      );
+      return true;
+    } catch {
+      teardown();
+      return false;
+    }
+  };
+
+  const queueEvent = (eventName: string, payload: unknown) => {
+    if (closed) return;
+    if (eventName === "action") {
+      if (pendingActions.length >= MAX_PENDING_ACTIONS) pendingActions.shift();
+      pendingActions.push(payload);
+      return;
+    }
+    pendingByEvent.set(eventName, payload);
+  };
+
+  const flushPending = () => {
+    if (closed || !snapshotSent) return;
+    while (pendingActions.length > 0) {
+      const next = pendingActions[0];
+      if (!tryEnqueue("action", next)) return;
+      pendingActions.shift();
+    }
+    for (const [eventName, payload] of pendingByEvent) {
+      if (!tryEnqueue(eventName, payload)) return;
+      pendingByEvent.delete(eventName);
+    }
+  };
+
   return new ReadableStream<Uint8Array>(
     {
       start: (controller) => {
+        streamController = controller;
         const enqueueEvent = (eventName: string, payload: unknown) => {
           if (closed) return;
-          if ((controller.desiredSize ?? 0) <= 0) {
-            if (!stallTimer) {
-              stallTimer = setTimeout(() => {
-                teardown();
-                try {
-                  controller.close();
-                } catch {
-                  // already closed
-                }
-              }, SSE_STALL_TIMEOUT_MS);
-              stallTimer.unref();
-            }
+          if (!snapshotSent && eventName !== "snapshot") {
+            queueEvent(eventName, payload);
             return;
           }
-          clearStallTimer();
-          try {
-            controller.enqueue(
-              encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`),
-            );
-          } catch {
-            teardown();
+          if (eventName === "snapshot") {
+            snapshotSent = true;
+            if (!tryEnqueue("snapshot", payload)) {
+              pendingByEvent.set("snapshot", payload);
+              return;
+            }
+            flushPending();
+            return;
+          }
+          if (!tryEnqueue(eventName, payload)) {
+            queueEvent(eventName, payload);
           }
         };
 
@@ -114,10 +172,16 @@ export function createFleetEventStream(deps: FleetSseStreamDeps): ReadableStream
           .then((snap) => {
             if (!closed) enqueueEvent("snapshot", snap);
           })
-          .catch(() => undefined);
+          .catch(() => {
+            if (!closed && !snapshotSent) {
+              snapshotSent = true;
+              flushPending();
+            }
+          });
       },
       pull: () => {
         clearStallTimer();
+        flushPending();
       },
       cancel: () => {
         teardown();
