@@ -14,7 +14,7 @@ import {
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { formatBinaryBytes } from "../lib/formatBytes";
-import type { MergedFleetHost } from "./devdeckTypes";
+import { aggregateFleetAlerts, isAlertFiring, type MergedFleetHost } from "./devdeckTypes";
 import { DevtoolsStateBanner } from "./DevtoolsStateBanner";
 import type { DevtoolsResourceStatus } from "./devtoolsState";
 import { refreshSharedDevdeck } from "./devtoolsStreams";
@@ -204,6 +204,34 @@ export function FleetHostProblemBanner({
           <T>Check hosts</T>
         </Button>
       </div>
+    </div>
+  );
+}
+
+export function FleetHostAlertsBanner({ host }: { readonly host: MergedFleetHost }) {
+  const gt = useGT();
+  const firing = aggregateFleetAlerts([host]).filter((entry) => isAlertFiring(entry.alert.state));
+  if (firing.length === 0) return null;
+  return (
+    <div
+      data-testid="host-alerts-banner"
+      className="flex shrink-0 flex-col gap-1 rounded-xl border border-warning/40 bg-warning/12 p-3 text-xs inset-shadow-2xs inset-shadow-foreground/8 dark:bg-warning/20"
+    >
+      <div className="flex items-center gap-2">
+        <AlertTriangleIcon className="size-4 shrink-0 text-warning" />
+        <Badge size="sm" variant="warning">
+          {gt`Alerts`}
+        </Badge>
+        <span className="font-semibold text-foreground">{host.shortName}</span>
+      </div>
+      <ul className="space-y-0.5 pl-6 font-mono text-2xs text-foreground/85">
+        {firing.map((entry) => (
+          <li key={entry.key}>
+            <span className="font-semibold">{entry.alert.name}</span>
+            {entry.alert.detail ? `: ${entry.alert.detail}` : ""}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

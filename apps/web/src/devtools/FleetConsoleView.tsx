@@ -70,7 +70,7 @@ function FleetConsoleBody({ environmentId }: { readonly environmentId: Environme
     localHost: panels?.host ?? null,
     localServers: panels?.servers ?? [],
     localSessions: panels?.sessions ?? [],
-    localAlerts: [],
+    localAlerts: panels?.alerts?.items ?? [],
     localWorktrees: panels?.worktrees ?? null,
     nodes: panels?.nodes ?? {},
     hostsReport: panels?.hosts ?? null,

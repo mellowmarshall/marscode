@@ -60,7 +60,19 @@ fi
 ${REMOTE_PROCS_PROBE}echo "---CPU---"; [ -z "$cpid" ] || { wait "$cpid" 2>/dev/null; cat "$tmp/cpu" 2>/dev/null; }
 echo "---DOCKER---"
 if [ -n "$docker" ]; then
-  timeout 4 "$docker" ps -a --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}' 2>/dev/null || true
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 4 "$docker" ps -a --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}' 2>/dev/null || true
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout 4 "$docker" ps -a --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}' 2>/dev/null || true
+  else
+    "$docker" ps -a --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}' 2>/dev/null &
+    dpid=$!
+    (trap 'kill "$spid" 2>/dev/null; exit 0' TERM; sleep 4 & spid=$!; wait "$spid" 2>/dev/null && kill "$dpid" 2>/dev/null) >/dev/null 2>&1 &
+    wpid=$!
+    wait "$dpid" 2>/dev/null || true
+    kill "$wpid" 2>/dev/null || true
+    wait "$wpid" 2>/dev/null || true
+  fi
 fi
 echo "---END---"
 `;

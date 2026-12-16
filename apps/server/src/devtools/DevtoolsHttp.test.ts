@@ -2092,7 +2092,9 @@ describe("DevtoolsHttp routes", () => {
     }),
   );
 
-  it("allows POST /api/sessions/<id>/close with ?node=<host> and rejects invalid POST queries", () => {
+  it("allows POST /api/sessions/<id>/close with ?node=<host>, dev:<pid>:<port> server stop, and rejects invalid POST queries", () => {
+    expect(isAllowedFleetPath("POST", "/api/servers/dev%3A1234%3A5173/stop")).toBe(true);
+    expect(isAllowedFleetPath("POST", "/api/servers/dev:1234:5173/stop")).toBe(true);
     expect(
       isAllowedFleetPath("POST", "/api/sessions/process%3A1180298%3A26379999/close?node=host-b"),
     ).toBe(true);

@@ -3,7 +3,9 @@
  * Rejects traversal segments, control characters, and unknown query keys before dispatch.
  */
 const SAFE_SEG = "[A-Za-z0-9._-]+";
-const SAFE_ENCODED_SERVER_ID = `${SAFE_SEG}(?:%2[Ff]${SAFE_SEG})?`;
+const SAFE_SERVER_SEG = "[A-Za-z0-9._:-]+";
+const SAFE_ENCODED_SERVER_SEG = "(?:[A-Za-z0-9._:-]|%3[Aa])+";
+const SAFE_ENCODED_SERVER_ID = `${SAFE_ENCODED_SERVER_SEG}(?:%2[Ff]${SAFE_ENCODED_SERVER_SEG})?`;
 const SAFE_SESSION_ID = "[A-Za-z0-9._:@%-]{1,128}";
 
 const ALLOWED_GET_PATHS: ReadonlyArray<RegExp> = [
@@ -18,7 +20,7 @@ const SESSION_CLOSE_PATH_RE = new RegExp(`^/api/sessions/${SAFE_SESSION_ID}/clos
 
 const ALLOWED_POST_PATHS: ReadonlyArray<RegExp> = [
   new RegExp(`^/api/servers/${SAFE_ENCODED_SERVER_ID}/(start|stop)$`),
-  new RegExp(`^/api/servers/${SAFE_SEG}/${SAFE_SEG}/(start|stop)$`),
+  new RegExp(`^/api/servers/${SAFE_SERVER_SEG}/${SAFE_SERVER_SEG}/(start|stop)$`),
   /^\/api\/hosts\/check$/,
   new RegExp(`^/api/hosts/${SAFE_SEG}/(provision|ci)$`),
   SESSION_CLOSE_PATH_RE,

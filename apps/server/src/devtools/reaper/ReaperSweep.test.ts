@@ -20,6 +20,7 @@ import {
   manifestHistoryRoots,
   PathGuard,
   reapableEphemeralEntries,
+  safeReapRoot,
 } from "./ReaperPathGuard.ts";
 import { scanProcessPaths } from "./ReaperProcPaths.ts";
 import { sweepHost } from "./ReaperHostSweep.ts";
@@ -539,5 +540,13 @@ describe.skipIf(platform !== "linux" && platform !== "darwin")("reaper sweeps", 
       NodeFS.chmodSync(locked, 0o700);
     }
     expect(NodeFS.existsSync(nestedGitHead)).toBe(true);
+  });
+
+  it("allows 2-segment /tmp/<dir> roots while refusing bare /tmp", async () => {
+    const tmpRoot = tempDir("t3-reaper-tmp2-");
+    const homeDir = NodePath.join(tmpRoot, "fake-home");
+    NodeFS.mkdirSync(homeDir, { recursive: true });
+    expect(await safeReapRoot(tmpRoot, homeDir)).toBe(tmpRoot);
+    expect(await safeReapRoot("/tmp", homeDir)).toBeNull();
   });
 });

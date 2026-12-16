@@ -4,6 +4,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 const ENV = EnvironmentId.make("env-local");
 let mockHostGuardsEnabled = true;
+let mockDevdeckPanels: Record<string, unknown> | null = null;
 const fetchSpy = vi.fn();
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -47,7 +48,7 @@ vi.mock("./devtoolsStreams", async (importOriginal) => {
   return {
     ...actual,
     useSharedCapabilities: () => ({ capabilities: { host: "local" }, unsupported: false }),
-    useSharedDevdeck: () => ({ status: "ready", error: null, panels: null }),
+    useSharedDevdeck: () => ({ status: "ready", error: null, panels: mockDevdeckPanels }),
     refreshSharedDevdeck: () => Promise.resolve(),
   };
 });
@@ -91,6 +92,25 @@ describe("FleetConsoleView tabs, Exceptions gating, and navigation", () => {
     });
 
     mockHostGuardsEnabled = true;
+    mockDevdeckPanels = {
+      host: { name: "local-box", cpus: 8, cpu_pct: 12, mem: { used: 1, total: 2 }, disks: [] },
+      servers: [],
+      sessions: [],
+      alerts: {
+        items: [
+          {
+            source: "alerts",
+            name: "port-shadow-5173",
+            state: "firing",
+            detail: "Duplicate listener on port 5173",
+          },
+        ],
+      },
+      nodes: {},
+      hosts: null,
+      ship: null,
+      worktrees: null,
+    };
     openFleetConsole({ section: "machines" });
 
     await using screen = await render(
@@ -103,6 +123,7 @@ describe("FleetConsoleView tabs, Exceptions gating, and navigation", () => {
 
     const exceptionsTab = page.getByRole("tab", { name: "Exceptions" });
     await expect.element(exceptionsTab).toBeVisible();
+    await expect.element(page.getByText("port-shadow-5173")).toBeVisible();
     await expect.element(page.getByRole("tab", { name: "Training" })).not.toBeInTheDocument();
     await userEvent.click(exceptionsTab);
     await expect.element(exceptionsTab).toHaveAttribute("aria-selected", "true");
