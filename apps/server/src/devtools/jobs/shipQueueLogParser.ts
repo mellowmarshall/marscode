@@ -16,6 +16,8 @@ interface DevdeckLogStageInfo {
 }
 
 interface LogStageCacheEntry {
+  readonly dev: number;
+  readonly ino: number;
   readonly mtimeMs: number;
   readonly size: number;
   readonly lastMarker: string;
@@ -70,10 +72,11 @@ export function readShipJobLogInfo(st: ShipJobLogStat | null): DevdeckLogStageIn
   const logPath = st.path;
   try {
     const cached = logStageCache.get(logPath);
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    const sameFile = cached !== undefined && cached.dev === st.dev && cached.ino === st.ino;
+    if (sameFile && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
       return cached.info;
     }
-    const incremental = cached !== undefined && st.size > cached.size;
+    const incremental = sameFile && st.size > cached.size;
     const state = {
       lastMarker: incremental ? cached.lastMarker : "",
       hasPostMerge: incremental ? cached.hasPostMerge : false,
@@ -109,6 +112,8 @@ export function readShipJobLogInfo(st: ShipJobLogStat | null): DevdeckLogStageIn
     };
     if (logStageCache.size > 256) logStageCache.clear();
     logStageCache.set(logPath, {
+      dev: st.dev,
+      ino: st.ino,
       mtimeMs: st.mtimeMs,
       size: st.size,
       lastMarker: state.lastMarker,

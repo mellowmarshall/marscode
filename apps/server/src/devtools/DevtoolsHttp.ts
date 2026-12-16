@@ -277,6 +277,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   const storageRes = yield* handleStorageAndToolRoute({
     method,
     subPath,
+    url: url.value,
   });
   if (storageRes !== null) return storageRes;
 
@@ -338,12 +339,18 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
         if (Option.isSome(serverConfig)) {
           yield* startStorageManifestPublisher(serverConfig.value, settingsService);
         }
-        const hostCfg = DevtoolsConfig.readDevtoolsHostConfig();
-        broker.setRuntimeTimeouts({
-          defaultGrantTtlMs: hostCfg.guards.grant_ttl_s * 1000,
-          defaultRequestTimeoutMs: hostCfg.guards.request_timeout_s * 1000,
-        });
-        jobRegistry.setDefaultStallMinutes(hostCfg.jobs.default_stall_minutes);
+        const applyHostTimeouts = (
+          cfg: ReturnType<typeof DevtoolsConfig.readDevtoolsHostConfig>,
+        ) => {
+          broker.setRuntimeTimeouts({
+            defaultGrantTtlMs: cfg.guards.grant_ttl_s * 1000,
+            defaultRequestTimeoutMs: cfg.guards.request_timeout_s * 1000,
+          });
+          jobRegistry.setDefaultStallMinutes(cfg.jobs.default_stall_minutes);
+        };
+        applyHostTimeouts(DevtoolsConfig.readDevtoolsHostConfig());
+        const stopConfigWatch = DevtoolsConfig.watchHostConfigFile(applyHostTimeouts);
+        yield* Effect.addFinalizer(() => Effect.sync(stopConfigWatch));
         yield* startPluginGatedBroker(broker, platform, () =>
           reconcileMergedShipQueueGrants(broker),
         );

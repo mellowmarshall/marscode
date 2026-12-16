@@ -26,7 +26,10 @@ export interface ShipQueueBridgeUpdate {
 export class ShipQueueBridge {
   private readonly hostname = NodeOS.hostname();
   private readonly onUpdate: (update: ShipQueueBridgeUpdate) => void;
-  private readonly watchers = new Map<string, NodeFS.FSWatcher>();
+  private readonly watchers = new Map<
+    string,
+    { readonly watcher: NodeFS.FSWatcher; readonly dev: number; readonly ino: number }
+  >();
   private readonly current = new Map<
     string,
     {
@@ -103,9 +106,9 @@ export class ShipQueueBridge {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    for (const w of this.watchers.values()) {
+    for (const entry of this.watchers.values()) {
       try {
-        w.close();
+        entry.watcher.close();
       } catch {
         // ignore
       }
@@ -151,8 +154,8 @@ export class ShipQueueBridge {
     return { jobs, queueMeta: this.queueMeta };
   }
 
-  async refresh(allowWhenStopped = false): Promise<void> {
-    const res = await getShipQueueStatus();
+  async refresh(allowWhenStopped = false, fresh = false): Promise<void> {
+    const res = await getShipQueueStatus({ fresh });
     if (!allowWhenStopped && !this.running) return;
     if (!res.ok || !res.data || typeof res.data !== "object") {
       const errMsg = res.error || "ship-queue unavailable";
@@ -263,15 +266,26 @@ export class ShipQueueBridge {
     if (!this.running || this.debounceTimer !== null) return;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.refresh();
+      void this.refresh(false, true);
     }, 300);
     this.debounceTimer.unref();
   };
 
   private watchDir(dir: string): void {
-    if (!this.running || this.watchers.has(dir)) return;
+    if (!this.running) return;
     try {
-      if (!NodeFS.existsSync(dir)) return;
+      const st = NodeFS.lstatSync(dir);
+      if (!st.isDirectory()) return;
+      const existing = this.watchers.get(dir);
+      if (existing) {
+        if (existing.dev === st.dev && existing.ino === st.ino) return;
+        try {
+          existing.watcher.close();
+        } catch {
+          // ignore
+        }
+        this.watchers.delete(dir);
+      }
       const w = NodeFS.watch(dir, { persistent: false }, this.scheduleRefresh);
       w.on("error", () => {
         try {
@@ -279,9 +293,9 @@ export class ShipQueueBridge {
         } catch {
           // ignore
         }
-        this.watchers.delete(dir);
+        if (this.watchers.get(dir)?.watcher === w) this.watchers.delete(dir);
       });
-      this.watchers.set(dir, w);
+      this.watchers.set(dir, { watcher: w, dev: st.dev, ino: st.ino });
     } catch {
       // ignore unwatched dir
     }
@@ -303,10 +317,10 @@ export class ShipQueueBridge {
       desired.add(NodePath.join(this.jobsRootDir, id));
       added += 1;
     }
-    for (const [dir, w] of this.watchers.entries()) {
+    for (const [dir, entry] of this.watchers.entries()) {
       if (!desired.has(dir)) {
         try {
-          w.close();
+          entry.watcher.close();
         } catch {
           // ignore
         }

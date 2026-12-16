@@ -82,9 +82,12 @@ function FleetReaperTabInner({
   const parsedDrafts = parseRuleDrafts(rulesDraft);
   const rulesDirty =
     policyDoc !== null && JSON.stringify(policyDoc.rules) !== JSON.stringify(parsedDrafts.rules);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps latest dirty flag readable inside async policy-load callbacks without resetting fetch lifecycle
+  useEffect(() => {
+    rulesDirtyRef.current = rulesDirty;
+  }, [rulesDirty]);
 
   const handleChangeRules = (updater: (prev: RuleDraftItem[]) => RuleDraftItem[]) => {
-    rulesDirtyRef.current = true;
     setRulesDraft(updater);
   };
 
@@ -191,6 +194,7 @@ function FleetReaperTabInner({
       setPolicyDoc(res.data);
       patchReaperTabCache(environmentId, { policyDoc: res.data });
       setRulesDraft(toRuleDrafts(Array.isArray(res.data.rules) ? res.data.rules : []));
+      setReloadTick((t) => t + 1);
       onFeedback({ tone: "ok", text: gt`Cleanup policy saved` });
     } else {
       onFeedback({

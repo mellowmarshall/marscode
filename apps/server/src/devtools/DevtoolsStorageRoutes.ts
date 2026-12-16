@@ -39,8 +39,12 @@ import * as StorageManifest from "./StorageManifest.ts";
 const decodeProposalDecision = Schema.decodeUnknownOption(ReaperProposalDecision);
 
 export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle")(
-  function* (input: { readonly method: "GET" | "POST"; readonly subPath: string }) {
-    const { method, subPath } = input;
+  function* (input: {
+    readonly method: "GET" | "POST";
+    readonly subPath: string;
+    readonly url?: URL | undefined;
+  }) {
+    const { method, subPath, url } = input;
 
     if (
       (method === "GET" && (subPath === "/reaper/status" || subPath === "/reaper/cargo-dry-run")) ||
@@ -175,9 +179,13 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
       const storageCleanupReport = Option.isSome(storageCleanup)
         ? yield* storageCleanup.value.latestReport.pipe(Effect.orElseSucceed(() => null))
         : null;
+      const forceScanRefresh =
+        subPath === "/storage/scan/refresh" ||
+        url?.searchParams.get("refresh") === "1" ||
+        url?.searchParams.has("_r") === true;
       const hostScan = Option.isNone(reaper)
         ? null
-        : subPath === "/storage/scan/refresh"
+        : forceScanRefresh
           ? yield* reaper.value.refreshScan
           : ((yield* reaper.value.latestScan) ?? (yield* reaper.value.refreshScan));
       if (subPath === "/storage/review") {

@@ -45,7 +45,7 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
       const snapshot = yield* Effect.promise((signal) =>
         DevtoolsFleetConfigCache.getCachedFleetConfigSnapshot({
           refresh,
-          allowStaleWhileRevalidate: true,
+          allowStaleWhileRevalidate: false,
           signal,
         }),
       );
@@ -79,6 +79,11 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
         : [];
       const hostParam = url.searchParams.get("host")?.trim() ?? "";
       let config = DevtoolsConfig.readDevtoolsHostConfig();
+      broker.setRuntimeTimeouts({
+        defaultGrantTtlMs: config.guards.grant_ttl_s * 1000,
+        defaultRequestTimeoutMs: config.guards.request_timeout_s * 1000,
+      });
+      jobRegistry.setDefaultStallMinutes(config.jobs.default_stall_minutes);
       let configPath = DevtoolsConfig.defaultHostConfigPath();
       let hostName: string | undefined;
       let reachable = true;

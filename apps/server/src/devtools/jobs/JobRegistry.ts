@@ -305,7 +305,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
           (broadcaster.subscriberCount === 0 &&
             (shipJobs.size === 0 || now - lastShipRefreshAtMs >= SHIP_UNSUBSCRIBED_REFRESH_TTL_MS)))
       ) {
-        await shipBridge.refresh(true);
+        await shipBridge.refresh(true, Boolean(filter?.refresh));
         lastShipRefreshAtMs = Date.now();
       }
       if (cernoBridge && cernoEnabled && filter?.refresh) {

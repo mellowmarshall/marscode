@@ -477,4 +477,33 @@ describe("ship-queue log tail", () => {
       await registry.dispose();
     }
   });
+
+  it("re-parses from byte 0 when a job log is replaced by a larger new inode", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-log-inode-"));
+    tempDirs.push(dir);
+    const jobsRoot = NodePath.join(dir, "jobs");
+    const jobDir = NodePath.join(jobsRoot, "7777");
+    NodeFS.mkdirSync(jobDir, { recursive: true });
+    const logPath = NodePath.join(jobDir, "log");
+
+    // Original file has POST_MERGE marker.
+    NodeFS.writeFileSync(logPath, "STARTED job=7777\nPOST_MERGE job=7777\n", "utf8");
+    expect(readShipJobLogInfo(statShipJobLog(jobsRoot, "7777"))).toEqual({
+      stage: "deploy",
+      hasPostMerge: true,
+    });
+
+    // Atomically replace with a larger new inode containing only QUEUED + padding (no POST_MERGE).
+    const replacement = `${logPath}.next`;
+    NodeFS.writeFileSync(
+      replacement,
+      `QUEUED job=7777\n${"  normal output line\n".repeat(10)}`,
+      "utf8",
+    );
+    NodeFS.renameSync(replacement, logPath);
+    expect(readShipJobLogInfo(statShipJobLog(jobsRoot, "7777"))).toEqual({
+      stage: "queued",
+      hasPostMerge: false,
+    });
+  });
 });

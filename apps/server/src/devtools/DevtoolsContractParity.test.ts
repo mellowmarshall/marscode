@@ -748,6 +748,70 @@ describe("Devtools server contract parity", () => {
       localHostName: "host-a",
     });
     expect(third.recentFindings.map((r) => r.sourceId)).toContain("c3-clean-pass");
+
+    // Same-inode truncate + rewrite to a larger size must NOT keep deleted records or seek mid-line.
+    const bigLine = (id: string, ts: string) =>
+      JSON.stringify({
+        source_id: id,
+        timestamp_utc: ts,
+        mode: "watch-monitor",
+        harness: "codex-rewritten-long-harness-name-to-grow-file",
+        complete: true,
+        os_exit: 0,
+        stream_bytes: 9999,
+        raw_outcome: "PASS",
+        final_outcome: "PASS",
+        alerts: 0,
+        disagreement: false,
+      });
+    const fd = NodeFS.openSync(indexPath, "w");
+    try {
+      NodeFS.writeSync(
+        fd,
+        `${bigLine("rewritten-1", "2026-11-23T01:00:00.000Z")}\n${bigLine("rewritten-2", "2026-11-23T02:00:00.000Z")}\n${bigLine("rewritten-3", "2026-11-23T03:00:00.000Z")}\n${bigLine("rewritten-4", "2026-11-23T04:00:00.000Z")}\n`,
+      );
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+    const afterRewrite = CernoStats.loadCernoStats({
+      configPath: cfgPath,
+      localHostName: "host-a",
+    });
+    expect(afterRewrite.recentFindings.map((r) => r.sourceId).toSorted()).toEqual([
+      "rewritten-1",
+      "rewritten-2",
+      "rewritten-3",
+      "rewritten-4",
+    ]);
+
+    // Unlink clears cachedIndex, and a partial first line without newline is NOT permanently lost.
+    NodeFS.rmSync(indexPath, { force: true });
+    expect(
+      CernoStats.loadCernoStats({ configPath: cfgPath, localHostName: "host-a" }).totals.captures,
+    ).toBe(0);
+    const fullFirstLine = `${JSON.stringify({
+      source_id: "partial-line-1",
+      timestamp_utc: "2026-11-24T01:00:00.000Z",
+      mode: "watch-monitor",
+      harness: "claude",
+      complete: true,
+      os_exit: 0,
+      stream_bytes: 128,
+      raw_outcome: "PASS",
+      final_outcome: "PASS",
+      alerts: 0,
+      disagreement: false,
+    })}\n`;
+    NodeFS.writeFileSync(indexPath, fullFirstLine.slice(0, 20), "utf8");
+    expect(
+      CernoStats.loadCernoStats({ configPath: cfgPath, localHostName: "host-a" }).totals.captures,
+    ).toBe(0);
+    NodeFS.appendFileSync(indexPath, fullFirstLine.slice(20), "utf8");
+    const afterComplete = CernoStats.loadCernoStats({
+      configPath: cfgPath,
+      localHostName: "host-a",
+    });
+    expect(afterComplete.recentFindings.map((r) => r.sourceId)).toEqual(["partial-line-1"]);
   });
 
   const makeStorageReviewHandler = (config: {
