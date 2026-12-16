@@ -281,7 +281,10 @@ async function checkLineRecursive(
     // 8. Cloud CLI guard (fly/flyctl/doppler), or the §16 text guard for forge CLIs without a shim
     const forge = program === "glab" || program === "tea";
     const cloudVerdict = forge
-      ? decideForgeText(program, words.slice(1), cwd, { env: segEnv })
+      ? decideForgeText(program, words.slice(1), cwd, {
+          env: segEnv,
+          testMode: runtime.testMode,
+        })
       : decideCloudCli(words, cwd, runtime.config, procFs, segEnv);
     if (cloudVerdict.verdict === "deny") {
       const ok = await handleRefusal(
