@@ -1172,4 +1172,83 @@ describe("ship-queue CLI", () => {
     expect(watched.join("\n")).toContain("PLAYBOOK REVIEW: PASS");
     expect(watched.join("\n")).not.toContain("AGENT: quote this review");
   });
+
+  it("bounds status --json to open jobs plus recent limit, omits proof_run in summaries, and supports --all and explicit ids", async () => {
+    const fx = makeFixture();
+    const deps = fx.deps;
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const wt = fx.worktree(`feat/status-${i}`, { [`f${i}.txt`]: `${i}\n` });
+      const submitted = await submitJob(deps, {
+        worktree: wt,
+        branch: `feat/status-${i}`,
+        title: `feat: status ${i}`,
+        body: `Closes #${100 + i}\n`,
+        identity: {},
+      });
+      if (!submitted.ok) throw new Error(submitted.reason);
+      ids.push(submitted.id);
+    }
+    // Keep job 0 open (oldest) and finish jobs 1, 2, 3 with bulky proof_run payloads.
+    for (const id of ids.slice(1)) {
+      const jobPath = NodePath.join(fx.root, "jobs", id, "job.json");
+      const rec = JSON.parse(NodeFS.readFileSync(jobPath, "utf8")) as Record<string, unknown>;
+      rec.state = "done";
+      rec.ended_at = "2026-12-16T07:11:41.232Z";
+      rec.proof_run = {
+        head: "a".repeat(40),
+        base: "b".repeat(40),
+        source: "fresh",
+        observations: [{ name: "resilience.test", status: "covered" }],
+      };
+      NodeFS.writeFileSync(jobPath, JSON.stringify(rec), "utf8");
+      NodeFS.rmSync(NodePath.join(fx.root, "jobs", "open", id), { force: true });
+    }
+
+    const runStatusJson = async (args: ReadonlyArray<string>) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runShipQueueCli(["status", "--json", ...args], {
+        deps,
+        io: {
+          stdout: (t) => out.push(t),
+          stderr: (t) => err.push(t),
+          env: { HOME: fx.tmp, SHIP_QUEUE_ROOT: fx.root },
+          cwd: fx.tmp,
+        },
+      });
+      return {
+        code,
+        err: err.join(""),
+        parsed: out.length > 0 ? (JSON.parse(out.join("")) as Record<string, unknown>) : null,
+      };
+    };
+
+    // --limit 2 keeps oldest open job (ids[0]) plus newest 2 jobs (ids[2], ids[3]), omits proof_run.
+    const limited = await runStatusJson(["--limit", "2"]);
+    expect(limited.code).toBe(0);
+    expect(limited.parsed?.open_count).toBe(1);
+    expect(limited.parsed?.total_count).toBe(4);
+    const limitedJobs = limited.parsed?.jobs as Array<Record<string, unknown>>;
+    expect(limitedJobs.map((j) => j.id)).toEqual([ids[0], ids[2], ids[3]]);
+    expect(limitedJobs.every((j) => !("proof_run" in j))).toBe(true);
+
+    // --all returns all 4 jobs including proof_run.
+    const allRes = await runStatusJson(["--all"]);
+    expect(allRes.code).toBe(0);
+    const allJobs = allRes.parsed?.jobs as Array<Record<string, unknown>>;
+    expect(allJobs.map((j) => j.id)).toEqual(ids);
+    expect(allJobs.find((j) => j.id === ids[1])?.proof_run).toBeDefined();
+
+    // Explicit job ID returns full job including proof_run.
+    const single = await runStatusJson([ids[1]!]);
+    expect(single.code).toBe(0);
+    const singleJobs = single.parsed?.jobs as Array<Record<string, unknown>>;
+    expect(singleJobs).toHaveLength(1);
+    expect(singleJobs[0]?.proof_run).toBeDefined();
+
+    // Invalid --limit returns exit 64.
+    const bad = await runStatusJson(["--limit", "0"]);
+    expect(bad.code).toBe(64);
+  });
 });

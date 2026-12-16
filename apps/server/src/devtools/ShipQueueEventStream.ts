@@ -10,9 +10,12 @@ const MAX_CONSECUTIVE_POLL_FAILURES = 3;
 let inFlightShipStatus: Promise<ExecJsonResult> | null = null;
 let pendingFreshShipStatus: Promise<ExecJsonResult> | null = null;
 
+const SHIP_STATUS_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+
 function runShipQueueStatusOnce(): Promise<ExecJsonResult> {
   const run = execJsonTool("ship-queue", ["status", "--json"], {
     timeoutMs: 15_000,
+    maxBufferBytes: SHIP_STATUS_MAX_BUFFER_BYTES,
   }).finally(() => {
     if (inFlightShipStatus === run) inFlightShipStatus = null;
   });

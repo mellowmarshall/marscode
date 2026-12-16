@@ -314,6 +314,11 @@ function ThreadDevtoolsPanelInner({
           }
         >
           <div className="space-y-1.5 px-2.5">
+            {jobsState.queueMeta.error ? (
+              <div className="text-3xs text-destructive-foreground">
+                {jobsState.queueMeta.error}
+              </div>
+            ) : null}
             {activeJob ? (
               <ShipQueueMiniCard
                 job={activeJob}

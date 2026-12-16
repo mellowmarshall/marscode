@@ -162,6 +162,7 @@ function execProcess(
     readonly cwd?: string | undefined;
     readonly extraEnv?: Readonly<Record<string, string>> | undefined;
     readonly timeoutMs?: number | undefined;
+    readonly maxBufferBytes?: number | undefined;
     readonly signal?: AbortSignal | undefined;
   } = {},
 ): Promise<ExecRawOutput> {
@@ -176,6 +177,12 @@ function execProcess(
   }
 
   const timeoutMs = options.timeoutMs ?? 20_000;
+  const maxBufferBytes =
+    typeof options.maxBufferBytes === "number" &&
+    Number.isFinite(options.maxBufferBytes) &&
+    options.maxBufferBytes > 0
+      ? options.maxBufferBytes
+      : MAX_BUFFER_BYTES;
   const detachedGroup = NodePath.sep === "/";
 
   return new Promise((resolve) => {
@@ -223,7 +230,7 @@ function execProcess(
 
     child.stdout.on("data", (chunk: Buffer) => {
       stdoutBytes += chunk.byteLength;
-      if (stdoutBytes > MAX_BUFFER_BYTES) {
+      if (stdoutBytes > maxBufferBytes) {
         outputExceeded = true;
         killProcessTree(child, detachedGroup);
         return;
@@ -233,7 +240,7 @@ function execProcess(
 
     child.stderr.on("data", (chunk: Buffer) => {
       stderrBytes += chunk.byteLength;
-      if (stderrBytes <= MAX_BUFFER_BYTES) {
+      if (stderrBytes <= maxBufferBytes) {
         stderrChunks.push(chunk);
       }
     });
@@ -276,6 +283,7 @@ export async function execJsonTool(
   options: {
     readonly cwd?: string | undefined;
     readonly timeoutMs?: number | undefined;
+    readonly maxBufferBytes?: number | undefined;
     readonly allowNonZeroJson?: boolean | undefined;
     readonly signal?: AbortSignal | undefined;
   } = {},

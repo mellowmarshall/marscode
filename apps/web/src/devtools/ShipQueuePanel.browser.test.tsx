@@ -138,6 +138,8 @@ vi.mock("./devtoolsClient", async (importOriginal) => {
 
 const jobDetailSpy = vi.fn();
 
+let mockQueueMetaError: string | undefined;
+
 vi.mock("./jobs/jobsStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./jobs/jobsStore")>();
   return {
@@ -147,7 +149,7 @@ vi.mock("./jobs/jobsStore", async (importOriginal) => {
       return {
         jobs: all,
         jobsById: new Map(all.map((s) => [s.id, s])),
-        queueMeta: {},
+        queueMeta: mockQueueMetaError ? { error: mockQueueMetaError } : {},
         live: true,
         error: null,
         unsupported: false,
@@ -732,5 +734,16 @@ describe("ShipQueuePanel at the default window size", () => {
     expect(countBars()).toHaveLength(7);
     expect(countBars()[5]?.className).toContain("bg-success");
     expect(countBars()[6]?.className).toContain("bg-info");
+  });
+
+  it("renders a visible banner when queueMeta.error is reported while cached jobs exist", async () => {
+    mockQueueMetaError = "ship-queue output exceeded limit";
+    try {
+      await using _screen = await renderPanel();
+      await expect.element(page.getByText("ship-queue output exceeded limit")).toBeVisible();
+      await expect.element(page.getByText("#1001", { exact: true })).toBeVisible();
+    } finally {
+      mockQueueMetaError = undefined;
+    }
   });
 });
