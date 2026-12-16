@@ -11,6 +11,7 @@ import {
   shouldHandleAppLink,
   updateLinkedRoute,
 } from "./appLinking";
+import { buildAppLinkingPrefixes, isBareAppSchemeUrl, normalizeAppSchemes } from "./appSchemes";
 
 describe("shouldHandleAppLink", () => {
   it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
@@ -26,6 +27,36 @@ describe("shouldHandleAppLink", () => {
 
   it.each(["t3code://expo-sharing/anything"])("ignores lifecycle URL %s", (url) => {
     expect(shouldHandleAppLink(url, true)).toBe(false);
+  });
+
+  it("normalizes string, array, and undefined expo schemes and filters bare custom scheme launches", () => {
+    expect(normalizeAppSchemes(undefined)).toEqual(["t3code", "t3code-dev", "t3code-preview"]);
+    expect(normalizeAppSchemes("MarsCode-Custom")).toEqual([
+      "t3code",
+      "t3code-dev",
+      "t3code-preview",
+      "marscode-custom",
+    ]);
+    expect(normalizeAppSchemes(["t3code", "custom-a", "custom-b://", "CUSTOM-A"])).toEqual([
+      "t3code",
+      "t3code-dev",
+      "t3code-preview",
+      "custom-a",
+      "custom-b",
+    ]);
+    expect(buildAppLinkingPrefixes(normalizeAppSchemes("custom-a"))).toEqual([
+      "t3code://",
+      "t3code-dev://",
+      "t3code-preview://",
+      "custom-a://",
+    ]);
+
+    const schemes = normalizeAppSchemes(["custom-a", "custom+b.1"]);
+    expect(isBareAppSchemeUrl("custom-a://", schemes)).toBe(true);
+    expect(isBareAppSchemeUrl("custom+b.1:///", schemes)).toBe(true);
+    expect(isBareAppSchemeUrl("custom-a://threads/env-1/t-1", schemes)).toBe(false);
+    expect(shouldHandleAppLink("custom-a://", true, schemes)).toBe(false);
+    expect(shouldHandleAppLink("custom-a://threads/env-1/t-1", true, schemes)).toBe(true);
   });
 });
 

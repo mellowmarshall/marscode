@@ -34,6 +34,7 @@ import serverPackageJson from "../../../server/package.json" with { type: "json"
 
 import type * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
+import { genericFeedUrl, readAppUpdateYml } from "../updates/appUpdateYml.ts";
 
 import * as DesktopSshPasswordPrompts from "./DesktopSshPasswordPrompts.ts";
 
@@ -83,9 +84,10 @@ export interface DesktopSshEnvironmentLayerOptions {
   readonly resolveLauncherId?: Effect.Effect<string | null>;
 }
 
-export const resolveDesktopSshCliRunner = (
+const resolveDesktopSshCliRunner = (
   environment: DesktopEnvironment.DesktopEnvironment["Service"],
   env: NodeJS.ProcessEnv,
+  configuredReleaseBaseUrl?: string,
 ): SshTunnel.RemoteT3RunnerOptions => {
   const devRemoteEntryPath = Option.getOrUndefined(environment.devRemoteT3ServerEntryPath);
   if (environment.isDevelopment && devRemoteEntryPath !== undefined) {
@@ -94,12 +96,32 @@ export const resolveDesktopSshCliRunner = (
       nodeEngineRange: serverPackageJson.engines.node,
     };
   }
-  const releaseBaseUrl = env[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined;
+  const releaseBaseUrl =
+    env[CLI_RELEASE_BASE_URL_ENV]?.trim() || configuredReleaseBaseUrl?.trim() || undefined;
   return {
     archiveVersion: environment.appVersion,
     ...(releaseBaseUrl === undefined ? {} : { releaseBaseUrl }),
   };
 };
+
+export const resolveDesktopSshCliRunnerEffect = Effect.fn("desktop.ssh.resolveCliRunner")(
+  function* (
+    environment: DesktopEnvironment.DesktopEnvironment["Service"],
+    env: NodeJS.ProcessEnv,
+  ) {
+    const devRemoteEntryPath = Option.getOrUndefined(environment.devRemoteT3ServerEntryPath);
+    if (environment.isDevelopment && devRemoteEntryPath !== undefined) {
+      return {
+        nodeScriptPath: devRemoteEntryPath,
+        nodeEngineRange: serverPackageJson.engines.node,
+      } satisfies SshTunnel.RemoteT3RunnerOptions;
+    }
+    const envReleaseBaseUrl = env[CLI_RELEASE_BASE_URL_ENV]?.trim() || undefined;
+    const configuredReleaseBaseUrl =
+      envReleaseBaseUrl ?? genericFeedUrl(yield* readAppUpdateYml(environment.appUpdateYmlPath));
+    return resolveDesktopSshCliRunner(environment, env, configuredReleaseBaseUrl);
+  },
+);
 
 // Remote servers record this ID as their owner, so it has to outlive restarts,
 // updates and edits to a saved connection. Without a stored one there is none.

@@ -42,6 +42,9 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => harness.navigation,
   useRoute: () => ({ name: "ConnectionsNew" }),
 }));
+vi.mock("expo-constants", () => ({
+  default: { expoConfig: { scheme: "t3code" } },
+}));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => null }));
 vi.mock("@clerk/expo", () => ({ useAuth: () => ({ isLoaded: false, isSignedIn: false }) }));
 vi.mock("expo-camera", () => ({

@@ -67,6 +67,8 @@ import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { useControlTheme } from "./components/ui/useControlTheme";
 import { preloadWelcomeArt } from "./components/ui/WelcomeIntro";
 import { consumeInitialAppURL, restoreDraftLinkState, shouldHandleAppLink } from "./lib/appLinking";
+import { buildAppLinkingPrefixes } from "./lib/appSchemes";
+import { resolveConfiguredAppSchemes } from "./lib/configuredAppSchemes";
 import { consumeAndroidLaunchIntent } from "./native/androidLaunchIntent";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
 import { WelcomeAfterSignOut } from "./features/connection/WelcomeRouteScreen";
@@ -157,16 +159,18 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
   );
 }
 
+const configuredAppSchemes = resolveConfiguredAppSchemes();
+
 const appLinking = {
-  prefixes: [
-    Linking.createURL("/"),
-    "t3code://",
-    "t3code-dev://",
-    "t3code-preview://",
-    DEFAULT_HOSTED_APP_URL,
-  ],
+  prefixes: Array.from(
+    new Set([
+      Linking.createURL("/"),
+      ...buildAppLinkingPrefixes(configuredAppSchemes),
+      DEFAULT_HOSTED_APP_URL,
+    ]),
+  ),
   config: { initialRouteName: "Home" },
-  filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig()),
+  filter: (url: string) => shouldHandleAppLink(url, hasCloudPublicConfig(), configuredAppSchemes),
   getInitialURL: async () =>
     (await consumeInitialAppURL({
       getInitialURL: () => Linking.getInitialURL(),
@@ -174,6 +178,7 @@ const appLinking = {
       consumeNativeLaunchIntent: () => consumeAndroidLaunchIntent("url"),
       cloudConfigured: hasCloudPublicConfig(),
       isAndroid: Platform.OS === "android",
+      schemes: configuredAppSchemes,
     })) ?? (await launchWorkspaceURL()),
   getActionFromState: (
     state: Parameters<typeof getActionFromState>[0],

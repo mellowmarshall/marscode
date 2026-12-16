@@ -1,18 +1,24 @@
 import type { NavigationState, PartialState } from "@react-navigation/native";
 
+import { isBareAppSchemeUrl } from "./appSchemes";
+
 /**
  * The Expo dev client launches the app via
  * <scheme>://expo-development-client/?url=<packager> — that URL addresses
  * the launcher, not app navigation. Without this filter it falls through
  * to the NotFound wildcard route on every dev launch.
  */
-export function shouldHandleAppLink(url: string, cloudConfigured: boolean): boolean {
+export function shouldHandleAppLink(
+  url: string,
+  cloudConfigured: boolean,
+  schemes?: ReadonlyArray<string>,
+): boolean {
   // Only the route: a thread link's ?prompt= may mention either lifecycle URL.
   const route = url.split(/[?#]/)[0] ?? "";
   return (
     !route.includes("://expo-development-client") &&
     !route.includes("://expo-sharing") &&
-    !/^t3code(-dev|-preview)?:\/*$/.test(url) &&
+    !isBareAppSchemeUrl(url, schemes) &&
     (cloudConfigured || !CLOUD_ONLY_LINK_PATH.test(route))
   );
 }
@@ -27,10 +33,11 @@ export async function consumeInitialAppURL(input: {
   readonly consumeNativeLaunchIntent: () => Promise<boolean> | boolean;
   readonly cloudConfigured: boolean;
   readonly isAndroid: boolean;
+  readonly schemes?: ReadonlyArray<string>;
 }): Promise<string | null> {
   const url = await input.getInitialURL();
   if (!url) return null;
-  if (input.isAndroid && shouldHandleAppLink(url, input.cloudConfigured)) {
+  if (input.isAndroid && shouldHandleAppLink(url, input.cloudConfigured, input.schemes)) {
     try {
       input.clearInitialURL?.();
     } catch (error) {

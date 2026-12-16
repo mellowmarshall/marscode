@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { msg } from "gt-react-native";
 
 import { markedTextEnglish, type MarkedText } from "@t3tools/client-runtime/errors";
+import { isAppSchemeUrl } from "../../lib/appSchemes";
 
 const MOBILE_PAIRING_URL_PARAM = "pairingUrl";
 
@@ -79,7 +80,10 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
   }
 }
 
-export function extractPairingUrlFromQrPayload(payload: string): string {
+export function extractPairingUrlFromQrPayload(
+  payload: string,
+  schemes?: ReadonlyArray<string>,
+): string {
   const trimmed = payload.trim();
   if (!trimmed) {
     throw new PairingQrPayloadEmptyError({});
@@ -87,7 +91,7 @@ export function extractPairingUrlFromQrPayload(payload: string): string {
 
   try {
     const url = new URL(trimmed);
-    if (url.protocol === "t3code:") {
+    if (isAppSchemeUrl(url.protocol, schemes)) {
       const pairingUrl = url.searchParams.get(MOBILE_PAIRING_URL_PARAM)?.trim() ?? "";
       if (pairingUrl.length > 0) {
         return pairingUrl;

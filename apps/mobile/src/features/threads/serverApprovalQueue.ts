@@ -69,33 +69,12 @@ export function resolveActiveApprovalRouteThread(
   };
 }
 
-export function parseThreadRouteFromPathname(pathname: string): ScopedThreadRef | null {
-  const cleanPath = pathname.split(/[?#]/, 1)[0] ?? "";
-  const match = /^\/threads\/([^/?#]+)\/([^/?#]+)\/?$/.exec(cleanPath);
-  if (!match?.[1] || !match[2]) return null;
-  try {
-    const environmentId = decodeURIComponent(match[1]);
-    const threadId = decodeURIComponent(match[2]);
-    if (environmentId.length === 0 || threadId.length === 0) return null;
-    return {
-      environmentId: EnvironmentId.make(environmentId),
-      threadId: ThreadId.make(threadId),
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function setActiveApprovalRouteThread(next: ScopedThreadRef | null): void {
   const current = appAtomRegistry.get(activeApprovalRouteThreadAtom);
   if (current?.environmentId === next?.environmentId && current?.threadId === next?.threadId) {
     return;
   }
   appAtomRegistry.set(activeApprovalRouteThreadAtom, next);
-}
-
-export function setActiveApprovalRoutePathname(pathname: string): void {
-  setActiveApprovalRouteThread(parseThreadRouteFromPathname(pathname));
 }
 
 interface PendingApprovalThreadSummary {

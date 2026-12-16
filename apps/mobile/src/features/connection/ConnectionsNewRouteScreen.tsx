@@ -25,6 +25,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { AppText as Text, AppTextInput, type AppTextInputProps } from "../../components/ui/AppText";
 import { FrostedCutout } from "../../components/ui/FrostedCutout";
+import { resolveConfiguredAppSchemes } from "../../lib/configuredAppSchemes";
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -179,7 +180,7 @@ function PairingForm({
     setScannerLocked(true);
 
     try {
-      const pairingUrl = extractPairingUrlFromQrPayload(data);
+      const pairingUrl = extractPairingUrlFromQrPayload(data, resolveConfiguredAppSchemes());
       const { host, code } = parsePairingUrl(pairingUrl);
       setHostInput(host);
       setCodeInput(code);

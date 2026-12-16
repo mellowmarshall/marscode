@@ -493,4 +493,64 @@ describe("MacZipUpdater staging validation and atomic swap", () => {
       `-a ${appPath}`,
     ]);
   });
+
+  it("restores Squirrel delegation and clears stale pendingDownload across generic -> non-generic -> generic switches on the same updater", async () => {
+    const execPath = "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)";
+    const receivedCalls: Array<{
+      readonly receiver: unknown;
+      readonly zipFileInfo: unknown;
+      readonly event: MacUpdateDownloadedEvent;
+    }> = [];
+    const fake = createFakeUpdater();
+    fake.updater.updateDownloaded = async function (this: MacUpdaterInternals, zipFileInfo, event) {
+      receivedCalls.push({ receiver: this, zipFileInfo, event });
+      return ["squirrel-handled"];
+    };
+
+    const deps = {
+      platform: "darwin" as const,
+      execPath,
+      readFile: async () => GENERIC_APP_UPDATE_YML,
+      inspectCodesign: async () => ADHOC_CODESIGN,
+    };
+
+    // 1. Activate on explicit generic feed and record a pending download.
+    expect(
+      await prepareMacUpdaterForDownload(fake.updater, { explicitGenericFeed: true }, deps),
+    ).toBe(true);
+    expect(isMacZipUpdaterActive(fake.updater)).toBe(true);
+    await fake.updater.updateDownloaded(
+      { url: "https://updates.example.test/v1.zip" },
+      { downloadedFile: "/tmp/v1.zip", version: "1.0.0" },
+    );
+    expect(fake.dispatched).toHaveLength(1);
+    expect(receivedCalls).toHaveLength(0);
+
+    // 2. Explicitly switch to a non-generic feed (even though app-update.yml is generic):
+    //    must deactivate, clear stale pendingDownload, and delegate back to original Squirrel handler.
+    expect(
+      await prepareMacUpdaterForDownload(fake.updater, { explicitGenericFeed: false }, deps),
+    ).toBe(false);
+    expect(isMacZipUpdaterActive(fake.updater)).toBe(false);
+    const squirrelZipInfo = { url: "https://github.com/example/v2.zip" };
+    const squirrelEvent = { downloadedFile: "/tmp/v2.zip", version: "2.0.0" };
+    expect(await fake.updater.updateDownloaded(squirrelZipInfo, squirrelEvent)).toEqual([
+      "squirrel-handled",
+    ]);
+    expect(receivedCalls).toEqual([
+      { receiver: fake.updater, zipFileInfo: squirrelZipInfo, event: squirrelEvent },
+    ]);
+    await expect(
+      installDownloadedMacZip(fake.updater, { isForceRunAfter: true }, deps),
+    ).rejects.toThrow(/not active/);
+
+    // 3. Switch back to explicit generic feed: reactivates cleanly without leftover v1 download.
+    expect(
+      await prepareMacUpdaterForDownload(fake.updater, { explicitGenericFeed: true }, deps),
+    ).toBe(true);
+    expect(isMacZipUpdaterActive(fake.updater)).toBe(true);
+    await expect(
+      installDownloadedMacZip(fake.updater, { isForceRunAfter: true }, deps),
+    ).rejects.toThrow(/No downloaded macOS update archive/);
+  });
 });

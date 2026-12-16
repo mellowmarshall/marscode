@@ -5,7 +5,8 @@ const DEFAULT_SLOW_START_DELAY_MS = 2_000;
 type DesktopStartupBridge = Pick<
   DesktopBridge,
   "getLocalEnvironmentEnabled" | "getStartupStatus" | "onStartupStatus"
->;
+> &
+  Partial<Pick<DesktopBridge, "getDatabaseMigrationProgress">>;
 
 export function formatStartupStatusMessage(status: DesktopStartupStatus): string | null {
   switch (status.phase) {
@@ -39,6 +40,7 @@ export function mountBootStartupStatus(options: MountBootStartupStatusOptions = 
   const statusEl = doc.getElementById("boot-shell-status");
   const textEl = doc.getElementById("boot-shell-status-text");
   if (!statusEl || !textEl) return () => undefined;
+  const progressEl = doc.getElementById("boot-shell-progress");
 
   const bridge =
     options.bridge ?? (typeof window === "undefined" ? undefined : window.desktopBridge);
@@ -50,10 +52,14 @@ export function mountBootStartupStatus(options: MountBootStartupStatusOptions = 
     // Fall back to the generic delayed status if the bridge cannot be queried synchronously.
   }
 
+  const hasMigrationProgressBridge = typeof bridge?.getDatabaseMigrationProgress === "function";
+  const isMigrationProgressVisible = () => progressEl !== null && !progressEl.hidden;
+
   const delayMs = options.delayMs ?? DEFAULT_SLOW_START_DELAY_MS;
   let disposed = false;
   let visible = false;
   let pushed = false;
+  let delayElapsed = false;
   let latestStatus: DesktopStartupStatus = {
     phase: "starting",
     migrationCurrent: null,
@@ -71,6 +77,10 @@ export function mountBootStartupStatus(options: MountBootStartupStatusOptions = 
 
   const reveal = (message: string | null) => {
     if (disposed || message === null) return;
+    if (isMigrationProgressVisible()) {
+      statusEl.hidden = true;
+      return;
+    }
     visible = true;
     textEl.textContent = message;
     statusEl.hidden = false;
@@ -83,6 +93,9 @@ export function mountBootStartupStatus(options: MountBootStartupStatusOptions = 
     textEl.textContent = "";
   };
 
+  const shouldSuppressMigrationStatus = (status: DesktopStartupStatus) =>
+    status.phase === "migrating" && progressEl !== null && hasMigrationProgressBridge;
+
   const apply = (status: DesktopStartupStatus) => {
     if (disposed) return;
     latestStatus = status;
@@ -91,14 +104,42 @@ export function mountBootStartupStatus(options: MountBootStartupStatusOptions = 
       hide();
       return;
     }
-    if (status.phase === "migrating" || visible) {
+    if (shouldSuppressMigrationStatus(status)) {
+      visible = false;
+      statusEl.hidden = true;
+      textEl.textContent = "";
+      return;
+    }
+    if (status.phase === "migrating" || visible || delayElapsed) {
       clearDelay();
       reveal(message);
     }
   };
 
+  const syncWithProgressPanel = () => {
+    if (disposed) return;
+    if (isMigrationProgressVisible()) {
+      statusEl.hidden = true;
+      return;
+    }
+    if (shouldSuppressMigrationStatus(latestStatus)) return;
+    const message = bridge ? formatStartupStatusMessage(latestStatus) : "Starting…";
+    if (message === null) return;
+    if (latestStatus.phase === "recovering" || visible || delayElapsed) {
+      reveal(message);
+    }
+  };
+
+  let progressObserver: MutationObserver | undefined;
+  if (progressEl && typeof MutationObserver !== "undefined") {
+    progressObserver = new MutationObserver(syncWithProgressPanel);
+    progressObserver.observe(progressEl, { attributes: true, attributeFilter: ["hidden"] });
+  }
+
   timer = setTimeout(() => {
     timer = undefined;
+    delayElapsed = true;
+    if (shouldSuppressMigrationStatus(latestStatus)) return;
     const fallbackMessage = bridge ? formatStartupStatusMessage(latestStatus) : "Starting…";
     reveal(fallbackMessage);
   }, delayMs);
@@ -122,6 +163,7 @@ export function mountBootStartupStatus(options: MountBootStartupStatusOptions = 
   return () => {
     disposed = true;
     clearDelay();
+    progressObserver?.disconnect();
     unsubscribe?.();
   };
 }
