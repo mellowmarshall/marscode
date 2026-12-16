@@ -135,7 +135,7 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
               ) : null}
             </>
           ) : (
-            <span className="text-warning">
+            <span className="text-warning-foreground">
               <T>Provider process is gone. Interrupt or restart the run to respond.</T>
             </span>
           )}

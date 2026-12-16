@@ -16,6 +16,7 @@ import {
   stepHtmlRenderZoom,
 } from "~/lib/htmlRenderPreferences";
 import { observeResize } from "~/lib/observeResize";
+import { textDirection } from "~/textDirection";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
@@ -142,7 +143,9 @@ export function HtmlRenderDialog(props: {
             </div>
           </div>
           <div className="mx-auto mt-3 flex w-fit max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-card/85 py-1 ps-4 pe-1 text-card-foreground text-xs shadow-lg backdrop-blur-md">
-            <span className="min-w-0 truncate text-muted-foreground">{title}</span>
+            <span className="min-w-0 truncate text-muted-foreground" dir={textDirection(title)}>
+              {title}
+            </span>
             <div className="flex shrink-0 items-center gap-0.5">
               <Button
                 aria-label={gt`Fit to window`}

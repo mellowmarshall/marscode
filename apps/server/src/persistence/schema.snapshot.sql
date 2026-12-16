@@ -861,6 +861,16 @@ CREATE TABLE workflow_run_result_previews (
     ) WITHOUT ROWID;
 
 -- @statement
+CREATE TABLE home_widgets (
+      widget_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      elements_json TEXT NOT NULL,
+      thread_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+-- @statement
 CREATE VIRTUAL TABLE orchestration_v2_message_search USING fts5(
       text,
       content = '',
@@ -1047,6 +1057,12 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (152, '1970-01-01 00:00:00', 'WorkflowStepThreadIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (153, '1970-01-01 00:00:00', 'HomeWidgets');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (154, '1970-01-01 00:00:00', 'HomeWidgetInlineWorkOutput');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (16, '1970-01-01 00:00:00', 'CanonicalizeModelSelections');

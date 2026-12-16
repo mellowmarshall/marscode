@@ -1,5 +1,7 @@
 import type { CSSProperties } from "react";
 import { useState } from "react";
+import { isElectron } from "~/env";
+import { useMinimapAudioSync } from "../chat/minimapAudioSync";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -62,6 +64,7 @@ const OUTPUT_HIGHLIGHTING_LABELS: Record<OutputHighlightingMode, string> = {
 
 export function AppearanceSettingsPanel() {
   const searchableSetting = useSearchableSetting();
+  const [syncAudio, setSyncAudio] = useMinimapAudioSync();
   const {
     appearanceMode,
     refreshTheme,
@@ -342,6 +345,19 @@ export function AppearanceSettingsPanel() {
             />
           }
         />
+        {isElectron ? (
+          <SettingsRow
+            {...searchableSetting("minimap-system-audio")}
+            description={gt`When the minimap is in view, automatically follow all audio on this device, including calls and alerts. Screen access is required to start. Video stops immediately. Audio stays on this device and is never saved.`}
+            control={
+              <Switch
+                checked={syncAudio}
+                onCheckedChange={setSyncAudio}
+                aria-label={searchableSetting("minimap-system-audio").title}
+              />
+            }
+          />
+        ) : null}
         <SettingsRow
           {...searchableSetting("provider-tui-palettes")}
           description={gt`Tint assistant markdown, inline code pills, and terminal output using each provider’s native TUI palette (Claude Code, Codex, Antigravity, Muse).`}

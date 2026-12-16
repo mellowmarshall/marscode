@@ -6,10 +6,20 @@ import type { McpToolExposureMode } from "./mcpSession.ts";
 const THEME_ROUTING = `- A user who asks by name to restyle T3 Code itself means the app they run: \`t3_theme_read\`, then \`t3_theme_set\`. One who says they are working on T3 Code's source, or on a project's own styles, wants a file edit.
 `;
 
+// Without it Haiku wrote WidgetKit code into an empty project. Only servers with the
+// `home_widgets` feature flag serve `t3_widget_set`, so only they carry it.
+const WIDGET_ROUTING = `- A widget for the user's own phone Home Screen: \`t3_widget_set\`, never widget code. Code only for a widget their project's app ships.
+`;
+
+export interface T3CodeOrchestrationOptions {
+  readonly themeRouting?: boolean;
+  readonly widgetRouting?: boolean;
+}
+
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const t3CodeOrchestrationSections = (
   nativeSubagents = true,
-  { themeRouting = false }: { readonly themeRouting?: boolean } = {},
+  { themeRouting = false, widgetRouting = false }: T3CodeOrchestrationOptions = {},
 ): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
@@ -36,7 +46,7 @@ Ordinary coding tasks need no T3 tools.
 - Before review in Playbook repos, apply the resilience-perf skill if available. Check changed capabilities for replay, recovery, bounded work and measured cost. In repos with ci.proofs, map new behavior to real tests, include shared inputs, and verify CI selects them. Only the runner records successful executions in checks[].proofs. Reviewers verify shared guarantees cover this version and path. Report observe gaps without blocking.
 - Before \`ship-queue submit\`, review: \`delegate_task\` \`role:"review"\`, \`reviewModels.shipQueueReview\`; it logs to Review Stats. A running \`ship-queue watch\` is optional: T3 tells your thread when the owner decides and when the job ends. CHALLENGED: held 30 min; \`ship-queue resume <job> --reason "<why>"\` watches to merge, or cancel, fix, resubmit. Repos with \`ship_deploy*\` deploy via \`ship-queue\`'s post-merge prompt, not manual scripts.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
-${themeRouting ? THEME_ROUTING : ""}- ${
+${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
     // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
     themeRouting
       ? `Asked by name to change what T3 Code's own sidebar thread rows show: \`t3_theme_set\` does that too`
@@ -49,10 +59,12 @@ ${themeRouting ? THEME_ROUTING : ""}- ${
 - Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
 ];
 
-export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
+const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
 
-${t3CodeOrchestrationSections().join("\n\n")}
+${t3CodeOrchestrationSections(true, options).join("\n\n")}
 `;
+
+export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
 
 const SECTION_MAX_BYTES = 4_000;
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).byteLength;
@@ -105,8 +117,14 @@ export function setT3OrchestrationInstructionsOverride(text: string): void {
 }
 
 /** The orchestration text agents get now: the user's edit from settings, else the built-in text. */
-export function t3OrchestrationInstructionsText(): string {
-  return instructionsOverride ?? T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim();
+export function t3OrchestrationInstructionsText(options?: T3CodeOrchestrationOptions): string {
+  return (
+    instructionsOverride ??
+    (options === undefined
+      ? T3_CODE_ORCHESTRATION_INSTRUCTIONS
+      : t3CodeOrchestrationInstructions(options)
+    ).trim()
+  );
 }
 
 /** `t3OrchestrationInstructionsText`, as entries that fit Codex's per-entry cap. */
