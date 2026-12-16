@@ -143,6 +143,7 @@ describe("deploy", () => {
     );
     const env = {
       DEPLOY_TOKEN: "t0k",
+      HOST_GUARDS_TEST: "1",
       SHIP_QUEUE_CI_HOSTS: manifest,
     };
     expect((await cli(fx, ["deploy", fx.primary], env)).code).toBe(0);
