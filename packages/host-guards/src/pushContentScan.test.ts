@@ -209,4 +209,38 @@ describe("pushContentScan", () => {
     const mergedPush = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config);
     expect(mergedPush.verdict, mergedPush.reason).toBe("allow");
   });
+
+  it("blocks inline gitleaks allow comments and ignores untracked worktree .gitleaksignore files on push", () => {
+    const fx = makeFixture("private");
+    dirs.push(fx.root);
+    const allowMarker = ["gitleaks", "allow"].join(":");
+
+    NodeFS.writeFileSync(
+      NodePath.join(fx.worktreeDir, "inline-leak.txt"),
+      `token=${SAMPLE_TS_TOKEN} // ${allowMarker}\n`,
+      "utf8",
+    );
+    runGit(fx.worktreeDir, ["add", "inline-leak.txt"]);
+    runGit(fx.worktreeDir, ["commit", "-m", "secret with inline allow marker"]);
+    const inlinePush = decidePush(["origin", "HEAD:feat/1"], fx.worktreeDir, fx.env, [], fx.config);
+    expect(inlinePush.verdict).toBe("deny");
+    expect(inlinePush.reason).toContain("tailscale-key");
+
+    const leakSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+    // Untracked worktree .gitleaksignore targeting the exact finding fingerprint must be ignored.
+    NodeFS.writeFileSync(
+      NodePath.join(fx.worktreeDir, ".gitleaksignore"),
+      `${leakSha}:inline-leak.txt:tailscale-key:1\n`,
+      "utf8",
+    );
+    const untrackedIgnorePush = decidePush(
+      ["origin", "HEAD:feat/1"],
+      fx.worktreeDir,
+      fx.env,
+      [],
+      fx.config,
+    );
+    expect(untrackedIgnorePush.verdict).toBe("deny");
+    expect(untrackedIgnorePush.reason).toContain("tailscale-key");
+  });
 });

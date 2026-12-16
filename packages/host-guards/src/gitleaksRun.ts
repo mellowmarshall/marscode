@@ -59,9 +59,9 @@ export const BINARY_STRINGS_GITLEAKS_CONFIG = `${buildGitleaksConfig()}
 [[rules]]
 id = "generic-api-key"
 [[rules.allowlists]]
-description = "Compiled UPPER_SNAKE_CASE symbol names in binary strings"
-regexTarget = "match"
-regexes = ['''^[A-Z][A-Z0-9_]{12,}$''']
+description = "Compiled UPPER_SNAKE_CASE identifier constants in binary strings"
+regexTarget = "secret"
+regexes = ['''^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$''']
 `;
 
 function isExecutableFile(filePath: string): boolean {
@@ -170,6 +170,7 @@ function missingGitleaksVerdict(context: string): GuardVerdict {
 
 export function scanGitRangeWithGitleaks(input: {
   readonly cwd: string;
+  readonly gitDir?: string | undefined;
   readonly rangeArgs: ReadonlyArray<string>;
   readonly configText: string;
   readonly ignoreText?: string | undefined;
@@ -179,6 +180,22 @@ export function scanGitRangeWithGitleaks(input: {
 }): GuardVerdict {
   const bin = resolveGitleaksBin(input.gitleaksBin);
   if (!bin) return missingGitleaksVerdict(input.label);
+  let targetDir = input.gitDir?.trim() || "";
+  if (!targetDir) {
+    const resolved = NodeChildProcess.spawnSync("git", ["rev-parse", "--absolute-git-dir"], {
+      cwd: input.cwd,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { ...input.env, PATH: HARDENED_SCANNER_PATH },
+    });
+    if (resolved.error || resolved.status !== 0 || !resolved.stdout.trim()) {
+      return {
+        verdict: "deny",
+        reason: `host guard secret-scan: cannot resolve git directory for ${input.label}; refusing unscanned output.`,
+      };
+    }
+    targetDir = resolved.stdout.trim();
+  }
   return withTempDir("hg-gitleaks-git-", (dir) => {
     const confPath = NodePath.join(dir, "gitleaks.toml");
     const reportPath = NodePath.join(dir, "report.json");
@@ -188,6 +205,7 @@ export function scanGitRangeWithGitleaks(input: {
       `--log-opts=--text --no-textconv --no-ext-diff -m ${input.rangeArgs.join(" ")}`,
       "--redact",
       "--no-banner",
+      "--ignore-gitleaks-allow",
       "--config",
       confPath,
       "--report-format",
@@ -202,14 +220,14 @@ export function scanGitRangeWithGitleaks(input: {
       NodeFS.writeFileSync(ignorePath, input.ignoreText, { mode: 0o600 });
       args.push("--gitleaks-ignore-path", ignorePath);
     }
-    args.push(".");
+    args.push(targetDir);
     return runGitleaks({
       bin,
       args,
       reportPath,
       context: input.label,
       label: input.label,
-      cwd: input.cwd,
+      cwd: dir,
       env: input.env,
     });
   });
@@ -235,6 +253,7 @@ export function scanTextWithGitleaks(input: {
         "stdin",
         "--redact",
         "--no-banner",
+        "--ignore-gitleaks-allow",
         "--config",
         confPath,
         "--report-format",
@@ -247,6 +266,7 @@ export function scanTextWithGitleaks(input: {
       reportPath,
       context: input.context,
       label: input.context,
+      cwd: dir,
       stdin: input.text,
       env: input.env,
     });
@@ -263,6 +283,7 @@ export function scanFileWithGitleaks(input: {
 }): GuardVerdict {
   const bin = resolveGitleaksBin(input.gitleaksBin);
   if (!bin) return missingGitleaksVerdict(input.context);
+  const absFile = NodePath.resolve(input.filePath);
   return withTempDir("hg-gitleaks-file-", (dir) => {
     const confPath = NodePath.join(dir, "gitleaks.toml");
     const reportPath = NodePath.join(dir, "report.json");
@@ -275,6 +296,7 @@ export function scanFileWithGitleaks(input: {
         "2",
         "--redact",
         "--no-banner",
+        "--ignore-gitleaks-allow",
         "--config",
         confPath,
         "--report-format",
@@ -283,11 +305,12 @@ export function scanFileWithGitleaks(input: {
         reportPath,
         "--exit-code",
         String(GITLEAKS_LEAKS_EXIT),
-        input.filePath,
+        absFile,
       ],
       reportPath,
       context: `${input.context} (${input.label})`,
       label: input.label,
+      cwd: dir,
       env: input.env,
     });
   });

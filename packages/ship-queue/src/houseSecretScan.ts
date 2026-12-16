@@ -75,19 +75,85 @@ export async function resolveHouseGitleaksConfig(
   );
 }
 
-/** Writes `conf` to a private temp file for the duration of `fn`, always cleaning it up. */
+/** Reads `REF:.gitleaksignore` when present and non-empty. */
+export async function resolveHouseGitleaksIgnore(
+  run: ProcessRunner,
+  cwd: string,
+  ref: string,
+): Promise<string | undefined> {
+  const res = await run({ command: "git", args: ["show", `${ref}:.gitleaksignore`], cwd });
+  return res.exitCode === 0 && res.stdout.length > 0 ? res.stdout : undefined;
+}
+
+/** Writes `conf` (and optional `ignoreText`) to a private temp dir for the duration of `fn`. */
 export async function withGitleaksConfig<T>(
   conf: string,
-  fn: (confPath: string) => Promise<T>,
+  fn: (confPath: string, tempDir: string) => Promise<T>,
+  ignoreText?: string,
 ): Promise<T> {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "house-gitleaks-"));
   const confPath = NodePath.join(dir, "gitleaks.toml");
   NodeFS.writeFileSync(confPath, conf, { mode: 0o600 });
+  if (ignoreText && ignoreText.length > 0) {
+    NodeFS.writeFileSync(NodePath.join(dir, ".gitleaksignore"), ignoreText, { mode: 0o600 });
+  }
   try {
-    return await fn(confPath);
+    return await fn(confPath, dir);
   } finally {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Runs `gitleaks git` over `base..tip` against the resolved `--absolute-git-dir` from a clean
+ * temp directory so untracked worktree `.gitleaksignore` files cannot suppress findings, while
+ * scanning binary-attributed files (`--text`) and merge conflict resolutions (`-m`) and
+ * ignoring inline allow markers (`--ignore-gitleaks-allow`).
+ */
+export async function runGitleaksGitRange(input: {
+  readonly run: ProcessRunner;
+  readonly cwd: string;
+  readonly base: string;
+  readonly tip: string;
+  readonly configRef: string;
+}): Promise<ProcessResult> {
+  const gitDirRes = await input.run({
+    command: "git",
+    args: ["rev-parse", "--absolute-git-dir"],
+    cwd: input.cwd,
+  });
+  const absGitDir = gitDirRes.exitCode === 0 ? gitDirRes.stdout.trim() : "";
+  if (!absGitDir) {
+    return {
+      exitCode: gitDirRes.exitCode || 1,
+      stdout: "",
+      stderr: `cannot resolve git directory for ${input.cwd}`,
+    };
+  }
+  const conf = await resolveHouseGitleaksConfig(input.run, input.cwd, input.configRef);
+  const ignoreText = await resolveHouseGitleaksIgnore(input.run, input.cwd, input.configRef);
+  return withGitleaksConfig(
+    conf,
+    (confPath, tempDir) => {
+      const args = [
+        "git",
+        `--log-opts=--text --no-textconv --no-ext-diff -m ${input.base}..${input.tip}`,
+        "--redact",
+        "--no-banner",
+        "--ignore-gitleaks-allow",
+        "--config",
+        confPath,
+        "--exit-code",
+        String(GITLEAKS_LEAKS_EXIT),
+      ];
+      if (ignoreText && ignoreText.length > 0) {
+        args.push("--gitleaks-ignore-path", NodePath.join(tempDir, ".gitleaksignore"));
+      }
+      args.push(absGitDir);
+      return input.run({ command: "gitleaks", args, cwd: tempDir });
+    },
+    ignoreText,
+  );
 }
 
 export interface HouseVerdict {
@@ -130,26 +196,15 @@ export async function houseSecretScan(
       `house secret-scan: this job changes the scanner's allowlist (${changed.join(" ")}); that is the owner's to approve: submit it with HOST_GUARD_OVERRIDE="<why, in words>" (opens the T3 approval prompt in T3 Code, or run from a terminal)`,
     );
   }
-  const conf = await resolveHouseGitleaksConfig(run, cwd, allowlistOk ? tip : base);
   let res: ProcessResult;
   try {
-    res = await withGitleaksConfig(conf, (confPath) =>
-      run({
-        command: "gitleaks",
-        args: [
-          "git",
-          `--log-opts=${base}..${tip}`,
-          "--redact",
-          "--no-banner",
-          "--config",
-          confPath,
-          "--exit-code",
-          String(GITLEAKS_LEAKS_EXIT),
-          ".",
-        ],
-        cwd,
-      }),
-    );
+    res = await runGitleaksGitRange({
+      run,
+      cwd,
+      base,
+      tip,
+      configRef: allowlistOk ? tip : base,
+    });
   } catch {
     return missing;
   }

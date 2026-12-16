@@ -206,7 +206,7 @@ const VALUELESS_FLAGS = new Set([
 const isPlainFlag = (a: string) => /^-{1,2}[A-Za-z][A-Za-z0-9-]*$/.test(a);
 
 const TAR_EXT_RE = /\.(?:tar|tar\.gz|tgz|tar\.xz|txz|tar\.bz2|tbz2)$/i;
-const ZIP_EXT_RE = /\.(?:zip|apk|jar|whl)$/i;
+const ZIP_EXT_RE = /\.(?:zip|apk|ipa|aab|jar|whl)$/i;
 const MAX_ARCHIVE_STREAM_BYTES = 32 * 1024 * 1024;
 
 function isExistingRegularFile(cwd: string, ref: string): boolean {
@@ -297,9 +297,14 @@ function collectArchiveTexts(out: CollectedText, abs: string): boolean {
     ? streamRes.stdout
     : Buffer.from(streamRes.stdout ?? "", "utf8");
   if (buf.length > 0) {
-    const text = buf.includes(0) ? printableRuns(buf) : buf.toString("utf8");
+    const isBinary = buf.includes(0);
+    const text = isBinary ? printableRuns(buf) : buf.toString("utf8");
     if (text.trim()) {
-      out.texts.push({ source: "file(archive)", text, surface: "tree" });
+      out.texts.push({
+        source: isBinary ? "file(strings)" : "file(archive)",
+        text,
+        surface: "tree",
+      });
     }
   }
   return true;
