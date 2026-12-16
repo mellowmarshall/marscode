@@ -8,10 +8,11 @@ import type { NativeFleetService } from "./fleet/NativeFleetService.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import type * as JobRegistry from "./jobs/JobRegistry.ts";
 
-export type DevtoolsMuxTopic = "guards" | "jobs" | "devdeck" | "ship-queue";
+export type DevtoolsMuxTopic = "guards" | "grants" | "jobs" | "devdeck" | "ship-queue";
 
 const VALID_TOPICS: ReadonlySet<string> = new Set<DevtoolsMuxTopic>([
   "guards",
+  "grants",
   "jobs",
   "devdeck",
   "ship-queue",
@@ -60,6 +61,17 @@ export interface CreateMuxStreamOptions {
   readonly nativeFleet?: NativeFleetService | undefined;
   readonly shipQueueSignal?: AbortSignal | undefined;
   readonly hostGuardsSignal?: AbortSignal | undefined;
+  readonly hostGuardsEnabled?: boolean | undefined;
+  readonly subscribeHostGuardsEnabled?:
+    | ((listener: (enabled: boolean) => void) => () => void)
+    | undefined;
+}
+
+function filterGrantsByHostGuards<T extends { readonly kind: string }>(
+  grants: ReadonlyArray<T>,
+  hostGuardsEnabled: boolean,
+): ReadonlyArray<T> {
+  return hostGuardsEnabled ? grants : grants.filter((g) => g.kind === "secret_access");
 }
 
 export function createMultiplexedEventStream(
@@ -69,6 +81,8 @@ export function createMultiplexedEventStream(
   const innerCtrl = new AbortController();
   const readers: Array<ReadableStreamDefaultReader<Uint8Array>> = [];
   let unsubGuards: (() => void) | null = null;
+  let unsubGrants: (() => void) | null = null;
+  let unsubGrantsPlugin: (() => void) | null = null;
   let onHostGuardsAbortRef: (() => void) | null = null;
   let onOuterAbortRef: (() => void) | null = null;
   let closed = false;
@@ -87,6 +101,16 @@ export function createMultiplexedEventStream(
     if (unsubGuards) {
       const fn = unsubGuards;
       unsubGuards = null;
+      fn();
+    }
+    if (unsubGrants) {
+      const fn = unsubGrants;
+      unsubGrants = null;
+      fn();
+    }
+    if (unsubGrantsPlugin) {
+      const fn = unsubGrantsPlugin;
+      unsubGrantsPlugin = null;
       fn();
     }
     innerCtrl.abort();
@@ -231,6 +255,59 @@ export function createMultiplexedEventStream(
                 buffered.length = 0;
               });
           }
+        }
+
+        if (!innerCtrl.signal.aborted && options.topics.has("grants")) {
+          let grantsSnapshotSent = false;
+          let hostGuardsOn =
+            options.hostGuardsEnabled ?? options.hostGuardsSignal?.aborted !== true;
+          const bufferedGrants: Array<ReadonlyArray<{ readonly kind: string }>> = [];
+          const emitGrantsFrame = (
+            type: "snapshot" | "grants_changed",
+            grants: ReadonlyArray<{ readonly kind: string }>,
+          ) => {
+            if (closed || innerCtrl.signal.aborted) return;
+            enqueueText(
+              `event: grants:event\ndata: ${JSON.stringify({
+                type,
+                grants: filterGrantsByHostGuards(grants, hostGuardsOn),
+              })}\n\n`,
+            );
+          };
+          unsubGrants = options.broker.subscribe((event) => {
+            if (event.type !== "grants_changed") return;
+            if (!grantsSnapshotSent) {
+              bufferedGrants.push(event.grants);
+              return;
+            }
+            emitGrantsFrame("grants_changed", event.grants);
+          });
+          if (options.subscribeHostGuardsEnabled) {
+            unsubGrantsPlugin = options.subscribeHostGuardsEnabled((nextEnabled) => {
+              if (nextEnabled === hostGuardsOn) return;
+              hostGuardsOn = nextEnabled;
+              if (!grantsSnapshotSent) return;
+              void options.broker
+                .listActiveGrants()
+                .catch(() => [])
+                .then((grants) => {
+                  emitGrantsFrame("grants_changed", grants);
+                });
+            });
+          }
+          void options.broker
+            .listActiveGrants()
+            .catch(() => [])
+            .then((grants) => {
+              if (closed || innerCtrl.signal.aborted) return;
+              emitGrantsFrame("snapshot", grants);
+              grantsSnapshotSent = true;
+              for (const batch of bufferedGrants) {
+                if (closed || innerCtrl.signal.aborted) break;
+                emitGrantsFrame("grants_changed", batch);
+              }
+              bufferedGrants.length = 0;
+            });
         }
 
         if (!innerCtrl.signal.aborted && options.topics.has("jobs")) {

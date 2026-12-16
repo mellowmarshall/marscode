@@ -1,209 +1,105 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import type { DevdeckSessionItem } from "./devdeckTypes";
 import type { ShipQueueJob } from "./devtoolsShipQueueTypes";
-import { resolveShipJobPhase, resolveThreadShipStatus } from "./threadShipStatus";
+import type { JobSummary } from "./jobs/jobTypes";
+import {
+  matchThreadJobs,
+  matchThreadSessions,
+  selectVisibleThreadManagedJobs,
+  selectVisibleThreadShipJobs,
+} from "./threadShipStatus";
 
-describe("resolveShipJobPhase", () => {
-  it("classifies queued, waiting, running, parked, and needs-root jobs before POST_MERGE as shipping", () => {
-    const shippingJobs: ShipQueueJob[] = [
-      { id: "1", state: "queued" },
-      { id: "2", state: "waiting_watcher", last_marker: "WAITING_WATCHER" },
-      { id: "3", state: "running", last_marker: "REBASED abc1234" },
-      { id: "4", state: "running", last_marker: "PR=42", pr: 42 },
-      { id: "5", state: "running", last_marker: "MERGE_EXIT=0", merge_exit: 0 },
-      { id: "6", state: "running", last_marker: "CLEANED worktree", merge_exit: 0 },
-      { id: "7", state: "parked", parked: { for: "ci-host" } },
-      { id: "8", state: "needs-root", needs_root: { request: "r1", hosts: ["box"] } },
+describe("matchThreadJobs and selectVisibleThreadShipJobs", () => {
+  it("matches jobs by thread_id, worktree, or non-default branch within the same checkout", () => {
+    const jobs: ShipQueueJob[] = [
+      { id: "1", thread_id: "thread-a", state: "running" },
+      { id: "2", worktree: "/data/wt/b", branch: "feat/b", state: "running" },
+      {
+        id: "3",
+        primary: "/home/dev/Dev/app-one",
+        branch: "feat/shared",
+        state: "running",
+      },
+      {
+        id: "4",
+        primary: "/home/dev/Dev/app-two",
+        branch: "feat/shared",
+        state: "running",
+      },
     ];
-    for (const job of shippingJobs) {
-      expect(resolveShipJobPhase(job)).toBe("shipping");
-    }
-  });
-
-  it("classifies live jobs between POST_MERGE and SYNC_EXIT as deploying", () => {
-    expect(
-      resolveShipJobPhase({
-        id: "42",
-        state: "running",
-        merge_exit: 0,
-        last_marker: "POST_MERGE job=42",
-      }),
-    ).toBe("deploying");
 
     expect(
-      resolveShipJobPhase({
-        id: "43",
-        state: "running",
-        display_state: "deploying",
-      }),
-    ).toBe("deploying");
-  });
-
-  it("returns shipping once SYNC_EXIT is recorded while post-merge wrapup finishes", () => {
+      matchThreadJobs(jobs, "thread-a", "main", "", "/home/dev/Dev/app-one").map((j) => j.id),
+    ).toEqual(["1"]);
     expect(
-      resolveShipJobPhase({
-        id: "44",
-        state: "running",
-        merge_exit: 0,
-        sync_exit: 0,
-        last_marker: "SYNC_EXIT=0",
-      }),
-    ).toBe("shipping");
-  });
-
-  it("classifies live jobs waiting on a challenge hold as hold", () => {
+      matchThreadJobs(jobs, "thread-b", "feat/b", "/data/wt/b", "/home/dev/Dev/app-one").map(
+        (j) => j.id,
+      ),
+    ).toEqual(["2"]);
     expect(
-      resolveShipJobPhase({
-        id: "45",
-        state: "waiting",
-        waiting_for: "challenge",
-        challenged_tip: "abcdef1234567890",
-      }),
-    ).toBe("hold");
+      matchThreadJobs(jobs, "thread-c", "feat/shared", "", "/home/dev/Dev/app-one").map(
+        (j) => j.id,
+      ),
+    ).toEqual(["3"]);
   });
 
-  it("returns null for terminal job states", () => {
-    for (const state of ["done", "failed", "cancelled"]) {
-      expect(
-        resolveShipJobPhase({
-          id: "50",
-          state,
-          last_marker: "POST_MERGE job=50",
-        }),
-      ).toBeNull();
-    }
+  it("returns live ship jobs first and lingers the latest completed job until expiry or dismissal", () => {
+    const nowMs = Date.parse("2026-12-16T12:02:00.000Z");
+    const doneJob: ShipQueueJob = {
+      id: "10",
+      state: "done",
+      ended_at: "2026-12-16T12:00:00.000Z",
+    };
+    const visible = selectVisibleThreadShipJobs([doneJob], nowMs);
+    expect(visible.jobs.map((j) => j.id)).toEqual(["10"]);
+    expect(visible.lingerUntilMs).toBe(Date.parse("2026-12-16T12:05:00.000Z"));
+    expect(selectVisibleThreadShipJobs([doneJob], nowMs, new Set(["10"])).jobs).toEqual([]);
+    expect(selectVisibleThreadShipJobs([doneJob], nowMs + 10 * 60_000).jobs).toEqual([]);
   });
 });
 
-describe("resolveThreadShipStatus", () => {
-  it("matches a thread's live job and extracts startedAt from submitted_at or key", () => {
-    const jobs: ShipQueueJob[] = [
-      {
-        id: "100",
-        thread_id: "thread-a",
-        state: "done",
-        submitted_at: "2026-11-21T12:00:00Z",
+describe("selectVisibleThreadManagedJobs and matchThreadSessions", () => {
+  it("caps visible live managed jobs at 3 and hides cancelled terminal jobs", () => {
+    const mkJob = (id: string, state: JobSummary["state"], startedAt: string): JobSummary => ({
+      id,
+      revision: 1,
+      source: "background",
+      kind: "command",
+      title: id,
+      phaseLabel: state,
+      state,
+      binding: { threadId: "t1", host: "dev-host" },
+      timing: {
+        startedAt,
+        ...(state === "running" ? {} : { endedAt: startedAt }),
       },
-      {
-        id: "101",
-        thread_id: "thread-a",
-        state: "running",
-        last_marker: "REBASED deadbee",
-        submitted_at: "2026-11-21T13:00:00Z",
-      },
-      {
-        id: "102",
-        worktree: "/home/dev/.t3/worktrees/project-b/wt-b",
-        branch: "feat/deploy-me",
-        state: "running",
-        last_marker: "POST_MERGE job=102",
-        key: "1763730000-j102",
-      },
-    ];
-
-    expect(
-      resolveThreadShipStatus({
-        jobs,
-        threadId: "thread-a",
-        branch: "feat/a",
-        worktreePath: null,
-        gitCwd: "/home/dev/Dev/example-repo",
-      }),
-    ).toEqual({
-      phase: "shipping",
-      startedAt: "2026-11-21T13:00:00Z",
+      cancellable: state === "running",
     });
+    const live = [1, 2, 3, 4].map((n) => mkJob(`j${n}`, "running", `2026-12-16T12:0${n}:00.000Z`));
+    const res = selectVisibleThreadManagedJobs(live, Date.parse("2026-12-16T12:10:00.000Z"));
+    expect(res.jobs.map((j) => j.id)).toEqual(["j4", "j3", "j2"]);
+    expect(res.hiddenLiveCount).toBe(1);
 
+    const cancelled = mkJob("jc", "cancelled", "2026-12-16T12:09:00.000Z");
     expect(
-      resolveThreadShipStatus({
-        jobs,
-        threadId: "thread-b",
-        branch: "feat/deploy-me",
-        worktreePath: "/home/dev/.t3/worktrees/project-b/wt-b/",
-        gitCwd: "/home/dev/Dev/project-b",
-      }),
-    ).toEqual({
-      phase: "deploying",
-      startedAt: new Date(1763730000 * 1000).toISOString(),
-    });
+      selectVisibleThreadManagedJobs([cancelled], Date.parse("2026-12-16T12:10:00.000Z")).jobs,
+    ).toEqual([]);
   });
 
-  it("prefers deploying when a thread has both shipping and deploying live jobs", () => {
-    const jobs: ShipQueueJob[] = [
+  it("filters passive observed sessions and matches actionable worktree sessions", () => {
+    const sessions: DevdeckSessionItem[] = [
       {
-        id: "201",
-        thread_id: "thread-x",
-        state: "queued",
-        submitted_at: "2026-11-21T13:05:00Z",
+        id: "s1",
+        name: "Observed daemon",
+        managed: "observed",
+        cwd: "/data/wt/a",
+        close_allowed: false,
       },
-      {
-        id: "202",
-        thread_id: "thread-x",
-        state: "running",
-        last_marker: "POST_MERGE job=202",
-        submitted_at: "2026-11-21T13:00:00Z",
-      },
+      { id: "s2", name: "agent", cwd: "/data/wt/a/sub", close_allowed: true },
     ];
     expect(
-      resolveThreadShipStatus({
-        jobs,
-        threadId: "thread-x",
-        branch: "feat/x",
-        worktreePath: null,
-        gitCwd: null,
-      }),
-    ).toEqual({
-      phase: "deploying",
-      startedAt: "2026-11-21T13:00:00Z",
-    });
-  });
-
-  it("resolves hold phase for a thread with a challenged job on hold", () => {
-    const jobs: ShipQueueJob[] = [
-      {
-        id: "250",
-        thread_id: "thread-hold",
-        state: "waiting",
-        waiting_for: "challenge",
-        submitted_at: "2026-11-21T13:10:00Z",
-      },
-    ];
-    expect(
-      resolveThreadShipStatus({
-        jobs,
-        threadId: "thread-hold",
-        branch: "feat/hold",
-        worktreePath: null,
-        gitCwd: null,
-      }),
-    ).toEqual({
-      phase: "hold",
-      startedAt: "2026-11-21T13:10:00Z",
-    });
-  });
-
-  it("returns null for unrelated threads or when only terminal jobs match", () => {
-    const jobs: ShipQueueJob[] = [
-      {
-        id: "300",
-        thread_id: "thread-other",
-        state: "running",
-        last_marker: "POST_MERGE job=300",
-      },
-      {
-        id: "301",
-        thread_id: "thread-done",
-        state: "done",
-      },
-    ];
-    expect(
-      resolveThreadShipStatus({
-        jobs,
-        threadId: "thread-done",
-        branch: "main",
-        worktreePath: null,
-        gitCwd: "/home/dev/Dev/example-repo",
-      }),
-    ).toBeNull();
+      matchThreadSessions(sessions, "feat/a", "/data/wt/a", "/home/dev/Dev/repo").map((s) => s.id),
+    ).toEqual(["s2"]);
   });
 });

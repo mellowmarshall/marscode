@@ -84,7 +84,7 @@ export const handleDevtoolsSseRoute = Effect.fn("DevtoolsHttpSse.handle")(functi
     if (!rawTopics) {
       return jsonResponse({ error: "Invalid or missing topics parameter" }, 400);
     }
-    if (rawTopics.has("guards")) {
+    if (rawTopics.has("guards") || rawTopics.has("grants")) {
       if (!session.scopes.includes(AuthTerminalOperateScope)) {
         return yield* failEnvironmentScopeRequired(AuthTerminalOperateScope);
       }
@@ -124,6 +124,8 @@ export const handleDevtoolsSseRoute = Effect.fn("DevtoolsHttpSse.handle")(functi
           nativeFleet,
           shipQueueSignal: shipQueueGate?.getSignal(),
           hostGuardsSignal: hostGuardsGate?.getSignal(),
+          hostGuardsEnabled: hostGuardsGate ? hostGuardsGate.isEnabled() : undefined,
+          subscribeHostGuardsEnabled: hostGuardsGate?.subscribeEnabled,
         }),
       invalidated,
       true,

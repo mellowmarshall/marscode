@@ -35,6 +35,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSettingsSvc from "../serverSettings.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
+import * as DevtoolsEventMux from "./DevtoolsEventMux.ts";
 import * as DevtoolsHttp from "./DevtoolsHttp.ts";
 import { isAllowedFleetPath } from "./fleet/FleetRoutePolicy.ts";
 import { NativeFleetService } from "./fleet/NativeFleetService.ts";
@@ -2198,7 +2199,7 @@ describe("DevtoolsHttp routes", () => {
         Layer.succeed(SessionStore.SessionStore, {
           cookieName: "t3_session",
           legacyCookieName: undefined,
-          awaitSessionInvalidated: () => Effect.never,
+          awaitInvalidation: () => Effect.never,
         } as unknown as typeof SessionStore.SessionStore.Service),
       ),
       Layer.provide(HttpPlatform.layer),
@@ -2289,7 +2290,7 @@ describe("DevtoolsHttp routes", () => {
         Layer.succeed(SessionStore.SessionStore, {
           cookieName: "t3_session",
           legacyCookieName: undefined,
-          awaitSessionInvalidated: () => Effect.never,
+          awaitInvalidation: () => Effect.never,
         } as unknown as typeof SessionStore.SessionStore.Service),
       ),
       Layer.provide(HttpPlatform.layer),
@@ -2321,8 +2322,194 @@ describe("DevtoolsHttp routes", () => {
       expect(capsRes.status).toBe(200);
       const jobsRes = await handler(new Request("http://localhost/api/devtools/jobs"));
       expect(jobsRes.status).toBe(200);
+
+      // Core `grants` mux topic remains available even when `hostGuards` plugin is disabled.
+      const grantsRes = await handler(
+        new Request("http://localhost/api/devtools/events?topics=grants"),
+      );
+      expect(grantsRes.status).toBe(200);
+      const reader = grantsRes.body!.getReader();
+      const decoder = new TextDecoder();
+      const firstChunk = await reader.read();
+      const firstText = decoder.decode(firstChunk.value ?? new Uint8Array());
+      expect(firstText).toContain("event: grants:event");
+      expect(firstText).toContain('"type":"snapshot"');
+      await reader.cancel();
+
+      // Plugin-gated `guards` topic is rejected with 404 when `hostGuards` is disabled.
+      const guardsRes = await handler(
+        new Request("http://localhost/api/devtools/events?topics=guards"),
+      );
+      expect(guardsRes.status).toBe(404);
     } finally {
       await dispose();
+      await registry.dispose();
+    }
+  });
+
+  it("filters grants topic by hostGuards enablement on initial snapshot and live toggle, and enforces scopes", async () => {
+    const dir = mkTempDir("t3-grants-mux-");
+    const registry = JobRegistry.makeJobRegistry({ enableShipBridge: false });
+    const broker = new GuardGrantBroker({
+      socketPath: NodePath.join(dir, "guards.sock"),
+      auditLogPath: NodePath.join(dir, "audit.jsonl"),
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        threadId: "thread-1",
+        peerPid: process.pid,
+      }),
+      secretGrants: {
+        listActiveGrants: async () => [
+          {
+            kind: "secret_access",
+            grantId: "secret:sec-1",
+            threadId: "thread-1",
+            projectId: "proj-1",
+            delivery: "secretRef",
+            summary: "github:api-token",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+          },
+        ],
+        revokeGrant: async () => false,
+      },
+    });
+    try {
+      await broker.start();
+      const asked = await sendSocketNdjson(broker.socketPath, {
+        v: 2,
+        op: "request",
+        wait: false,
+        guard: "task",
+        command: ["marscode-guard", "task-grant", "example-org/demo"],
+        cwd: dir,
+        task: {
+          repo: "example-org/demo",
+          capabilities: ["fly-deploy"],
+          targets: ["app-web"],
+          env: "test",
+          summary: "Deploy demo to test",
+          ttlMs: 30 * 60_000,
+        },
+      });
+      expect(asked.ok).toBe(true);
+      const resolved = broker.resolveRequest(String(asked.request_id), {
+        decision: "approve",
+        scope: "task",
+        approvedVia: "test:owner",
+      });
+      expect(resolved.found).toBe(true);
+      expect(resolved.scope).toBe("task");
+
+      const listeners = new Set<(enabled: boolean) => void>();
+      const ctrl = new AbortController();
+      const stream = DevtoolsEventMux.createMultiplexedEventStream(ctrl.signal, {
+        topics: new Set(["grants"]),
+        broker,
+        jobRegistry: registry,
+        includeCmdline: false,
+        devdeckApiPath: "/api/events",
+        hostGuardsEnabled: false,
+        subscribeHostGuardsEnabled: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      });
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      const readNextEvent = async (): Promise<string> => {
+        while (true) {
+          const chunk = await reader.read();
+          if (chunk.done) return "";
+          const text = decoder.decode(chunk.value);
+          if (text.includes("event: grants:")) return text;
+        }
+      };
+
+      // Initially hostGuards is disabled: snapshot exposes only secret_access grants.
+      const snap = await readNextEvent();
+      expect(snap).toContain("event: grants:event");
+      expect(snap).toContain('"type":"snapshot"');
+      expect(snap).toContain("secret:sec-1");
+      expect(snap).not.toContain("fly-deploy");
+
+      // Re-enabling hostGuards emits grants_changed including both secret and task grants.
+      for (const listener of listeners) listener(true);
+      const enabledFrame = await readNextEvent();
+      expect(enabledFrame).toContain("event: grants:event");
+      expect(enabledFrame).toContain('"type":"grants_changed"');
+      expect(enabledFrame).toContain("secret:sec-1");
+      expect(enabledFrame).toContain("fly-deploy");
+
+      // Disabling hostGuards again filters task grants back out immediately.
+      for (const listener of listeners) listener(false);
+      const disabledFrame = await readNextEvent();
+      expect(disabledFrame).toContain("event: grants:event");
+      expect(disabledFrame).toContain('"type":"grants_changed"');
+      expect(disabledFrame).toContain("secret:sec-1");
+      expect(disabledFrame).not.toContain("fly-deploy");
+
+      ctrl.abort();
+      await reader.cancel();
+
+      // Read-only or peer-link sessions cannot subscribe to `/events?topics=grants`.
+      for (const session of [
+        {
+          sessionId: "sess-ro",
+          subject: "owner",
+          method: "session-cookie" as const,
+          scopes: [AuthOrchestrationReadScope, AuthDiagnosticsReadScope],
+          issuedAt: "2026-01-01T00:00:00.000Z",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        },
+        {
+          sessionId: "sess-peer",
+          subject: "peer-link:peer-a",
+          method: "bearer-session-token" as const,
+          scopes: [AuthOrchestrationReadScope, AuthTerminalOperateScope, AuthAccessWriteScope],
+          issuedAt: "2026-01-01T00:00:00.000Z",
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        },
+      ]) {
+        const layer = DevtoolsHttp.makeLayer({ startBroker: false }).pipe(
+          Layer.provide(Layer.succeed(JobRegistry.JobRegistry, registry)),
+          Layer.provideMerge(Layer.succeed(HostProcess.Platform, "linux")),
+          Layer.provideMerge(Path.layer),
+          Layer.provideMerge(
+            Layer.succeed(ServerSettingsSvc.ServerSettingsService, {
+              getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+              subscribeChanges: Effect.succeed(Stream.empty),
+            } as unknown as typeof ServerSettingsSvc.ServerSettingsService.Service),
+          ),
+          Layer.provideMerge(
+            Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+              authenticateHttpRequest: () => Effect.succeed(session),
+              authenticateWebSocketUpgrade: () => Effect.succeed(session),
+            } as unknown as typeof EnvironmentAuth.EnvironmentAuth.Service),
+          ),
+          Layer.provideMerge(
+            Layer.succeed(SessionStore.SessionStore, {
+              cookieName: "t3_session",
+              legacyCookieName: undefined,
+              awaitInvalidation: () => Effect.never,
+            } as unknown as typeof SessionStore.SessionStore.Service),
+          ),
+          Layer.provide(HttpPlatform.layer),
+          Layer.provide(Etag.layerWeak),
+          Layer.provide(NodeServices.layer),
+        );
+        const { handler, dispose } = HttpRouter.toWebHandler(layer, { disableLogger: true });
+        try {
+          const denied = await handler(
+            new Request("http://localhost/api/devtools/events?topics=grants"),
+          );
+          expect(denied.status).toBe(403);
+        } finally {
+          await dispose();
+        }
+      }
+    } finally {
+      await broker.close();
       await registry.dispose();
     }
   });

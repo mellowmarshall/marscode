@@ -5,10 +5,15 @@ import { ActivityIcon, ArrowUpRightIcon, RadarIcon, RefreshCwIcon, XIcon } from 
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { type EnvScopedJob } from "../../devtools/jobs/jobsStore";
 import { type JobSummary } from "../../devtools/jobs/jobTypes";
 import { ManagedJobInspector } from "../../devtools/jobs/ManagedJobInspector";
 
 type CernoTone = NonNullable<JobSummary["cerno"]>["tone"];
+
+function watcherKey(entry: EnvScopedJob): string {
+  return `${entry.environmentId}\0${entry.job.id}`;
+}
 
 function cernoBadgeVariant(
   tone: CernoTone,
@@ -43,9 +48,8 @@ function cernoDotClass(tone: CernoTone | undefined): string {
 }
 
 export function CernoLiveWatchersSection({
-  environmentId,
   watchers,
-  selectedJob,
+  selectedWatcher,
   nowMs,
   loading,
   cancelling,
@@ -54,18 +58,18 @@ export function CernoLiveWatchersSection({
   onCancel,
   onOpenThread,
 }: {
-  readonly environmentId: EnvironmentId | null;
-  readonly watchers: ReadonlyArray<JobSummary>;
-  readonly selectedJob: JobSummary | null;
+  readonly watchers: ReadonlyArray<EnvScopedJob>;
+  readonly selectedWatcher: EnvScopedJob | null;
   readonly nowMs: number;
   readonly loading: boolean;
   readonly cancelling: boolean;
   readonly onRefresh: () => void;
-  readonly onSelect: (jobId: string | null) => void;
-  readonly onCancel: (job: JobSummary) => void;
-  readonly onOpenThread: (threadId: string) => void;
+  readonly onSelect: (watcherKey: string | null) => void;
+  readonly onCancel: (watcher: EnvScopedJob) => void;
+  readonly onOpenThread: (environmentId: EnvironmentId, threadId: string) => void;
 }) {
   const gt = useGT();
+  const selectedKey = selectedWatcher ? watcherKey(selectedWatcher) : null;
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card shadow-xs inset-shadow-2xs inset-shadow-foreground/8">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 px-3 py-2">
@@ -99,12 +103,14 @@ export function CernoLiveWatchersSection({
         </div>
       ) : (
         <div className="divide-y divide-border/75">
-          {watchers.map((job) => {
+          {watchers.map((entry) => {
+            const { environmentId, job } = entry;
+            const key = watcherKey(entry);
             const verdict = job.cerno;
-            const isSelected = selectedJob?.id === job.id;
+            const isSelected = selectedKey === key;
             return (
               <div
-                key={job.id}
+                key={key}
                 className={`flex flex-wrap items-center justify-between gap-2 border-l-2 px-3 py-2 text-xs transition-colors ${
                   isSelected
                     ? "border-l-info bg-info/6 dark:bg-info/10"
@@ -114,7 +120,7 @@ export function CernoLiveWatchersSection({
                 <button
                   type="button"
                   aria-expanded={isSelected}
-                  onClick={() => onSelect(isSelected ? null : job.id)}
+                  onClick={() => onSelect(isSelected ? null : key)}
                   className="flex min-w-0 flex-1 flex-wrap items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <span
@@ -147,7 +153,7 @@ export function CernoLiveWatchersSection({
                   <Button
                     size="xs"
                     variant="ghost-muted"
-                    onClick={() => onOpenThread(job.binding.threadId!)}
+                    onClick={() => onOpenThread(environmentId, job.binding.threadId!)}
                   >
                     <T>Thread</T>
                     <ArrowUpRightIcon className="size-3" />
@@ -159,11 +165,11 @@ export function CernoLiveWatchersSection({
         </div>
       )}
 
-      {selectedJob && environmentId ? (
+      {selectedWatcher ? (
         <div className="border-t border-border/75 bg-muted/45 p-3 dark:bg-code">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="truncate text-xs font-medium text-foreground">
-              {selectedJob.title}
+              {selectedWatcher.job.title}
             </span>
             <Button
               size="xs"
@@ -175,14 +181,14 @@ export function CernoLiveWatchersSection({
             </Button>
           </div>
           <ManagedJobInspector
-            environmentId={environmentId}
-            job={selectedJob}
+            environmentId={selectedWatcher.environmentId}
+            job={selectedWatcher.job}
             nowMs={nowMs}
             localHost={null}
             hosts={[]}
             cancelling={cancelling}
-            onCancel={() => onCancel(selectedJob)}
-            onOpenThread={onOpenThread}
+            onCancel={() => onCancel(selectedWatcher)}
+            onOpenThread={(threadId) => onOpenThread(selectedWatcher.environmentId, threadId)}
           />
         </div>
       ) : null}

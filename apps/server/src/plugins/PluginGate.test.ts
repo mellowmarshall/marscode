@@ -217,9 +217,9 @@ describe("PluginGate", () => {
         },
       });
       const filtered = yield* filterEnabledMuxTopics(
-        new Set(["devdeck", "jobs", "guards", "ship-queue"]),
+        new Set(["devdeck", "jobs", "grants", "guards", "ship-queue"]),
       ).pipe(Effect.provideService(ServerSettingsSvc.ServerSettingsService, mock.service));
-      expect([...filtered]).toEqual(["devdeck", "jobs"]);
+      expect([...filtered]).toEqual(["devdeck", "jobs", "grants"]);
     }),
   );
 
@@ -240,9 +240,9 @@ describe("PluginGate", () => {
         expect(blocked?.status).toBe(404);
 
         const topics = yield* filterEnabledMuxTopics(
-          new Set(["devdeck", "jobs", "guards", "ship-queue"]),
+          new Set(["devdeck", "jobs", "grants", "guards", "ship-queue"]),
         ).pipe(Effect.provideService(ServerSettingsSvc.ServerSettingsService, failingService));
-        expect([...topics]).toEqual(["devdeck", "jobs"]);
+        expect([...topics]).toEqual(["devdeck", "jobs", "grants"]);
 
         const scope = yield* Scope.make();
         const started: string[] = [];
@@ -271,6 +271,11 @@ describe("PluginGate", () => {
       );
       const firstCombined = gate.combineSignal(outer.signal);
       expect(firstCombined.aborted).toBe(false);
+      expect(gate.isEnabled()).toBe(true);
+      const states: Array<boolean> = [];
+      const unsub = gate.subscribeEnabled((enabled) => {
+        states.push(enabled);
+      });
 
       yield* mock.update({
         ...DEFAULT_SERVER_SETTINGS,
@@ -291,11 +296,15 @@ describe("PluginGate", () => {
       });
       expect(firstCombined.aborted).toBe(true);
       expect(outer.signal.aborted).toBe(false);
+      expect(gate.isEnabled()).toBe(false);
 
       yield* mock.update(DEFAULT_SERVER_SETTINGS);
       yield* Effect.promise(() =>
         expect.poll(() => gate.combineSignal(outer.signal).aborted).toBe(false),
       );
+      expect(gate.isEnabled()).toBe(true);
+      expect(states).toEqual([false, true]);
+      unsub();
 
       yield* Scope.close(scope, Exit.void);
     });

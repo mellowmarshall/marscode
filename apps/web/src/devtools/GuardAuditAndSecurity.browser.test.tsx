@@ -4,11 +4,56 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 const fetchSpy = vi.fn();
 
+type MockEnv = {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly connection: { readonly phase: "connected" | "disconnected" };
+};
+
+let mockSelectedEnvironment: MockEnv | null = {
+  environmentId: EnvironmentId.make("env-local"),
+  label: "Local host",
+  connection: { phase: "connected" },
+};
+let mockCapabilities: {
+  readonly capabilities: { readonly canApproveGuards?: boolean } | null;
+  readonly checked: boolean;
+  readonly unsupported: boolean;
+} = {
+  capabilities: { canApproveGuards: true },
+  checked: true,
+  unsupported: false,
+};
+
 vi.mock("./devtoolsClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./devtoolsClient")>();
   return {
     ...actual,
     fetchDevtoolsJson: (...args: unknown[]) => fetchSpy(...args),
+  };
+});
+
+vi.mock("../components/settings/SettingsScopeContext", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../components/settings/SettingsScopeContext")>();
+  return {
+    ...actual,
+    useSettingsScope: () => ({
+      environment: mockSelectedEnvironment,
+      connectedEnvironments:
+        mockSelectedEnvironment?.connection.phase === "connected" ? [mockSelectedEnvironment] : [],
+      target: mockSelectedEnvironment
+        ? { kind: "environment" as const, environmentId: mockSelectedEnvironment.environmentId }
+        : { kind: "all" as const },
+    }),
+  };
+});
+
+vi.mock("./devtoolsStreams", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./devtoolsStreams")>();
+  return {
+    ...actual,
+    useSharedCapabilities: () => mockCapabilities,
   };
 });
 
@@ -24,7 +69,7 @@ import "~/index.css";
 import { act, fakeTimers, render } from "../../test/render";
 import { TooltipProvider } from "../components/ui/tooltip";
 import { formatDayAwareTimestamp } from "../timestampFormat";
-import { closeFleetConsole, setActiveGrantsForEnv } from "./devtoolsStore";
+import { closeFleetConsole, setActiveGrantsForEnv, useDevtoolsSelector } from "./devtoolsStore";
 import { FleetExceptionsTab } from "./FleetExceptionsTab";
 import { FleetGuardAuditTab } from "./FleetGuardAuditTab";
 import { _resetGuardAuditCachesForTests, useGuardAuditSummary } from "./guardAuditCache";
@@ -39,6 +84,17 @@ function resetTestState(): void {
   _resetGuardAuditCachesForTests();
   closeFleetConsole();
   setActiveGrantsForEnv(ENV, []);
+  setActiveGrantsForEnv(EnvironmentId.make("env-remote"), []);
+  mockSelectedEnvironment = {
+    environmentId: ENV,
+    label: "Local host",
+    connection: { phase: "connected" },
+  };
+  mockCapabilities = {
+    capabilities: { canApproveGuards: true },
+    checked: true,
+    unsupported: false,
+  };
 }
 
 describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
@@ -757,7 +813,7 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       },
     );
 
-    render(
+    await using _screen = await render(
       <TooltipProvider>
         <SecuritySettingsPanel />
       </TooltipProvider>,
@@ -784,5 +840,112 @@ describe("FleetGuardAuditTab and SecuritySettingsPanel", () => {
       enabled: true,
     });
     await expect.element(section.getByRole("button", { name: "Turn off" })).toBeVisible();
+  });
+
+  it("scopes SecuritySettingsPanel to the selected linked environment and blocks queries when offline, unsupported, or lacking permission", async () => {
+    resetTestState();
+    const remoteEnv = EnvironmentId.make("env-remote");
+    mockSelectedEnvironment = {
+      environmentId: remoteEnv,
+      label: "Build box",
+      connection: { phase: "connected" },
+    };
+
+    fetchSpy.mockImplementation((_env: string, subPath: string) => {
+      if (subPath === "/guards/grants") {
+        return Promise.resolve({ ok: true, status: 200, data: { grants: [] } });
+      }
+      if (subPath === "/guards/exceptions") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: {
+            path: "/srv/remote/exceptions.json",
+            entries: { repos: {} },
+            waivers: [],
+            sections: FALLBACK_PLAYBOOK_SECTIONS,
+            knownRepos: [],
+          },
+        });
+      }
+      if (subPath === "/guards/deploy-auto") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: { path: "/srv/remote/deploy-auto.json", rules: [], knownTargets: [] },
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, data: null, error: "Not found" });
+    });
+
+    function ConsoleStateProbe() {
+      const consoleOpen = useDevtoolsSelector((s) => s.consoleOpen);
+      const consoleSection = useDevtoolsSelector((s) => s.consoleSection);
+      const selectedEnvId = useDevtoolsSelector((s) => s.selectedEnvId);
+      return (
+        <div data-testid="console-state">
+          {`${String(consoleOpen)}:${consoleSection}:${selectedEnvId ?? ""}`}
+        </div>
+      );
+    }
+
+    await using remoteScreen = await render(
+      <>
+        <SecuritySettingsPanel />
+        <ConsoleStateProbe />
+      </>,
+    );
+    await expect.element(page.getByText("Policy exceptions")).toBeVisible();
+    expect(fetchSpy.mock.calls.length).toBeGreaterThan(0);
+    expect(fetchSpy.mock.calls.every((call) => call[0] === remoteEnv)).toBe(true);
+
+    await userEvent.click(page.getByRole("button", { name: "Guard Audit" }));
+    await expect
+      .element(page.getByTestId("console-state"))
+      .toHaveTextContent(`true:audit:${remoteEnv}`);
+    await remoteScreen.unmount();
+
+    // Disconnected environment must show offline banner and never query primary.
+    resetTestState();
+    mockSelectedEnvironment = {
+      environmentId: remoteEnv,
+      label: "Build box",
+      connection: { phase: "disconnected" },
+    };
+    await using offlineScreen = await render(<SecuritySettingsPanel />);
+    await expect.element(page.getByText("Build box is not connected")).toBeVisible();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    await offlineScreen.unmount();
+
+    // Unsupported environment renders unsupported banner without querying guards endpoints.
+    resetTestState();
+    mockSelectedEnvironment = {
+      environmentId: remoteEnv,
+      label: "Build box",
+      connection: { phase: "connected" },
+    };
+    mockCapabilities = { capabilities: null, checked: true, unsupported: true };
+    await using unsupportedScreen = await render(<SecuritySettingsPanel />);
+    await expect
+      .element(page.getByText("Security endpoints are unavailable on Build box"))
+      .toBeVisible();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    await unsupportedScreen.unmount();
+
+    // Session without guard-approval permission renders permission banner without querying.
+    resetTestState();
+    mockSelectedEnvironment = {
+      environmentId: remoteEnv,
+      label: "Build box",
+      connection: { phase: "connected" },
+    };
+    mockCapabilities = {
+      capabilities: { canApproveGuards: false },
+      checked: true,
+      unsupported: false,
+    };
+    await using _deniedScreen = await render(<SecuritySettingsPanel />);
+    await expect.element(page.getByText("Permission required on Build box")).toBeVisible();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

@@ -25,6 +25,12 @@ export interface ReaperStatus {
   };
 }
 
+export interface ReaperRunPayload {
+  readonly sweeps_refused?: string | null;
+  readonly aborted_reason?: string | null;
+  readonly cargo?: { readonly aborted_reason?: string | null } | null;
+}
+
 export interface ReaperCargoResult {
   readonly dry_run: boolean;
   readonly build_dirs: number;

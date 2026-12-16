@@ -125,39 +125,34 @@ describe("devtoolsStreams connection recovery", () => {
       originalEventSource;
   });
 
-  it("recovers Ship Queue SSE after a pre-connect startup subscription and across disconnect/reconnect", async () => {
+  it("recovers DevDeck SSE after a pre-connect startup subscription and across disconnect/reconnect", async () => {
     vi.resetModules();
     const streams = await import("./devtoolsStreams");
     const envId = "env-startup-race" as EnvironmentId;
 
-    // 1. Sidebar row subscribes during app boot BEFORE the environment connects.
-    const initial = streams.useSharedShipQueueSelector(envId, (s) => s);
+    // 1. Subscribes during app boot BEFORE the environment connects.
+    const initial = streams.useSharedDevdeck(envId, "passive");
     expect(initial.live).toBe(false);
     expect(initial.error).toBeNull();
     expect(FakeEventSource.instances).toHaveLength(0);
 
-    // 2. Environment finishes connecting -> watcher automatically opens Ship Queue SSE.
+    // 2. Environment finishes connecting -> watcher automatically opens DevDeck SSE.
     setMockConnected(envId, true);
     await flushMicrotasks();
     expect(FakeEventSource.instances).toHaveLength(1);
     const es1 = FakeEventSource.instances[0]!;
-    expect(es1.url).toContain("/ship-queue/events");
+    expect(es1.url).toContain("/devdeck/events");
     es1.onopen?.();
-    es1.emit("snapshot", {
-      open_count: 1,
-      total_count: 1,
-      jobs: [{ id: "100", state: "running" }],
-    });
+    es1.emit("sessions", [{ id: "proc:1", name: "codex" }]);
 
-    const liveSnap = streams.useSharedShipQueue(envId);
+    const liveSnap = streams.useSharedDevdeck(envId, "passive");
     expect(liveSnap.live).toBe(true);
     expect(liveSnap.error).toBeNull();
-    expect(liveSnap.payload?.jobs).toHaveLength(1);
 
     // 3. Environment disconnects -> closes SSE and marks offline; reconnect clears error and opens SSE.
     setMockConnected(envId, false);
     expect(es1.closed).toBe(true);
-    const offlineSnap = streams.useSharedShipQueue(envId);
+    const offlineSnap = streams.useSharedDevdeck(envId, "passive");
     expect(offlineSnap.live).toBe(false);
     expect(offlineSnap.error).toBeTruthy();
 
@@ -166,7 +161,7 @@ describe("devtoolsStreams connection recovery", () => {
     expect(FakeEventSource.instances).toHaveLength(2);
     const es2 = FakeEventSource.instances[1]!;
     es2.onopen?.();
-    const recoveredSnap = streams.useSharedShipQueue(envId);
+    const recoveredSnap = streams.useSharedDevdeck(envId, "passive");
     expect(recoveredSnap.live).toBe(true);
     expect(recoveredSnap.error).toBeNull();
   });

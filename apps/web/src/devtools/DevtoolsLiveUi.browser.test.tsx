@@ -305,6 +305,87 @@ describe("Devtools live browser UI", () => {
     );
   });
 
+  it("surfaces /reaper/proposals fetch errors and non-empty sweeps_refused or aborted_reason on reaper run and cargo dry-run", async () => {
+    resetDefaultFetch();
+    const baseImpl = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(
+      (envId: string, subPath: string, options?: Record<string, unknown>) => {
+        if (subPath === "/reaper/proposals") {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            data: null,
+            error: "proposals store unreadable",
+          });
+        }
+        if (subPath === "/reaper/run") {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              exitCode: 0,
+              data: {
+                aborted_reason: null,
+                sweeps_refused: "worktree sweep refused: lock held",
+                cargo: { aborted_reason: "read no process but this one" },
+              },
+            },
+          });
+        }
+        if (subPath === "/reaper/cargo-dry-run") {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              exitCode: 0,
+              data: {
+                dry_run: true,
+                build_dirs: 2,
+                removed: 0,
+                removed_bytes: 0,
+                incremental: 0,
+                incremental_bytes: 0,
+                skipped_in_use: 0,
+                aborted_reason: "proc unreadable",
+              },
+            },
+          });
+        }
+        return baseImpl(envId, subPath, options);
+      },
+    );
+
+    const feedback = vi.fn();
+    await using _screen = await render(
+      <FleetReaperTab
+        environmentId={EnvironmentId.make("local-host")}
+        localHostName="host-a"
+        mergedWorktreesCount={0}
+        onFeedback={feedback}
+      />,
+    );
+
+    await expect.element(page.getByText(/proposals: proposals store unreadable/)).toBeVisible();
+
+    await page.getByRole("button", { name: "Run reaper" }).click();
+    await expect
+      .poll(() => feedback.mock.calls.at(-1)?.[0])
+      .toEqual({
+        tone: "error",
+        text: "Reaper pass finished with warnings: worktree sweep refused: lock held · read no process but this one",
+      });
+
+    await page.getByRole("button", { name: "Cargo dry-run" }).click();
+    await expect
+      .poll(() => feedback.mock.calls.at(-1)?.[0])
+      .toEqual({
+        tone: "error",
+        text: "Cargo dry-run aborted: proc unreadable",
+      });
+  });
+
   it("queries multiple environments in parallel in UsageReviewsPanel, skips 500+404 hosts, merges multi-host data, and only sends refresh=1 on manual Refresh", async () => {
     resetDefaultFetch();
     await using _screen = await render(

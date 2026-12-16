@@ -31,7 +31,6 @@ import type {
   DevdeckShipPanel,
   DevdeckWorktreesPanel,
 } from "./devdeckTypes";
-import type { ShipQueueStatusPayload } from "./devtoolsShipQueueTypes";
 import { forceReconnectMux, subscribeMuxTopic } from "./devtoolsEventMux";
 import { deriveStreamResourceStatus, type DevtoolsResourceStatus } from "./devtoolsState";
 
@@ -39,14 +38,6 @@ export interface SharedCapabilitiesSnapshot {
   readonly capabilities: DevtoolsCapabilities | null;
   readonly unsupported: boolean;
   readonly checked: boolean;
-}
-
-export interface SharedShipQueueSnapshot {
-  readonly payload: ShipQueueStatusPayload | null;
-  readonly live: boolean;
-  readonly error: string | null;
-  readonly unsupported: boolean;
-  readonly status: DevtoolsResourceStatus;
 }
 
 export interface SharedDevdeckPanels {
@@ -74,14 +65,6 @@ const EMPTY_CAPABILITIES: SharedCapabilitiesSnapshot = {
   checked: false,
 };
 
-const EMPTY_SHIP_QUEUE: SharedShipQueueSnapshot = {
-  payload: null,
-  live: false,
-  error: null,
-  unsupported: false,
-  status: "connecting",
-};
-
 const EMPTY_DEVDECK: SharedDevdeckSnapshot = {
   panels: null,
   live: false,
@@ -92,7 +75,6 @@ const EMPTY_DEVDECK: SharedDevdeckSnapshot = {
 
 const NOOP_SUBSCRIBE = () => () => {};
 const EMPTY_CAPS_GET = () => EMPTY_CAPABILITIES;
-const EMPTY_SHIP_GET = () => EMPTY_SHIP_QUEUE;
 const EMPTY_DEVDECK_GET = () => EMPTY_DEVDECK;
 
 const CAPABILITIES_TTL_MS = 60_000;
@@ -289,268 +271,6 @@ export function useSharedCapabilities(
     ch ? ch.subscribe : NOOP_SUBSCRIBE,
     ch ? ch.getSnapshot : EMPTY_CAPS_GET,
     EMPTY_CAPS_GET,
-  );
-}
-
-interface ShipQueueChannel {
-  readonly envId: EnvironmentId;
-  readonly subscribe: (listener: () => void) => () => void;
-  readonly getSnapshot: () => SharedShipQueueSnapshot;
-  snapshot: SharedShipQueueSnapshot;
-  listeners: Set<() => void>;
-  es: EventSource | null;
-  connecting: boolean;
-  hasConnectedOnce: boolean;
-  retryTimer: ReturnType<typeof setTimeout> | null;
-  teardownTimer: ReturnType<typeof setTimeout> | null;
-  backoffMs: number;
-  generation: number;
-}
-
-const shipQueueChannels = new Map<EnvironmentId, ShipQueueChannel>();
-
-function notifyShipQueue(ch: ShipQueueChannel): void {
-  const status = deriveStreamResourceStatus({
-    unsupported: ch.snapshot.unsupported,
-    live: ch.snapshot.live,
-    hasData: ch.snapshot.payload !== null,
-    error: ch.snapshot.error,
-  });
-  if (ch.snapshot.status !== status) {
-    ch.snapshot = { ...ch.snapshot, status };
-  }
-  for (const l of ch.listeners) l();
-}
-
-function closeShipQueueConn(ch: ShipQueueChannel): void {
-  ch.generation += 1;
-  ch.connecting = false;
-  if (ch.retryTimer !== null) {
-    clearTimeout(ch.retryTimer);
-    ch.retryTimer = null;
-  }
-  if (ch.es) {
-    ch.es.close();
-    ch.es = null;
-  }
-}
-
-function connectShipQueueChannel(ch: ShipQueueChannel): void {
-  if (ch.listeners.size === 0) {
-    return;
-  }
-  ensureEnvConnectionWatcher(ch.envId);
-  if (!hasConnectedEnvironment(ch.envId)) {
-    const offlineMsg = ch.hasConnectedOnce
-      ? m(msg("Environment is offline or disconnected"))
-      : null;
-    if (ch.snapshot.live || ch.snapshot.error !== offlineMsg) {
-      ch.snapshot = { ...ch.snapshot, live: false, error: offlineMsg };
-      notifyShipQueue(ch);
-    }
-    return;
-  }
-  closeShipQueueConn(ch);
-  ch.connecting = true;
-  if (ch.snapshot.error !== null) {
-    ch.snapshot = { ...ch.snapshot, error: null };
-    notifyShipQueue(ch);
-  }
-  const gen = ch.generation;
-
-  void ensureCapabilities(ch.envId).then((caps) => {
-    if (ch.generation !== gen) return;
-    if (ch.listeners.size === 0) {
-      ch.connecting = false;
-      return;
-    }
-    if (caps.unsupported) {
-      ch.connecting = false;
-      ch.snapshot = { ...ch.snapshot, live: false, unsupported: true };
-      notifyShipQueue(ch);
-      ensureUpgradeRecoveryListeners();
-      return;
-    }
-    if (caps.capabilities && !caps.capabilities.tools.shipQueue) {
-      ch.connecting = false;
-      ch.snapshot = {
-        ...ch.snapshot,
-        live: false,
-        error: m(msg("ship-queue is not installed on this host")),
-      };
-      notifyShipQueue(ch);
-      return;
-    }
-
-    void resolveDevtoolsStreamAccessAsync(ch.envId).then((access) => {
-      if (ch.generation !== gen) return;
-      if (ch.listeners.size === 0) {
-        ch.connecting = false;
-        return;
-      }
-      if (!access) {
-        ch.connecting = false;
-        refreshDevtoolsStreamAccess(ch.envId);
-        ch.retryTimer = setTimeout(() => {
-          ch.retryTimer = null;
-          ch.backoffMs = Math.min(30_000, Math.round(ch.backoffMs * 1.8));
-          connectShipQueueChannel(ch);
-        }, ch.backoffMs);
-        return;
-      }
-
-      const url = buildDevtoolsStreamUrl(access, "/ship-queue/events");
-      const es = new EventSource(url, { withCredentials: access.credentials });
-      ch.es = es;
-      ch.connecting = false;
-
-      es.onopen = () => {
-        if (ch.generation !== gen) return;
-        ch.hasConnectedOnce = true;
-        ch.backoffMs = 1_500;
-        if (!ch.snapshot.live || ch.snapshot.error !== null) {
-          ch.snapshot = { ...ch.snapshot, live: true, error: null };
-          notifyShipQueue(ch);
-        }
-      };
-
-      es.addEventListener("snapshot", ((ev: MessageEvent<string>) => {
-        if (ch.generation !== gen) return;
-        try {
-          const parsed = JSON.parse(ev.data) as ShipQueueStatusPayload;
-          if (parsed && typeof parsed === "object") {
-            ch.hasConnectedOnce = true;
-            ch.snapshot = {
-              payload: parsed,
-              live: true,
-              error: null,
-              unsupported: false,
-              status: "ready",
-            };
-            notifyShipQueue(ch);
-          }
-        } catch {
-          // ignore malformed frame
-        }
-      }) as EventListener);
-
-      es.addEventListener("unavailable", ((ev: MessageEvent<string>) => {
-        if (ch.generation !== gen) return;
-        closeShipQueueConn(ch);
-        let errMsg = m(msg("ship-queue unavailable"));
-        try {
-          const parsed = JSON.parse(ev.data) as { error?: string };
-          if (parsed.error) errMsg = parsed.error;
-        } catch {
-          // default error message
-        }
-        ch.snapshot = { ...ch.snapshot, live: false, error: errMsg };
-        notifyShipQueue(ch);
-        ch.retryTimer = setTimeout(() => {
-          ch.retryTimer = null;
-          connectShipQueueChannel(ch);
-        }, UNAVAILABLE_RETRY_MS);
-      }) as EventListener);
-
-      es.onerror = () => {
-        if (ch.generation !== gen) return;
-        closeShipQueueConn(ch);
-        const errGen = ch.generation;
-        if (ch.snapshot.live) {
-          ch.snapshot = { ...ch.snapshot, live: false };
-          notifyShipQueue(ch);
-        }
-        void ensureCapabilities(ch.envId, true).then((probe) => {
-          if (ch.generation !== errGen || ch.listeners.size === 0) return;
-          if (probe.unsupported) {
-            ch.snapshot = { ...ch.snapshot, live: false, unsupported: true };
-            notifyShipQueue(ch);
-            ensureUpgradeRecoveryListeners();
-            return;
-          }
-          if (!access.credentials) {
-            refreshDevtoolsStreamAccess(ch.envId);
-          }
-          ch.retryTimer = setTimeout(() => {
-            ch.retryTimer = null;
-            ch.backoffMs = Math.min(30_000, Math.round(ch.backoffMs * 1.8));
-            connectShipQueueChannel(ch);
-          }, ch.backoffMs);
-        });
-      };
-    });
-  });
-}
-
-function getOrCreateShipQueueChannel(envId: EnvironmentId): ShipQueueChannel {
-  let ch = shipQueueChannels.get(envId);
-  if (!ch) {
-    const channel: ShipQueueChannel = {
-      envId,
-      snapshot: EMPTY_SHIP_QUEUE,
-      listeners: new Set(),
-      es: null,
-      connecting: false,
-      hasConnectedOnce: false,
-      retryTimer: null,
-      teardownTimer: null,
-      backoffMs: 1_500,
-      generation: 0,
-      getSnapshot: () => channel.snapshot,
-      subscribe: (listener) => {
-        if (channel.teardownTimer !== null) {
-          clearTimeout(channel.teardownTimer);
-          channel.teardownTimer = null;
-        }
-        channel.listeners.add(listener);
-        ensureEnvConnectionWatcher(envId);
-        if (
-          !channel.es &&
-          !channel.connecting &&
-          channel.retryTimer === null &&
-          !channel.snapshot.unsupported
-        ) {
-          connectShipQueueChannel(channel);
-        }
-        return () => {
-          channel.listeners.delete(listener);
-          if (channel.listeners.size === 0) {
-            channel.teardownTimer = setTimeout(() => {
-              channel.teardownTimer = null;
-              if (channel.listeners.size === 0) {
-                closeShipQueueConn(channel);
-                channel.backoffMs = 1_500;
-                maybeReleaseEnvConnectionWatcher(envId);
-              }
-            }, 2_000);
-          }
-        };
-      },
-    };
-    ch = channel;
-    shipQueueChannels.set(envId, ch);
-  }
-  return ch;
-}
-
-export function useSharedShipQueue(environmentId: EnvironmentId | null): SharedShipQueueSnapshot {
-  const ch = environmentId ? getOrCreateShipQueueChannel(environmentId) : null;
-  return useSyncExternalStore(
-    ch ? ch.subscribe : NOOP_SUBSCRIBE,
-    ch ? ch.getSnapshot : EMPTY_SHIP_GET,
-    EMPTY_SHIP_GET,
-  );
-}
-
-export function useSharedShipQueueSelector<T>(
-  environmentId: EnvironmentId | null,
-  selector: (snapshot: SharedShipQueueSnapshot) => T,
-): T {
-  const ch = environmentId ? getOrCreateShipQueueChannel(environmentId) : null;
-  return useSyncExternalStore(
-    ch ? ch.subscribe : NOOP_SUBSCRIBE,
-    () => selector(ch ? ch.getSnapshot() : EMPTY_SHIP_QUEUE),
-    () => selector(EMPTY_SHIP_QUEUE),
   );
 }
 
@@ -1193,7 +913,6 @@ const envConnectionWatchers = new Map<EnvironmentId, () => void>();
 function hasAnyEnvListeners(envId: EnvironmentId): boolean {
   return (
     (capsChannels.get(envId)?.listeners.size ?? 0) > 0 ||
-    (shipQueueChannels.get(envId)?.listeners.size ?? 0) > 0 ||
     (devdeckChannels.get(envId)?.listeners.size ?? 0) > 0
   );
 }
@@ -1209,18 +928,6 @@ function handleEnvironmentConnectionChange(envId: EnvironmentId, connected: bool
       void ensureCapabilities(envId, true);
     }
 
-    const shipCh = shipQueueChannels.get(envId);
-    if (
-      shipCh &&
-      shipCh.listeners.size > 0 &&
-      !shipCh.es &&
-      !shipCh.connecting &&
-      !shipCh.snapshot.unsupported
-    ) {
-      shipCh.backoffMs = 1_500;
-      connectShipQueueChannel(shipCh);
-    }
-
     const devdeckCh = devdeckChannels.get(envId);
     if (
       devdeckCh &&
@@ -1233,18 +940,6 @@ function handleEnvironmentConnectionChange(envId: EnvironmentId, connected: bool
       connectDevdeckChannel(devdeckCh);
     }
     return;
-  }
-
-  const shipCh = shipQueueChannels.get(envId);
-  if (shipCh) {
-    closeShipQueueConn(shipCh);
-    const offlineMsg = shipCh.hasConnectedOnce
-      ? m(msg("Environment is offline or disconnected"))
-      : null;
-    if (shipCh.snapshot.live || shipCh.snapshot.error !== offlineMsg) {
-      shipCh.snapshot = { ...shipCh.snapshot, live: false, error: offlineMsg };
-      notifyShipQueue(shipCh);
-    }
   }
 
   const devdeckCh = devdeckChannels.get(envId);
@@ -1281,12 +976,6 @@ let upgradeRecoveryAttached = false;
 
 function handleUpgradeRecovery(): void {
   let anyStillUnsupported = false;
-  for (const ch of shipQueueChannels.values()) {
-    if (ch.listeners.size > 0 && ch.snapshot.unsupported && !ch.es && !ch.connecting) {
-      anyStillUnsupported = true;
-      connectShipQueueChannel(ch);
-    }
-  }
   for (const ch of devdeckChannels.values()) {
     if (
       ch.listeners.size > 0 &&

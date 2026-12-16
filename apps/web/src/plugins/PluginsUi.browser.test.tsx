@@ -11,11 +11,13 @@ import { formatDayAwareTimestamp } from "../timestampFormat";
 
 const updateSettingsSpy = vi.fn<(patch: ServerSettingsPatch) => void>();
 const fetchSpy = vi.fn();
+const cancelJobSpy = vi.fn();
+const refreshJobsSpy = vi.fn();
 
 let mockSettings: ServerSettings = DEFAULT_SERVER_SETTINGS;
 let mockMixedFields = new Set<string>();
 let mockServerHasPlugins = true;
-let mockJobs: Array<Record<string, unknown>> = [];
+let mockJobsByEnv: Record<string, Array<Record<string, unknown>>> = {};
 
 vi.mock("../components/settings/SettingsScopeContext", async (importOriginal) => {
   const actual =
@@ -60,13 +62,19 @@ vi.mock("../devtools/jobs/jobsStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../devtools/jobs/jobsStore")>();
   return {
     ...actual,
-    useSharedJobs: () => ({
-      jobs: mockJobs,
+    useSharedJobs: (envId: EnvironmentId | null) => ({
+      jobs: envId ? (mockJobsByEnv[envId] ?? []) : [],
       live: true,
       error: null,
       loading: false,
       lastEventAt: null,
     }),
+    useSharedJobsForEnvironments: (envIds: ReadonlyArray<EnvironmentId>) =>
+      envIds.flatMap((environmentId) =>
+        (mockJobsByEnv[environmentId] ?? []).map((job) => ({ environmentId, job })),
+      ),
+    cancelTrackedJob: (...args: unknown[]) => cancelJobSpy(...args),
+    refreshSharedJobs: (...args: unknown[]) => refreshJobsSpy(...args),
   };
 });
 
@@ -74,6 +82,7 @@ import "~/index.css";
 import { render } from "../../test/render";
 import { PluginsSettingsPanel } from "../components/settings/PluginsSettingsPanel";
 import { CernoFindingsPanel } from "./cerno/CernoFindingsPanel";
+import { ShipQueueSettings } from "./shipQueue/ShipQueueSettings";
 
 describe("PluginsSettingsPanel", () => {
   it("renders all 5 plugins, blocks turning off Ship Queue while Host guards is on, and toggles Cerno and MRP Training", async () => {
@@ -153,42 +162,46 @@ describe("PluginsSettingsPanel", () => {
 describe("CernoFindingsPanel", () => {
   it("shows live cerno watchers alongside finished captures and filters disagreements", async () => {
     fetchSpy.mockReset();
-    mockJobs = [
-      {
-        id: "cerno:watcher-1",
-        source: "host",
-        kind: "cerno",
-        title: "cerno watch pytest",
-        state: "running",
-        startedAt: "2026-11-28T10:00:00.000Z",
-        binding: { host: "dev-host", threadId: "thread-123" },
-        cerno: {
-          state: "ALERT",
-          label: "Alert",
-          tone: "warning",
-          summary: "2 tests failing",
-          hangLoop: false,
-          needsInput: false,
+    cancelJobSpy.mockReset();
+    refreshJobsSpy.mockReset();
+    mockJobsByEnv = {
+      "env-1": [
+        {
+          id: "cerno:watcher-1",
+          source: "host",
+          kind: "cerno",
+          title: "cerno watch pytest",
+          state: "running",
+          startedAt: "2026-11-28T10:00:00.000Z",
+          binding: { host: "dev-host", threadId: "thread-123" },
+          cerno: {
+            state: "ALERT",
+            label: "Alert",
+            tone: "warning",
+            summary: "2 tests failing",
+            hangLoop: false,
+            needsInput: false,
+          },
         },
-      },
-      {
-        id: "ship:42",
-        source: "ship-queue",
-        kind: "ship",
-        title: "ship-queue #42",
-        state: "running",
-        startedAt: "2026-11-28T10:01:00.000Z",
-        binding: { host: "dev-host", threadId: "thread-456" },
-        cerno: {
-          state: "CLEAN",
-          label: "Clean",
-          tone: "success",
-          summary: "watching CI",
-          hangLoop: false,
-          needsInput: false,
+        {
+          id: "ship:42",
+          source: "ship-queue",
+          kind: "ship",
+          title: "ship-queue #42",
+          state: "running",
+          startedAt: "2026-11-28T10:01:00.000Z",
+          binding: { host: "dev-host", threadId: "thread-456" },
+          cerno: {
+            state: "CLEAN",
+            label: "Clean",
+            tone: "success",
+            summary: "watching CI",
+            hangLoop: false,
+            needsInput: false,
+          },
         },
-      },
-    ];
+      ],
+    };
     fetchSpy.mockResolvedValue({
       ok: true,
       status: 200,
@@ -264,5 +277,116 @@ describe("CernoFindingsPanel", () => {
       .element(page.getByText(formatDayAwareTimestamp("2026-11-28T10:00:00Z", "locale")))
       .toBeVisible();
     await expect.element(page.getByText("2026-11-28 10:00:00")).not.toBeInTheDocument();
+  });
+
+  it("merges watchers across multiple environments, suppresses single-host badge, routes cancel/refresh to owning environment, and surfaces ShipQueueSettings reset", async () => {
+    fetchSpy.mockReset();
+    cancelJobSpy.mockReset();
+    refreshJobsSpy.mockReset();
+    cancelJobSpy.mockResolvedValue({ ok: false, error: "watcher already exited" });
+
+    const env1 = EnvironmentId.make("env-1");
+    const env2 = EnvironmentId.make("env-2");
+    mockJobsByEnv = {
+      "env-1": [
+        {
+          id: "cerno:same-id",
+          source: "background",
+          kind: "cerno",
+          title: "env1 watcher",
+          state: "running",
+          cancellable: true,
+          timing: { startedAt: "2026-11-28T10:00:00.000Z" },
+          binding: { host: "host-a", threadId: "thread-a" },
+          cerno: {
+            state: "CLEAN",
+            label: "Clean",
+            tone: "success",
+            summary: "ok on host-a",
+            hangLoop: false,
+            needsInput: false,
+          },
+        },
+      ],
+      "env-2": [
+        {
+          id: "cerno:same-id",
+          source: "background",
+          kind: "cerno",
+          title: "env2 watcher",
+          state: "running",
+          cancellable: true,
+          timing: { startedAt: "2026-11-28T10:01:00.000Z" },
+          binding: { host: "host-b", threadId: "thread-b" },
+          cerno: {
+            state: "ALERT",
+            label: "Alert",
+            tone: "warning",
+            summary: "warn on host-b",
+            hangLoop: false,
+            needsInput: false,
+          },
+        },
+      ],
+    };
+
+    fetchSpy.mockImplementation((envId: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        data: {
+          enabled: true,
+          localCapture: true,
+          shareOptIn: false,
+          captureDir: "~/.local/share/cerno",
+          days: 7,
+          host: envId === env1 ? "host-a" : "host-b",
+          totals: {
+            captures: 1,
+            pass: 1,
+            fail: 0,
+            alerts: 0,
+            disagreements: 0,
+            streamBytes: 512,
+          },
+          byHarness: [],
+          byMode: [],
+          recentFindings: [],
+          facets: { hosts: [envId === env1 ? "host-a" : "host-b"], harnesses: [] },
+        },
+      }),
+    );
+
+    await using screen = await render(
+      <CernoFindingsPanel environmentIds={[env1, env2]} windowDays={7} />,
+      {
+        router: "/usage",
+      },
+    );
+
+    await expect.element(page.getByText("env1 watcher")).toBeVisible();
+    await expect.element(page.getByText("env2 watcher")).toBeVisible();
+    // Merged across 2 environments: do not show only the first environment's host badge.
+    await expect.element(page.getByText("host-a", { exact: true })).not.toBeInTheDocument();
+
+    await userEvent.click(page.getByRole("button", { name: /env2 watcher/ }));
+    await userEvent.click(page.getByRole("button", { name: "Stop process" }));
+    await userEvent.click(page.getByRole("button", { name: "Confirm stop process" }));
+    expect(cancelJobSpy).toHaveBeenCalledWith(env2, "cerno:same-id");
+
+    await userEvent.click(page.getByRole("button", { name: "Refresh" }));
+    expect(refreshJobsSpy).toHaveBeenCalledWith(env1);
+    expect(refreshJobsSpy).toHaveBeenCalledWith(env2);
+    await screen.unmount();
+
+    // ShipQueueSettings shows right-rail wording and exposes per-setting reset controls when customized.
+    await using _shipScreen = await render(<ShipQueueSettings />, { router: "/settings/plugins" });
+    await expect.element(page.getByText(/thread right rail/)).toBeVisible();
+    const sidebarSwitch = page.getByRole("switch", { name: "Show sidebar job pills" });
+    await userEvent.click(sidebarSwitch);
+    const resetBtn = page.getByRole("button", { name: "Reset sidebar job pills to default" });
+    await expect.element(resetBtn).toBeVisible();
+    await userEvent.click(resetBtn);
+    await expect.element(resetBtn).not.toBeInTheDocument();
   });
 });

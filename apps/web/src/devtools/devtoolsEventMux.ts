@@ -15,8 +15,13 @@ import {
   type DevtoolsCapabilities,
 } from "./devtoolsClient";
 
-export type MuxTopicRegistration = "guards" | "jobs" | "devdeck:passive" | "devdeck:active";
-type BaseMuxTopic = "guards" | "jobs" | "devdeck";
+export type MuxTopicRegistration =
+  | "guards"
+  | "grants"
+  | "jobs"
+  | "devdeck:passive"
+  | "devdeck:active";
+type BaseMuxTopic = "guards" | "grants" | "jobs" | "devdeck";
 
 export interface MuxTopicCallbacks {
   readonly onOpen?: () => void;
@@ -49,7 +54,8 @@ const MOUNT_COALESCE_MS = 40;
 const DOWNGRADE_GRACE_MS = 3_000;
 
 const TOPIC_EVENTS: Readonly<Record<BaseMuxTopic, ReadonlyArray<string>>> = {
-  guards: ["event"],
+  guards: ["event", "unavailable"],
+  grants: ["event", "unavailable"],
   jobs: ["snapshot", "upsert", "remove", "meta", "unavailable"],
   devdeck: [
     "snapshot",
@@ -84,12 +90,14 @@ function computeDesiredQuery(ch: MuxChannel): {
   readonly query: Readonly<Record<string, string>>;
 } | null {
   let wantGuards = false;
+  let wantGrants = false;
   let wantJobs = false;
   let wantDevdeckActive = false;
   let wantDevdeckPassive = false;
 
   for (const sub of ch.subs) {
     if (sub.topic === "guards") wantGuards = true;
+    else if (sub.topic === "grants") wantGrants = true;
     else if (sub.topic === "jobs") wantJobs = true;
     else if (sub.topic === "devdeck:active") wantDevdeckActive = true;
     else if (sub.topic === "devdeck:passive") wantDevdeckPassive = true;
@@ -97,6 +105,7 @@ function computeDesiredQuery(ch: MuxChannel): {
 
   const topics: BaseMuxTopic[] = [];
   if (wantDevdeckActive || wantDevdeckPassive) topics.push("devdeck");
+  if (wantGrants) topics.push("grants");
   if (wantGuards) topics.push("guards");
   if (wantJobs) topics.push("jobs");
   if (topics.length === 0) return null;
@@ -221,6 +230,7 @@ function connectMux(ch: MuxChannel): void {
 
       es.onerror = () => {
         if (ch.generation !== gen) return;
+        const failedSignature = desired.signature;
         closeMuxConn(ch);
         const errGen = ch.generation;
         notifyAllSubs(ch, (cb) => cb.onError?.());
@@ -247,6 +257,10 @@ function connectMux(ch: MuxChannel): void {
                 prunedTopic = true;
                 notifyBaseTopicSubs(ch, "guards", (cb) => cb.onFallbackNeeded?.());
               }
+              if (hasBaseTopic(ch, "grants") && probe.data.canApproveGuards === false) {
+                prunedTopic = true;
+                notifyBaseTopicSubs(ch, "grants", (cb) => cb.onFallbackNeeded?.());
+              }
               if (
                 hasBaseTopic(ch, "devdeck") &&
                 (probe.data.canReadDiagnostics === false || !probe.data.tools.devdeck)
@@ -254,10 +268,14 @@ function connectMux(ch: MuxChannel): void {
                 prunedTopic = true;
                 notifyBaseTopicSubs(ch, "devdeck", (cb) => cb.onFallbackNeeded?.());
               }
-              if (prunedTopic && ch.subs.size > 0 && ch.generation === errGen) {
-                ch.backoffMs = 1_500;
-                connectMux(ch);
-                return;
+              if (prunedTopic && ch.generation === errGen) {
+                const afterPrune = computeDesiredQuery(ch);
+                if (!afterPrune) return;
+                if (afterPrune.signature !== failedSignature) {
+                  ch.backoffMs = 1_500;
+                  connectMux(ch);
+                  return;
+                }
               }
             }
             if (ch.generation !== errGen || ch.subs.size === 0) return;
