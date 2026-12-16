@@ -11,6 +11,7 @@ import {
 } from "./challengeCodexCatalog.ts";
 import {
   buildProviderInvocation,
+  findProviderBinary,
   normalizeCodexEffort,
   providerDriver,
   readHostChallengeConfig,
@@ -298,6 +299,7 @@ printf '%s\\n' '${JSON.stringify({ type: "item.completed", item: { type: "agent_
 printf '{"type":"turn.completed"}\\n'
 `,
     );
+    expect(findProviderBinary("codex", { HOME: dir }, "~/bin/codex-custom")).toBe(customCodexBin);
 
     const antigravityModel = createCliChallengeModel(
       { PATH: `${binDir}:${process.env.PATH ?? ""}`, HOME: dir },

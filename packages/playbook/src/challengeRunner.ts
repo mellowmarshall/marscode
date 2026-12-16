@@ -336,7 +336,12 @@ export function createCliChallengeModel(
       const candidateEnv: NodeJS.ProcessEnv = candidate.envOverrides
         ? { ...env, ...candidate.envOverrides }
         : env;
-      const binary = findProviderBinary(candidate.provider, candidateEnv, candidate.binaryPath);
+      const binary = findProviderBinary(
+        candidate.provider,
+        candidateEnv,
+        candidate.binaryPath,
+        candidate.driver,
+      );
       if (!binary) {
         failures.push(`${candidate.provider}: executable not found`);
         continue;

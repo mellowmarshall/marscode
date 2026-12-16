@@ -96,6 +96,7 @@ export function providerDriver(provider: string): ChallengeDriverKind | null {
 
 export interface ChallengeCandidateSpec {
   readonly provider: string;
+  readonly driver?: ChallengeDriverKind | undefined;
   readonly model: string;
   readonly effort: string;
   readonly isDefault?: boolean | undefined;
@@ -205,9 +206,15 @@ export function findProviderBinary(
   provider: string,
   env: NodeJS.ProcessEnv,
   explicitBinaryPath?: string,
+  explicitDriver?: ChallengeDriverKind,
 ): string | null {
   const pathEntries = (env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
-  const explicit = explicitBinaryPath?.trim();
+  const rawExplicit = explicitBinaryPath?.trim();
+  const explicit = rawExplicit?.startsWith("~/")
+    ? NodePath.join(resolveHome(env), rawExplicit.slice(2))
+    : rawExplicit === "~"
+      ? resolveHome(env)
+      : rawExplicit;
   if (explicit) {
     if (explicit.includes(NodePath.sep) || explicit.includes("/")) {
       return isExecutableFile(explicit) ? explicit : null;
@@ -217,7 +224,7 @@ export function findProviderBinary(
       .find(isExecutableFile);
     if (resolvedExplicit) return resolvedExplicit;
   }
-  const driver = providerDriver(provider);
+  const driver = explicitDriver ?? providerDriver(provider);
   const binary = driver ? PROVIDER_BINARIES[driver] : undefined;
   if (!binary) return null;
   const candidates = [
@@ -234,7 +241,10 @@ export function normalizeCodexEffort(raw: string): string {
 }
 
 export function needsCodexAstraLookup(candidate: ChallengeCandidateSpec): boolean {
-  return providerDriver(candidate.provider) === "codex" && isCodexAstraAlias(candidate.model);
+  return (
+    (candidate.driver ?? providerDriver(candidate.provider)) === "codex" &&
+    isCodexAstraAlias(candidate.model)
+  );
 }
 
 function readClaudeAuthSettings(env: NodeJS.ProcessEnv): Record<string, unknown> {
@@ -276,7 +286,7 @@ export function buildProviderInvocation(input: {
   const schemaJson = JSON.stringify(PLAYBOOK_CHALLENGE_JSON_SCHEMA);
   NodeFS.writeFileSync(schemaPath, schemaJson, "utf8");
 
-  const driver = providerDriver(candidate.provider);
+  const driver = candidate.driver ?? providerDriver(candidate.provider);
 
   if (driver === "codex") {
     const effort = normalizeCodexEffort(candidate.effort || DEFAULT_EFFORT);

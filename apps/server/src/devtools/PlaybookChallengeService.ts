@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Expands per-instance homePath overrides for the shared @t3tools/playbook challenge runner.
+// oxlint-disable effecttsgo/node-builtin-import -- Expands per-instance homePath/binaryPath overrides for the shared @t3tools/playbook challenge runner.
 /**
  * The server's declaration challenge: resolves the usage-aware `playbook_challenge` role plan
  * via DevtoolsConfig and delegates execution to the single `@t3tools/playbook/challengeRunner`.
@@ -8,7 +8,11 @@ import * as NodePath from "node:path";
 
 import type { ProviderInstanceId, ServerSettings } from "@t3tools/contracts";
 import { repoBypasses } from "@t3tools/playbook/bypass";
-import { providerDriver, type ChallengeCandidateSpec } from "@t3tools/playbook/challengeProviders";
+import {
+  providerDriver,
+  type ChallengeCandidateSpec,
+  type ChallengeDriverKind,
+} from "@t3tools/playbook/challengeProviders";
 import { createCliChallengeModel } from "@t3tools/playbook/challengeRunner";
 import {
   runChallenge,
@@ -35,6 +39,13 @@ export interface ServerChallengeRequest {
   readonly threadId?: string | undefined;
 }
 
+function asCliDriver(raw: string | null | undefined): ChallengeDriverKind | null {
+  if (raw === "codex" || raw === "claudeAgent" || raw === "antigravity" || raw === "grok") {
+    return raw;
+  }
+  return null;
+}
+
 function expandHome(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed === "~") return NodeOS.homedir();
@@ -42,49 +53,84 @@ function expandHome(raw: string): string {
   return trimmed;
 }
 
-function candidateOverridesForInstance(
-  provider: string,
+/**
+ * Resolve CLI overrides for one role-plan candidate, or return `null` when the instance requires
+ * server-only runtime isolation (managed Codex broker/shadow home, authOverlay shadowHomePath,
+ * per-instance environment vars, or an isolated multi-account profile) that the raw CLI runner
+ * cannot faithfully enforce.
+ */
+function resolveCliCandidate(
+  candidate: DevtoolsConfig.ResolvedModelCandidate,
   providerInstances: ServerSettings["providerInstances"] | undefined,
-): {
-  readonly binaryPath?: string | undefined;
-  readonly envOverrides?: Readonly<Record<string, string>> | undefined;
-} {
-  const entry = providerInstances?.[provider as ProviderInstanceId];
-  if (!entry) return {};
-  const cfg = entry.config as Record<string, unknown> | undefined;
-  const binaryPath =
-    typeof cfg?.binaryPath === "string" && cfg.binaryPath.trim()
-      ? cfg.binaryPath.trim()
-      : undefined;
-  const homePath =
-    typeof cfg?.homePath === "string" && cfg.homePath.trim() ? expandHome(cfg.homePath) : undefined;
-  const driver = providerDriver(provider);
-  const envOverrides =
-    homePath && driver === "codex"
-      ? { CODEX_HOME: homePath }
-      : homePath && driver === "claudeAgent"
-        ? { CLAUDE_CONFIG_DIR: homePath }
+): ChallengeCandidateSpec | null {
+  const entry = providerInstances?.[candidate.provider as ProviderInstanceId];
+  const driver = asCliDriver(entry?.driver) ?? providerDriver(candidate.provider);
+  if (!driver) return null;
+
+  if (entry) {
+    // Raw CLI spawning cannot safely resolve or inject per-instance secrets/environment overrides.
+    if (Array.isArray(entry.environment) && entry.environment.length > 0) return null;
+    const cfg = entry.config as Record<string, unknown> | undefined;
+    const binaryPath =
+      typeof cfg?.binaryPath === "string" && cfg.binaryPath.trim()
+        ? expandHome(cfg.binaryPath)
         : undefined;
+    const homePath =
+      typeof cfg?.homePath === "string" && cfg.homePath.trim()
+        ? expandHome(cfg.homePath)
+        : undefined;
+    if (driver === "codex") {
+      // Managed and auth-overlay Codex accounts rely on CodexManagedRuntime / shadow home sync.
+      const hasShadowHome =
+        typeof cfg?.shadowHomePath === "string" && cfg.shadowHomePath.trim().length > 0;
+      if (cfg?.setupMode === "managed" || hasShadowHome) return null;
+      if (candidate.provider !== "codex" && !homePath) return null;
+    } else if (driver === "claudeAgent") {
+      if (candidate.provider !== "claudeAgent" && !homePath) return null;
+    } else if (driver === "antigravity") {
+      // Non-default Antigravity instances rely on server-managed profile directories.
+      if (candidate.provider !== "antigravity") return null;
+    }
+    const envOverrides =
+      homePath && driver === "codex"
+        ? { CODEX_HOME: homePath }
+        : homePath && driver === "claudeAgent"
+          ? { CLAUDE_CONFIG_DIR: homePath }
+          : undefined;
+    return {
+      provider: candidate.provider,
+      driver,
+      model: candidate.model,
+      effort: candidate.effort,
+      isDefault: candidate.isDefault,
+      ...(binaryPath ? { binaryPath } : {}),
+      ...(envOverrides ? { envOverrides } : {}),
+    };
+  }
+
+  // Without ServerSettings metadata, refuse secondary instance IDs that would silently hit defaults.
+  if (candidate.provider !== driver) return null;
   return {
-    ...(binaryPath ? { binaryPath } : {}),
-    ...(envOverrides ? { envOverrides } : {}),
+    provider: candidate.provider,
+    driver,
+    model: candidate.model,
+    effort: candidate.effort,
+    isDefault: candidate.isDefault,
   };
 }
 
-/** Map a server-resolved role plan to ordered candidate specs for the shared CLI challenge runner. */
+/** Map a server-resolved role plan to ordered CLI-isolatable candidate specs for the shared runner. */
 export function planChallengeCandidates(
   plan: DevtoolsConfig.ResolvedRolePlan,
   providerInstances?: ServerSettings["providerInstances"] | undefined,
 ): ReadonlyArray<ChallengeCandidateSpec> {
-  return plan.candidates
-    .filter((candidate) => candidate.available)
-    .map((candidate) => ({
-      provider: candidate.provider,
-      model: candidate.model,
-      effort: candidate.effort,
-      isDefault: candidate.isDefault,
-      ...candidateOverridesForInstance(candidate.provider, providerInstances),
-    }));
+  const out: ChallengeCandidateSpec[] = [];
+  for (const candidate of plan.candidates) {
+    if (!candidate.available) continue;
+    const resolved = resolveCliCandidate(candidate, providerInstances);
+    if (resolved) out.push(resolved);
+  }
+  return out;
 }
 
 /** Build the server's ChallengeModel by delegating the ranked plan to `@t3tools/playbook/challengeRunner`. */

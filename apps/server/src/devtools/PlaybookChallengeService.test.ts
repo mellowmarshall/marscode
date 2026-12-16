@@ -74,6 +74,7 @@ describe("PlaybookChallengeService", () => {
     expect(planChallengeCandidates(plan, providerInstances)).toEqual([
       {
         provider: "codex_2",
+        driver: "codex",
         model: "auto:astra",
         effort: "medium",
         isDefault: true,
@@ -82,10 +83,83 @@ describe("PlaybookChallengeService", () => {
       },
       {
         provider: "claudeAgent",
+        driver: "claudeAgent",
         model: "claude-opus-5-5",
         effort: "high",
         isDefault: false,
         envOverrides: { CLAUDE_CONFIG_DIR: "/tmp/claude-1" },
+      },
+    ]);
+  });
+
+  it("refuses unisolatable managed, shadow-home, env-injected, and secondary profile instances", () => {
+    const multiConfig = {
+      ...DEFAULT_DEVTOOLS_HOST_CONFIG,
+      playbook_challenge: {
+        default: { provider: "codex_managed", model: "auto:astra", effort: "medium" as const },
+        fallbacks: [
+          { provider: "codex_shadow", model: "gpt-6-astra", effort: "medium" as const },
+          { provider: "codex_env", model: "gpt-6-astra", effort: "medium" as const },
+          { provider: "codex_nohome", model: "gpt-6-astra", effort: "medium" as const },
+          { provider: "antigravity_2", model: "gemini-4-neon", effort: "high" as const },
+          { provider: "work_openai", model: "gpt-6-astra", effort: "medium" as const },
+        ],
+        min_remaining_pct: 10,
+      },
+    };
+    const plan = resolveReviewRolePlan("playbook_challenge", multiConfig, {
+      availability: {
+        codex_managed: true,
+        codex_shadow: true,
+        codex_env: true,
+        codex_nohome: true,
+        antigravity_2: true,
+        work_openai: true,
+      },
+    });
+    const providerInstances: ServerSettings["providerInstances"] = {
+      [ProviderInstanceId.make("codex_managed")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        config: { setupMode: "managed" },
+      },
+      [ProviderInstanceId.make("codex_shadow")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        config: { homePath: "/tmp/shared", shadowHomePath: "/tmp/shadow" },
+      },
+      [ProviderInstanceId.make("codex_env")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        config: { homePath: "/tmp/env-codex" },
+        environment: [{ name: "OPENAI_API_KEY", value: "sk-test", sensitive: true }],
+      },
+      [ProviderInstanceId.make("codex_nohome")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        config: {},
+      },
+      [ProviderInstanceId.make("antigravity_2")]: {
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        config: {},
+      },
+      [ProviderInstanceId.make("work_openai")]: {
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        config: { binaryPath: "~/bin/codex-work", homePath: "/tmp/codex-work" },
+      },
+    };
+    const candidates = planChallengeCandidates(plan, providerInstances);
+    expect(candidates).toEqual([
+      {
+        provider: "work_openai",
+        driver: "codex",
+        model: "gpt-6-astra",
+        effort: "medium",
+        isDefault: false,
+        binaryPath: NodePath.join(NodeOS.homedir(), "bin", "codex-work"),
+        envOverrides: { CODEX_HOME: "/tmp/codex-work" },
       },
     ]);
   });
