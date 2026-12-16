@@ -168,6 +168,15 @@ function missingGitleaksVerdict(context: string): GuardVerdict {
   };
 }
 
+function hasUnexpectedGitDirIgnore(gitDir: string): boolean {
+  try {
+    NodeFS.lstatSync(NodePath.join(gitDir, ".gitleaksignore"));
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
 export function scanGitRangeWithGitleaks(input: {
   readonly cwd: string;
   readonly gitDir?: string | undefined;
@@ -195,6 +204,12 @@ export function scanGitRangeWithGitleaks(input: {
       };
     }
     targetDir = resolved.stdout.trim();
+  }
+  if (hasUnexpectedGitDirIgnore(targetDir)) {
+    return {
+      verdict: "deny",
+      reason: `host guard secret-scan: unexpected .gitleaksignore inside git directory for ${input.label}; remove it before pushing.`,
+    };
   }
   return withTempDir("hg-gitleaks-git-", (dir) => {
     const confPath = NodePath.join(dir, "gitleaks.toml");

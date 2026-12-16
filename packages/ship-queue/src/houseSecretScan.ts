@@ -110,6 +110,15 @@ export async function withGitleaksConfig<T>(
  * scanning binary-attributed files (`--text`) and merge conflict resolutions (`-m`) and
  * ignoring inline allow markers (`--ignore-gitleaks-allow`).
  */
+function hasUnexpectedGitDirIgnore(gitDir: string): boolean {
+  try {
+    NodeFS.lstatSync(NodePath.join(gitDir, ".gitleaksignore"));
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
 export async function runGitleaksGitRange(input: {
   readonly run: ProcessRunner;
   readonly cwd: string;
@@ -128,6 +137,13 @@ export async function runGitleaksGitRange(input: {
       exitCode: gitDirRes.exitCode || 1,
       stdout: "",
       stderr: `cannot resolve git directory for ${input.cwd}`,
+    };
+  }
+  if (hasUnexpectedGitDirIgnore(absGitDir)) {
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: "unexpected .gitleaksignore inside git directory; refusing unscanned commits",
     };
   }
   const conf = await resolveHouseGitleaksConfig(input.run, input.cwd, input.configRef);
