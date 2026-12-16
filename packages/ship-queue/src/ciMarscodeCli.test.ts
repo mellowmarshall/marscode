@@ -358,7 +358,7 @@ describe("hosts provision with a CLI the installer keeps", () => {
     expect(runBin("playbook", ["version"]).status).toBe(0);
   });
 
-  it("ci-jvm.sh removes a shadowing ~/.local/bin/java symlink pointing to an older JDK", () => {
+  it("ci-jvm.sh links pinned JDK and ktlint binaries into ~/.local/bin and repoints stale symlinks", () => {
     const dataRoot = NodePath.join(tmp, "data");
     const release = "17.0.21+9";
     const sum = "0".repeat(64);
@@ -378,6 +378,11 @@ describe("hosts provision with a CLI the installer keeps", () => {
       NodeFS.writeFileSync(NodePath.join(jdkBinDir, "javac"), "#!/bin/sh\necho 'javac 17.0.21'\n", {
         mode: 0o755,
       });
+      NodeFS.writeFileSync(
+        NodePath.join(jdkBinDir, "keytool"),
+        "#!/bin/sh\necho 'keytool 17.0.21'\n",
+        { mode: 0o755 },
+      );
     }
 
     const oldJavaDir = NodePath.join(home, ".local", "share", "old-jdk", "jdk-17", "bin");
@@ -405,11 +410,53 @@ describe("hosts provision with a CLI the installer keeps", () => {
       },
     );
     expect(res.status, res.stderr).toBe(0);
-    expect(NodeFS.existsSync(shadowLink)).toBe(false);
-    expect(
-      NodeFS.lstatSync(
-        NodePath.join(home, ".local", "share", "ship-queue-ci", "bin", "java"),
-      ).isSymbolicLink(),
-    ).toBe(true);
+    const ciJdkBin = NodePath.join(home, ".local", "share", "ship-queue-ci", "jdk", "bin");
+    const ciBin = NodePath.join(home, ".local", "share", "ship-queue-ci", "bin");
+    for (const tool of ["java", "javac", "keytool"]) {
+      expect(NodeFS.readlinkSync(NodePath.join(ciBin, tool))).toBe(NodePath.join(ciJdkBin, tool));
+      expect(NodeFS.readlinkSync(NodePath.join(localBin, tool))).toBe(
+        NodePath.join(ciJdkBin, tool),
+      );
+    }
+    const javaVersion = NodeChildProcess.spawnSync(shadowLink, ["-version"], { encoding: "utf8" });
+    expect(javaVersion.status).toBe(0);
+    expect(javaVersion.stderr).toContain('version "17.0.21"');
+
+    const ktlintVer = "1.8.0";
+    const ktlintDir = NodePath.join(dataRoot, "ship-queue-ci", `ktlint-${ktlintVer}`);
+    NodeFS.mkdirSync(ktlintDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(ktlintDir, ".ship-queue-sha256"), `${sum}\n`);
+    NodeFS.writeFileSync(
+      NodePath.join(ktlintDir, "ktlint"),
+      `#!/bin/sh\necho 'ktlint version ${ktlintVer}'\n`,
+      { mode: 0o755 },
+    );
+    const staleKtlint = NodePath.join(localBin, "ktlint");
+    NodeFS.symlinkSync(oldJava, staleKtlint);
+    const ktlintRes = NodeChildProcess.spawnSync(
+      "bash",
+      [scriptPath, "ktlint", ktlintVer, `jar=${sum}`],
+      {
+        env: { ...homeEnvAt(home), SHIP_QUEUE_DATA_ROOT: dataRoot },
+        encoding: "utf8",
+      },
+    );
+    expect(ktlintRes.status, ktlintRes.stderr).toBe(0);
+    expect(NodeFS.readlinkSync(staleKtlint)).toBe(NodePath.join(ciBin, "ktlint"));
+
+    // Preserve a user-owned non-symlink wrapper instead of overwriting it.
+    NodeFS.rmSync(shadowLink);
+    NodeFS.writeFileSync(shadowLink, "#!/bin/sh\necho custom-wrapper\n", { mode: 0o755 });
+    const keepRes = NodeChildProcess.spawnSync(
+      "bash",
+      [scriptPath, "jdk", release, `linux-x64=${sum}`, `linux-arm64=${sum}`, `darwin-arm64=${sum}`],
+      {
+        env: { ...homeEnvAt(home), SHIP_QUEUE_DATA_ROOT: dataRoot },
+        encoding: "utf8",
+      },
+    );
+    expect(keepRes.status, keepRes.stderr).toBe(0);
+    expect(keepRes.stderr).toContain("kept non-symlink");
+    expect(NodeFS.lstatSync(shadowLink).isSymbolicLink()).toBe(false);
   });
 });

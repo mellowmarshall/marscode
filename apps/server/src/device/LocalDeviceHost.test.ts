@@ -14,6 +14,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
+import { resolveDeviceJavaHome } from "./deviceJavaEnv.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -426,6 +427,79 @@ describe("device host environment", () => {
         "C:\\Windows\\System32\\WindowsPowerShell\\v1.0;C:\\shim;C:\\Windows\\System32",
       );
     }).pipe(Effect.provide(NodePath.layerWin32)),
+  );
+
+  it.effect("falls back to ship-queue-ci JDK when JAVA_HOME is unset and java is not on PATH", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-local-java-" });
+      const jdkHome = path.join(home, ".local", "share", "ship-queue-ci", "jdk");
+      yield* fs.makeDirectory(path.join(jdkHome, "bin"), { recursive: true });
+      yield* fs.writeFileString(path.join(jdkHome, "bin", "java"), "#!/bin/sh\nexit 0\n");
+      yield* fs.chmod(path.join(jdkHome, "bin", "java"), 0o755);
+
+      const resolved = yield* resolveDeviceJavaHome({ includeSystemPaths: false }).pipe(
+        Effect.provideService(HostProcess.Environment, { HOME: home, PATH: "" }),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: () => Effect.die("Must not spawn processes on Linux"),
+        }),
+      );
+      expect(resolved).toBe(jdkHome);
+
+      const env = LocalDeviceHost.__testing.deviceHostEnvironment(
+        { HOME: home, PATH: "/usr/bin" },
+        "/sdk",
+        "linux",
+        path,
+        resolved,
+      );
+      expect(env.JAVA_HOME).toBe(jdkHome);
+      expect(env.PATH).toBe(
+        `/sdk/platform-tools:/sdk/emulator:${path.join(jdkHome, "bin")}:/usr/bin`,
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "leaves JAVA_HOME unset when java is already executable on PATH or JAVA_HOME is set",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-local-java-path-" });
+        const binDir = path.join(home, "bin");
+        const jdkHome = path.join(home, ".local", "share", "ship-queue-ci", "jdk");
+        yield* fs.makeDirectory(binDir, { recursive: true });
+        yield* fs.makeDirectory(path.join(jdkHome, "bin"), { recursive: true });
+        yield* fs.writeFileString(path.join(binDir, "java"), "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(path.join(binDir, "java"), 0o755);
+        yield* fs.writeFileString(path.join(jdkHome, "bin", "java"), "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(path.join(jdkHome, "bin", "java"), 0o755);
+
+        const noSpawnRunner = {
+          run: () =>
+            Effect.die("Must not spawn processes when java is on PATH or JAVA_HOME is set"),
+        };
+        const withPath = yield* resolveDeviceJavaHome({ includeSystemPaths: false }).pipe(
+          Effect.provideService(HostProcess.Environment, { HOME: home, PATH: binDir }),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(ProcessRunner.ProcessRunner, noSpawnRunner),
+        );
+        expect(withPath).toBeNull();
+
+        const withJavaHome = yield* resolveDeviceJavaHome({ includeSystemPaths: false }).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            HOME: home,
+            PATH: "",
+            JAVA_HOME: "/custom/jdk",
+          }),
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(ProcessRunner.ProcessRunner, noSpawnRunner),
+        );
+        expect(withJavaHome).toBeNull();
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
 
