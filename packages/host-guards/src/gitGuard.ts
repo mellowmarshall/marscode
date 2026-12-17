@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Git guard enforcing hooks integrity, no-verify, SKIP_CI, primary checkout protection, stash, and push safety.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
-import { AGENT_THREAD_ENV } from "@t3tools/shared/procIdentity";
 
 import {
   hasNoVerifyFlag,
@@ -15,22 +14,10 @@ import {
 } from "./gitArgParse.ts";
 import { checkGitConfigWrite } from "./gitConfigGuard.ts";
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
-import {
-  defaultProcFs,
-  listAncestorsWithComm,
-  readProcEnvVar,
-  type ProcFsReader,
-} from "./procFs.ts";
-import { resolveCallerIdentity } from "./procIdentity.ts";
-import { resolveT3ServerPid } from "./t3ServerTrust.ts";
+import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { ALLOW_VERDICT, decidePush, type GuardVerdict } from "./pushGuard.ts";
-import {
-  formatMergeRefusal,
-  inspectRepo,
-  isUrlInScope,
-  runHardenedGit,
-  type RepoInfo,
-} from "./repoScope.ts";
+import { formatMergeRefusal, inspectRepo, isUrlInScope, runHardenedGit } from "./repoScope.ts";
+import { isT3ServerHookOverrideAllowed, isT3ServerWorktreeBranchOp } from "./t3ServerGitOps.ts";
 
 const SKIP_CI_SUBS = new Set(["commit", "push", "merge"]);
 const STASH_READS = new Set(["list", "show", "create"]);
@@ -207,41 +194,6 @@ function effectiveHooksDir(
   return safeRealpath((res.stdout ?? "").trim());
 }
 
-function isT3ServerWorktreeBranchOp(
-  sub: ReadonlyArray<string>,
-  repo: RepoInfo,
-  runEnv: NodeJS.ProcessEnv,
-  procFs: ProcFsReader,
-): boolean {
-  let branch = "";
-  if (sub.length === 5 && sub[0] === "branch" && sub[1] === "--no-track" && sub[2] === "--") {
-    branch = sub[3] ?? "";
-  } else if (
-    sub.length === 4 &&
-    sub[0] === "branch" &&
-    (sub[1] ?? "").startsWith("--set-upstream-to=refs/remotes/") &&
-    sub[2] === "--"
-  ) {
-    branch = sub[3] ?? "";
-  }
-  if (
-    !branch ||
-    branch.startsWith("-") ||
-    repo.bases().includes(branch) ||
-    branch === repo.headBranch
-  ) {
-    return false;
-  }
-  if (resolveCallerIdentity({ env: runEnv, procFs }).isAgent) return false;
-  const serverPid = resolveT3ServerPid({ procFs });
-  if (serverPid === null) return false;
-  for (const { pid } of listAncestorsWithComm(undefined, procFs)) {
-    if (pid === serverPid) return true;
-    if (readProcEnvVar(pid, AGENT_THREAD_ENV, procFs)) return false;
-  }
-  return false;
-}
-
 function lookupGitAlias(
   cwd: string,
   configs: ReadonlyArray<string>,
@@ -416,7 +368,7 @@ export function decideGit(
     isPrimary &&
     name === "branch" &&
     isBranchCreation(sub) &&
-    !isT3ServerWorktreeBranchOp(sub, repo, runEnv, procFs)
+    !isT3ServerWorktreeBranchOp(sub, repo, runEnv, config, procFs)
   ) {
     return {
       verdict: "deny",
@@ -446,7 +398,19 @@ export function decideGit(
   if (overridden) {
     const requestedHooks = effectiveHooksDir(cwd, configs, runEnv, config, false);
     const baselineHooks = effectiveHooksDir(cwd, configs, runEnv, config, true);
-    if (requestedHooks !== baselineHooks && !(isReadOnlyNoHook && requestedHooks === "/dev/null")) {
+    if (
+      requestedHooks !== baselineHooks &&
+      !(isReadOnlyNoHook && requestedHooks === "/dev/null") &&
+      !isT3ServerHookOverrideAllowed({
+        name,
+        sub,
+        requestedHooks,
+        repo,
+        runEnv,
+        config,
+        procFs,
+      })
+    ) {
       return {
         verdict: "deny",
         reason: `host git guard: refusing a git ${name} whose hooks directory is overridden: it skips ${repo.slug}'s hooks.`,
