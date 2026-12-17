@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Verified direct T3 server caller checks for non-commit, non-push Git plumbing and worktree branch setup.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { resolveGuardSocketPath } from "@t3tools/guard-protocol/client";
 import { AGENT_THREAD_ENV } from "@t3tools/shared/procIdentity";
 
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
@@ -16,44 +17,91 @@ import {
 } from "./procFs.ts";
 import { hasControllingTty, isAgentCgroup, resolveCallerIdentity } from "./procIdentity.ts";
 import type { RepoInfo } from "./repoScope.ts";
-import { isUntrustedPath, resolveT3ServerPid } from "./t3ServerTrust.ts";
+import { isSafeLdLibraryPath, isUntrustedPath, resolveT3ServerPid } from "./t3ServerTrust.ts";
 
 const T3_TERM_PROGRAM = "t3code";
 const GIT_SHIM_MARKER = "# MarsCode host `git` shim.";
-const SHIM_SHELL_EXES = new Set(["bash", "sh"]);
 const PROXY_PROCESS_MARKER = "NodeChildProcessSpawner.layerProxyProcess";
+const PROXY_DOC_MARKER = "NodeChildProcessProxy";
 const T3_QUARANTINE_OBJDIR_RE = /^tmp_objdir-t3code-[A-Za-z0-9._-]+$/;
+const T3_SCOPED_CHILD_CGROUP_RE = /\/t3code-/;
+
+const TRUSTED_BASH_PATHS = new Set([
+  "/usr/bin/bash",
+  "/bin/bash",
+  "/usr/local/bin/bash",
+  "/usr/libexec/cerno-real/bash",
+]);
 
 const T3_SERVER_NO_HOOK_PLUMBING_SUBS = new Set([
   "add",
   "clone",
   "commit-tree",
   "fetch",
+  "sparse-checkout",
+  "update-index",
   "update-ref",
   "worktree",
   "write-tree",
 ]);
 
-const CHECKOUT_BRANCH_CREATE_FLAGS = new Set(["-b", "-B", "--orphan", "-t", "--track"]);
-const RESET_MODE_FLAGS = new Set(["--hard", "--soft", "--mixed", "--merge", "--keep"]);
+const CHECKOUT_PATHSPEC_FLAGS = new Set([
+  "-q",
+  "--quiet",
+  "-f",
+  "--force",
+  "--no-overlay",
+  "--ignore-skip-worktree-bits",
+]);
 
-const INJECTION_ENV_KEYS = new Set(["LD_PRELOAD", "LD_AUDIT", "BASH_ENV", "ENV", "OPENSSL_CONF"]);
+const CHECKOUT_DETACH_FLAGS = new Set(["-q", "--quiet", "-f", "--force", "-d", "--detach"]);
+const RESET_PATHSPEC_FLAGS = new Set(["-q", "--quiet"]);
+
+const INJECTION_ENV_KEYS = new Set([
+  "LD_PRELOAD",
+  "LD_AUDIT",
+  "BASH_ENV",
+  "ENV",
+  "OPENSSL_CONF",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_EXTRA_CA_CERTS",
+  "SHELLOPTS",
+  "BASHOPTS",
+]);
 const INJECTION_ENV_PREFIXES: ReadonlyArray<string> = ["DYLD_", "BASH_FUNC_"];
 
+const SCRIPT_MARKER_ENV_KEYS = new Set([
+  "T3_PROJECT_ROOT",
+  "T3_WORKTREE_ROOT",
+  "T3_WORKTREE_PROJECT_PATH",
+  "T3CODE_PROJECT_ROOT",
+  "T3CODE_WORKTREE_PATH",
+]);
+
 function isAgentOrTerminalCgroup(cg: string): boolean {
-  return isAgentCgroup(cg) || cg.includes("app-t3code-agents") || cg.includes("t3code-");
+  return (
+    isAgentCgroup(cg) || cg.includes("app-t3code-agents") || T3_SCOPED_CHILD_CGROUP_RE.test(cg)
+  );
 }
 
-function hasInjectionRunEnv(env: NodeJS.ProcessEnv): boolean {
+function isDisallowedEnvPair(key: string, val: string, procFs: ProcFsReader): boolean {
+  if (!val) return false;
+  if (key === "LD_LIBRARY_PATH") {
+    return !isSafeLdLibraryPath(val, procFs);
+  }
+  if (INJECTION_ENV_KEYS.has(key) || SCRIPT_MARKER_ENV_KEYS.has(key)) return true;
+  return INJECTION_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+function hasDisallowedRunEnv(env: NodeJS.ProcessEnv, procFs: ProcFsReader): boolean {
   for (const [key, val] of Object.entries(env)) {
-    if (!val) continue;
-    if (INJECTION_ENV_KEYS.has(key)) return true;
-    if (INJECTION_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) return true;
+    if (val !== undefined && isDisallowedEnvPair(key, val, procFs)) return true;
   }
   return false;
 }
 
-function hasInjectionEnv(pid: number, procFs: ProcFsReader): boolean {
+function hasDisallowedProcEnv(pid: number, procFs: ProcFsReader): boolean {
   const raw = procFs.readText(`/proc/${pid}/environ`);
   if (raw === null) return true;
   for (const entry of raw.split("\0")) {
@@ -62,21 +110,20 @@ function hasInjectionEnv(pid: number, procFs: ProcFsReader): boolean {
     if (eq <= 0) continue;
     const key = entry.slice(0, eq);
     const val = entry.slice(eq + 1);
-    if (!val) continue;
-    if (INJECTION_ENV_KEYS.has(key)) return true;
-    if (INJECTION_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))) return true;
+    if (isDisallowedEnvPair(key, val, procFs)) return true;
   }
   return false;
 }
 
-function hasCleanProcessContext(pid: number, procFs: ProcFsReader): boolean {
+function hasCleanProcessContext(pid: number, procFs: ProcFsReader, allowedTtyNr = 0): boolean {
   const procSt = procFs.stat(`/proc/${pid}`);
   if (!procSt || procSt.uid !== procFs.currentUid()) return false;
-  if (readProcStat(pid, procFs).ttyNr !== 0) return false;
+  const ttyNr = readProcStat(pid, procFs).ttyNr;
+  if (ttyNr !== 0 && ttyNr !== allowedTtyNr) return false;
   if (isAgentOrTerminalCgroup(readProcCgroup(pid, procFs))) return false;
   if (readProcEnvVar(pid, AGENT_THREAD_ENV, procFs)) return false;
   if (readProcEnvVar(pid, "TERM_PROGRAM", procFs) === T3_TERM_PROGRAM) return false;
-  if (hasInjectionEnv(pid, procFs)) return false;
+  if (hasDisallowedProcEnv(pid, procFs)) return false;
   return true;
 }
 
@@ -88,22 +135,27 @@ function isSameServerBinary(pid: number, serverExe: ProcStatMeta, procFs: ProcFs
 function isServerProcessLauncher(
   pid: number,
   serverPid: number,
+  serverTtyNr: number,
   serverExe: ProcStatMeta,
   procFs: ProcFsReader,
 ): boolean {
-  if (!hasCleanProcessContext(pid, procFs)) return false;
+  if (!hasCleanProcessContext(pid, procFs, serverTtyNr)) return false;
   if (readProcStat(pid, procFs).ppid !== serverPid) return false;
   if (!isSameServerBinary(pid, serverExe, procFs)) return false;
   const argv = readProcArgv(pid, procFs);
   if (argv.length === 2 && argv[1] === "__process-launcher") {
     return true;
   }
-  return (
+  if (
     argv.length === 4 &&
     argv[1] === "--input-type=module" &&
     argv[2] === "-e" &&
-    (argv[3] ?? "").includes(PROXY_PROCESS_MARKER)
-  );
+    readProcEnvVar(pid, "NODE_CHANNEL_FD", procFs) !== ""
+  ) {
+    const script = argv[3] ?? "";
+    return script.includes(PROXY_PROCESS_MARKER) && script.includes(PROXY_DOC_MARKER);
+  }
+  return false;
 }
 
 function trustedGitShimPaths(config: HostGuardsConfig, procFs: ProcFsReader): ReadonlySet<string> {
@@ -126,14 +178,15 @@ function isInstalledGitShimProcess(
   if (!hasCleanProcessContext(pid, procFs)) return false;
   const rawExe = procFs.readLink(`/proc/${pid}/exe`);
   if (!rawExe || rawExe.endsWith(" (deleted)") || isUntrustedPath(rawExe)) return false;
-  const exeBase = NodePath.basename(rawExe).toLowerCase();
-  if (!SHIM_SHELL_EXES.has(exeBase)) return false;
+  const realExe = procFs.realpath(rawExe);
+  if (!TRUSTED_BASH_PATHS.has(realExe)) return false;
+  const exeSt = procFs.stat(realExe);
+  if (!exeSt || !exeSt.isFile || exeSt.uid !== 0 || (exeSt.mode & 0o022) !== 0) return false;
 
   const argv = readProcArgv(pid, procFs);
-  if (argv.length < 2) return false;
-  const scriptIdx = argv[1] === "-p" || argv[1] === "--" ? 2 : 1;
-  const scriptArg = argv[scriptIdx] ?? "";
-  if (!scriptArg || scriptArg.startsWith("-")) return false;
+  if (argv.length < 3 || argv[1] !== "-p") return false;
+  const scriptArg = argv[2] ?? "";
+  if (!scriptArg || !NodePath.isAbsolute(scriptArg)) return false;
 
   const scriptReal = procFs.realpath(scriptArg);
   if (!scriptReal || isUntrustedPath(scriptReal) || NodePath.basename(scriptReal) !== "git") {
@@ -151,11 +204,6 @@ function isInstalledGitShimProcess(
   return scriptText !== null && scriptText.includes(GIT_SHIM_MARKER);
 }
 
-/**
- * Verifies the caller is a direct Git invocation from the trusted MarsCode/T3 server process
- * (optionally via the server's `NodeChildProcessProxy` launcher and installed `git` shim),
- * rejecting agents, T3 terminals, setup scripts, hooks, and arbitrary child processes.
- */
 function isDirectT3ServerCaller(
   runEnv: NodeJS.ProcessEnv,
   config: HostGuardsConfig,
@@ -163,18 +211,21 @@ function isDirectT3ServerCaller(
 ): boolean {
   if (!procFs.hasProc()) return false;
   if (runEnv.TERM_PROGRAM === T3_TERM_PROGRAM) return false;
-  if (hasInjectionRunEnv(runEnv)) return false;
+  if (hasDisallowedRunEnv(runEnv, procFs)) return false;
   if (hasControllingTty(procFs)) return false;
 
   const selfPid = procFs.selfPid();
   const selfCg = readProcCgroup(selfPid, procFs) || readProcCgroup("self", procFs);
   if (isAgentOrTerminalCgroup(selfCg)) return false;
-  if (hasInjectionEnv(selfPid, procFs)) return false;
+  if (hasDisallowedProcEnv(selfPid, procFs)) return false;
 
-  const serverPid = resolveT3ServerPid({ procFs });
+  const socketPath =
+    procFs === defaultProcFs ? (resolveGuardSocketPath(runEnv) ?? undefined) : undefined;
+  const serverPid = resolveT3ServerPid({ procFs, socketPath });
   if (serverPid === null) return false;
   const serverExe = procFs.stat(`/proc/${serverPid}/exe`);
   if (serverExe === null) return false;
+  const serverTtyNr = readProcStat(serverPid, procFs).ttyNr;
 
   const identity = resolveCallerIdentity({
     env: runEnv,
@@ -200,13 +251,22 @@ function isDirectT3ServerCaller(
     const hop = between[0]!;
     return (
       isInstalledGitShimProcess(hop, config, procFs) ||
-      isServerProcessLauncher(hop, serverPid, serverExe, procFs)
+      isServerProcessLauncher(hop, serverPid, serverTtyNr, serverExe, procFs)
     );
   }
   const [shimHop, launcherHop] = between as [number, number];
   return (
     isInstalledGitShimProcess(shimHop, config, procFs) &&
-    isServerProcessLauncher(launcherHop, serverPid, serverExe, procFs)
+    isServerProcessLauncher(launcherHop, serverPid, serverTtyNr, serverExe, procFs)
+  );
+}
+
+function isNonBaseNonHeadBranch(branch: string, repo: RepoInfo): boolean {
+  return Boolean(
+    branch &&
+    !branch.startsWith("-") &&
+    !repo.bases().includes(branch) &&
+    branch !== repo.headBranch,
   );
 }
 
@@ -221,13 +281,28 @@ function isT3ServerWorktreeBranchOpArgs(sub: ReadonlyArray<string>, repo: RepoIn
     sub[2] === "--"
   ) {
     branch = sub[3] ?? "";
+  } else if (
+    sub.length === 5 &&
+    sub[0] === "branch" &&
+    sub[1] === "--set-upstream-to" &&
+    (sub[2] ?? "").startsWith("refs/remotes/") &&
+    sub[3] === "--"
+  ) {
+    branch = sub[4] ?? "";
   }
-  return Boolean(
-    branch &&
-    !branch.startsWith("-") &&
-    !repo.bases().includes(branch) &&
-    branch !== repo.headBranch,
-  );
+  return isNonBaseNonHeadBranch(branch, repo);
+}
+
+function isT3ServerWorktreeBranchDeleteArgs(sub: ReadonlyArray<string>, repo: RepoInfo): boolean {
+  if (
+    sub.length === 4 &&
+    sub[0] === "branch" &&
+    (sub[1] === "-d" || sub[1] === "-D") &&
+    sub[2] === "--"
+  ) {
+    return isNonBaseNonHeadBranch(sub[3] ?? "", repo);
+  }
+  return false;
 }
 
 export function isT3ServerWorktreeBranchOp(
@@ -242,49 +317,69 @@ export function isT3ServerWorktreeBranchOp(
   );
 }
 
-function isT3ServerHooklessCheckout(sub: ReadonlyArray<string>): boolean {
-  let hasDetach = false;
+function isT3ServerHooklessCheckout(sub: ReadonlyArray<string>, isPrimary: boolean): boolean {
   const args = sub.slice(1);
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i]!;
-    if (a === "--") {
-      return i + 1 < args.length;
+  if (args.length === 0) return !isPrimary;
+
+  const eoo = args.indexOf("--");
+  if (eoo !== -1) {
+    if (eoo + 1 >= args.length) return false;
+    let refs = 0;
+    for (let i = 0; i < eoo; i += 1) {
+      const a = args[i]!;
+      if (a.startsWith("-")) {
+        if (!CHECKOUT_PATHSPEC_FLAGS.has(a)) return false;
+      } else {
+        refs += 1;
+        if (refs > 1) return false;
+      }
     }
-    if (
-      CHECKOUT_BRANCH_CREATE_FLAGS.has(a) ||
-      a.startsWith("-b") ||
-      a.startsWith("-B") ||
-      a.startsWith("--orphan=") ||
-      a.startsWith("--track=")
-    ) {
-      return false;
-    }
-    if (a === "--detach" || a === "-d") {
-      hasDetach = true;
+    return true;
+  }
+
+  if (isPrimary) return false;
+  let hasDetach = false;
+  let refs = 0;
+  for (const a of args) {
+    if (a.startsWith("-")) {
+      if (!CHECKOUT_DETACH_FLAGS.has(a)) return false;
+      if (a === "--detach" || a === "-d") hasDetach = true;
+    } else {
+      refs += 1;
+      if (refs > 1) return false;
     }
   }
-  return hasDetach;
+  return hasDetach && refs === 1;
 }
 
 function isT3ServerHooklessReset(sub: ReadonlyArray<string>): boolean {
   const args = sub.slice(1);
-  for (let i = 0; i < args.length; i += 1) {
+  const eoo = args.indexOf("--");
+  if (eoo === -1 || eoo + 1 >= args.length) return false;
+  let refs = 0;
+  for (let i = 0; i < eoo; i += 1) {
     const a = args[i]!;
-    if (a === "--") {
-      return i + 1 < args.length;
+    if (a.startsWith("-")) {
+      if (!RESET_PATHSPEC_FLAGS.has(a)) return false;
+    } else {
+      refs += 1;
+      if (refs > 1) return false;
     }
-    const base = a.split("=", 1)[0] ?? "";
-    if (RESET_MODE_FLAGS.has(base)) return false;
   }
-  return false;
+  return true;
 }
 
 function isT3QuarantineFetchHooksDir(requestedHooks: string, repo: RepoInfo): boolean {
-  if (!requestedHooks || requestedHooks === "?" || requestedHooks.includes("..")) return false;
+  if (!requestedHooks || requestedHooks === "?" || requestedHooks.split(/[\\/]/).includes("..")) {
+    return false;
+  }
+  const hostUid = typeof process.getuid === "function" ? process.getuid() : null;
   let realRequested: string;
   try {
     const st = NodeFS.lstatSync(requestedHooks);
     if (!st.isDirectory()) return false;
+    if (hostUid !== null && st.uid !== hostUid) return false;
+    if ((st.mode & 0o002) !== 0) return false;
     realRequested = NodeFS.realpathSync(requestedHooks);
   } catch {
     return false;
@@ -292,6 +387,14 @@ function isT3QuarantineFetchHooksDir(requestedHooks: string, repo: RepoInfo): bo
   if (NodePath.basename(realRequested) !== "hooks") return false;
   const quarantineDir = NodePath.dirname(realRequested);
   if (!T3_QUARANTINE_OBJDIR_RE.test(NodePath.basename(quarantineDir))) return false;
+  try {
+    const qSt = NodeFS.lstatSync(quarantineDir);
+    if (!qSt.isDirectory()) return false;
+    if (hostUid !== null && qSt.uid !== hostUid) return false;
+    if ((qSt.mode & 0o002) !== 0) return false;
+  } catch {
+    return false;
+  }
   const realObjectsDir = safeRealpath(NodePath.join(repo.commonDir, "objects"));
   return NodePath.dirname(quarantineDir) === realObjectsDir;
 }
@@ -300,13 +403,19 @@ function isAllowedServerHookOverrideShape(
   name: string,
   sub: ReadonlyArray<string>,
   requestedHooks: string,
+  isPrimary: boolean,
   repo: RepoInfo,
 ): boolean {
   if (requestedHooks === "/dev/null") {
     if (T3_SERVER_NO_HOOK_PLUMBING_SUBS.has(name)) return true;
-    if (name === "checkout") return isT3ServerHooklessCheckout(sub);
+    if (name === "submodule") return sub[1] === "update";
+    if (name === "checkout") return isT3ServerHooklessCheckout(sub, isPrimary);
     if (name === "reset") return isT3ServerHooklessReset(sub);
-    if (name === "branch") return isT3ServerWorktreeBranchOpArgs(sub, repo);
+    if (name === "branch") {
+      return (
+        isT3ServerWorktreeBranchOpArgs(sub, repo) || isT3ServerWorktreeBranchDeleteArgs(sub, repo)
+      );
+    }
     return false;
   }
   return name === "fetch" && isT3QuarantineFetchHooksDir(requestedHooks, repo);
@@ -316,13 +425,23 @@ export function isT3ServerHookOverrideAllowed(input: {
   readonly name: string;
   readonly sub: ReadonlyArray<string>;
   readonly requestedHooks: string;
+  readonly isPrimary: boolean;
   readonly repo: RepoInfo;
   readonly runEnv: NodeJS.ProcessEnv;
   readonly config: HostGuardsConfig;
   readonly procFs?: ProcFsReader | undefined;
 }): boolean {
-  if (!isAllowedServerHookOverrideShape(input.name, input.sub, input.requestedHooks, input.repo)) {
+  const procFs = input.procFs ?? defaultProcFs;
+  if (
+    !isAllowedServerHookOverrideShape(
+      input.name,
+      input.sub,
+      input.requestedHooks,
+      input.isPrimary,
+      input.repo,
+    )
+  ) {
     return false;
   }
-  return isDirectT3ServerCaller(input.runEnv, input.config, input.procFs);
+  return isDirectT3ServerCaller(input.runEnv, input.config, procFs);
 }

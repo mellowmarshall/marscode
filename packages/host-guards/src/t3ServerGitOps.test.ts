@@ -3,12 +3,14 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { decideGit } from "./gitGuard.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
 import type { ProcFsReader, ProcStatMeta } from "./procFs.ts";
 
+const PKG_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
 
 afterEach(() => {
@@ -21,7 +23,7 @@ afterEach(() => {
 const REAL_GIT = "/usr/bin/git";
 const SHIM_HEADER = "#!/bin/bash -p\n# MarsCode host `git` shim.\n";
 const PROXY_SOURCE =
-  'import * as ChildProcess from "node:child_process"; process.stderr.write("The proxy process must be started by NodeChildProcessSpawner.layerProxyProcess\\n");';
+  '/** NodeChildProcessProxy.run */ import * as ChildProcess from "node:child_process"; process.stderr.write("The proxy process must be started by NodeChildProcessSpawner.layerProxyProcess\\n");';
 
 function git(cwd: string, args: ReadonlyArray<string>): string {
   const res = NodeChildProcess.spawnSync(REAL_GIT, args, {
@@ -43,7 +45,10 @@ function git(cwd: string, args: ReadonlyArray<string>): string {
   return res.stdout.trim();
 }
 
-function setupRepoFixture(root: string): {
+function setupRepoFixture(
+  root: string,
+  repoDirName = "demo",
+): {
   readonly config: HostGuardsConfig;
   readonly primaryDir: string;
   readonly worktreeDir: string;
@@ -53,10 +58,10 @@ function setupRepoFixture(root: string): {
   const sourceRoot = NodePath.join(root, "Dev");
   const dataRoot = NodePath.join(root, "Dev-data");
   const bareDir = NodePath.join(root, "origin.git");
-  const primaryDir = NodePath.join(sourceRoot, "demo");
-  const worktreeDir = NodePath.join(dataRoot, "demo", "feat");
+  const primaryDir = NodePath.join(sourceRoot, repoDirName);
+  const worktreeDir = NodePath.join(dataRoot, repoDirName, "feat");
   NodeFS.mkdirSync(sourceRoot, { recursive: true });
-  NodeFS.mkdirSync(NodePath.join(dataRoot, "demo"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(dataRoot, repoDirName), { recursive: true });
   NodeFS.mkdirSync(bareDir, { recursive: true });
 
   git(bareDir, ["init", "--bare", "-b", "main"]);
@@ -191,9 +196,16 @@ function makeDirectServerProcFs(overrides?: {
   readonly launcherMode?: "proxy" | "executable" | "none";
   readonly extraHop?: FakeProcEntry;
   readonly shimPath?: string;
+  readonly shimExe?: string;
+  readonly shimExeUid?: number;
+  readonly shimArgv?: ReadonlyArray<string>;
   readonly shimMode?: number;
   readonly shimText?: string;
   readonly shimEnv?: Readonly<Record<string, string>> | null;
+  readonly launcherEnv?: Readonly<Record<string, string>> | null;
+  readonly launcherTtyNr?: number;
+  readonly serverTtyNr?: number;
+  readonly serverCgroup?: string;
   readonly selfCgroup?: string;
   readonly selfTtyNr?: number;
   readonly selfEnv?: Readonly<Record<string, string>> | null;
@@ -204,6 +216,7 @@ function makeDirectServerProcFs(overrides?: {
   const mountDir = "/tmp/.mount_MarsCoTest";
   const runtimePath = `${home}/.t3/userdata/server-runtime.json`;
   const shimPath = overrides?.shimPath ?? `${home}/.local/bin/git`;
+  const shimExe = overrides?.shimExe ?? "/usr/bin/bash";
   const launcherMode = overrides?.launcherMode ?? "proxy";
   const serverExeStat = { dev: 99, ino: 555 };
 
@@ -214,6 +227,8 @@ function makeDirectServerProcFs(overrides?: {
       exe: `${mountDir}/t3code`,
       argv: [`${mountDir}/t3code`, `${mountDir}/resources/app.asar/apps/server/dist/bin.mjs`],
       exeStat: serverExeStat,
+      ttyNr: overrides?.serverTtyNr,
+      cgroup: overrides?.serverCgroup,
     },
   };
 
@@ -229,6 +244,9 @@ function makeDirectServerProcFs(overrides?: {
         "-e",
         PROXY_SOURCE,
       ],
+      env: overrides?.launcherEnv === undefined ? { NODE_CHANNEL_FD: "3" } : overrides.launcherEnv,
+      ttyNr: overrides?.launcherTtyNr,
+      cgroup: overrides?.serverCgroup,
       exeStat: serverExeStat,
     };
     parentOfShim = 300;
@@ -238,6 +256,9 @@ function makeDirectServerProcFs(overrides?: {
       comm: "t3code",
       exe: `${mountDir}/t3code`,
       argv: overrides?.launcherArgv ?? [`${mountDir}/t3code`, "__process-launcher"],
+      env: overrides?.launcherEnv === undefined ? {} : overrides.launcherEnv,
+      ttyNr: overrides?.launcherTtyNr,
+      cgroup: overrides?.serverCgroup,
       exeStat: serverExeStat,
     };
     parentOfShim = 300;
@@ -251,16 +272,17 @@ function makeDirectServerProcFs(overrides?: {
   procs[400] = {
     ppid: parentOfShim,
     comm: "git",
-    exe: "/usr/bin/bash",
-    argv: ["/bin/bash", "-p", shimPath, "fetch"],
+    exe: shimExe,
+    argv: overrides?.shimArgv ?? ["/bin/bash", "-p", shimPath, "fetch"],
     env: overrides?.shimEnv === undefined ? {} : overrides.shimEnv,
+    cgroup: overrides?.serverCgroup,
   };
   procs[500] = {
     ppid: 400,
     comm: "node",
     exe: "/usr/bin/node",
     argv: ["node", "marscode-host-guard", "git-check"],
-    cgroup: overrides?.selfCgroup,
+    cgroup: overrides?.selfCgroup ?? overrides?.serverCgroup,
     ttyNr: overrides?.selfTtyNr,
     env: overrides?.selfEnv === undefined ? {} : overrides.selfEnv,
   };
@@ -283,16 +305,26 @@ function makeDirectServerProcFs(overrides?: {
         mode: overrides?.shimMode ?? 0o100755,
         isFile: true,
       },
+      [shimExe]: {
+        dev: 1,
+        ino: 30,
+        uid: overrides?.shimExeUid ?? 0,
+        mode: 0o100755,
+        isFile: true,
+      },
     },
     procs,
   });
 }
 
 describe("verified direct T3 server git policy", () => {
-  it("allows handoff, background quarantine fetch, review-guide worktree, and worktree branch setup for verified T3 server callers", () => {
+  it("allows handoff, background quarantine fetch, review-guide, and WorktreeMcpService plumbing for verified T3 server callers", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-srv-allow-"));
     tempDirs.push(dir);
-    const { config, primaryDir, worktreeDir, headSha, headTree } = setupRepoFixture(dir);
+    const { config, primaryDir, worktreeDir, headSha, headTree } = setupRepoFixture(
+      dir,
+      "foo..bar",
+    );
 
     const quarantineHooks = NodePath.join(
       primaryDir,
@@ -302,18 +334,26 @@ describe("verified direct T3 server git policy", () => {
       "hooks",
     );
     NodeFS.mkdirSync(quarantineHooks, { recursive: true });
+    NodeFS.chmodSync(quarantineHooks, 0o775);
 
     for (const launcherMode of ["proxy", "executable", "none"] as const) {
-      const procFs = makeDirectServerProcFs({ launcherMode });
+      const procFs = makeDirectServerProcFs({
+        launcherMode,
+        serverCgroup: "0::/user.slice/user-1000.slice/app.slice/app-gnome-t3code-1234.scope\n",
+        launcherEnv:
+          launcherMode === "proxy"
+            ? { NODE_CHANNEL_FD: "3", LD_LIBRARY_PATH: "/tmp/.mount_MarsCoTest/usr/lib:/usr/lib" }
+            : { LD_LIBRARY_PATH: "/tmp/.mount_MarsCoTest/usr/lib" },
+      });
       const serverEnv: NodeJS.ProcessEnv = {
         GIT_CONFIG_COUNT: "2",
         GIT_CONFIG_KEY_0: "core.hooksPath",
         GIT_CONFIG_VALUE_0: "/dev/null",
         GIT_CONFIG_KEY_1: "hook.post-checkout.enabled",
         GIT_CONFIG_VALUE_1: "false",
+        LD_LIBRARY_PATH: "/tmp/.mount_MarsCoTest/usr/lib",
       };
 
-      // Primary checkout operations (HandoffGit.apply, HandoffGit.pack, PullRequestReviewGuideService, WorktreeMcpService)
       for (const args of [
         [
           "-c",
@@ -361,6 +401,16 @@ describe("verified direct T3 server git policy", () => {
         [
           "-c",
           "core.hooksPath=/dev/null",
+          "update-index",
+          "-q",
+          "--refresh",
+          "--force-write-index",
+        ],
+        ["-c", "core.hooksPath=/dev/null", "sparse-checkout", "set", "--no-cone", "--stdin"],
+        ["-c", "core.hooksPath=/dev/null", "submodule", "update", "--init", "--recursive"],
+        [
+          "-c",
+          "core.hooksPath=/dev/null",
           "clone",
           "--quiet",
           "--no-checkout",
@@ -376,12 +426,22 @@ describe("verified direct T3 server git policy", () => {
           "--",
           "feat/new",
         ],
+        [
+          "-c",
+          "core.hooksPath=/dev/null",
+          "branch",
+          "--set-upstream-to",
+          "refs/remotes/origin/main",
+          "--",
+          "feat/new",
+        ],
+        ["-c", "core.hooksPath=/dev/null", "branch", "-D", "--", "feat/new"],
+        ["-c", "core.hooksPath=/dev/null", "branch", "-d", "--", "feat/new"],
       ]) {
         const res = decideGit(args, serverEnv, primaryDir, config, { procFs });
         expect(res.verdict, `${launcherMode}: ${args.join(" ")}`).toBe("allow");
       }
 
-      // Background status fetch with T3 quarantine hooks dir (from both primary and worktree)
       for (const fetchCwd of [primaryDir, worktreeDir]) {
         const res = decideGit(
           [
@@ -406,8 +466,8 @@ describe("verified direct T3 server git policy", () => {
         expect(res.verdict, `${launcherMode} quarantine fetch in ${fetchCwd}`).toBe("allow");
       }
 
-      // Worktree-only checkout and pathspec reset operations in HandoffGit.apply
       for (const args of [
+        ["-c", "core.hooksPath=/dev/null", "-c", "checkout.workers=4", "checkout"],
         [
           "-c",
           "core.hooksPath=/dev/null",
@@ -447,9 +507,25 @@ describe("verified direct T3 server git policy", () => {
         expect(res.verdict, `${launcherMode} worktree: ${args.join(" ")}`).toBe("allow");
       }
     }
+
+    const termServerProcFs = makeDirectServerProcFs({
+      launcherMode: "proxy",
+      serverTtyNr: 34816,
+      launcherTtyNr: 34816,
+    });
+    expect(
+      decideGit(["-c", "core.hooksPath=/dev/null", "fetch", "origin"], {}, primaryDir, config, {
+        procFs: termServerProcFs,
+      }).verdict,
+    ).toBe("allow");
+    expect(
+      decideGit(["branch", "--no-track", "--", "feat/term", "HEAD"], {}, primaryDir, config, {
+        procFs: termServerProcFs,
+      }).verdict,
+    ).toBe("allow");
   });
 
-  it("still denies commit, push, merge, rebase, pull, destructive reset, branch-creating checkout, and arbitrary hooksPath even from verified T3 server", () => {
+  it("still denies commit, push, merge, rebase, pull, flag-smuggling checkouts, destructive resets, and unsafe hooksPath even from verified T3 server", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-srv-deny-"));
     tempDirs.push(dir);
     const { config, primaryDir, worktreeDir, headSha } = setupRepoFixture(dir);
@@ -465,6 +541,16 @@ describe("verified direct T3 server git policy", () => {
     );
     NodeFS.mkdirSync(symlinkQuarantine, { recursive: true });
     NodeFS.symlinkSync(evilHooksDir, NodePath.join(symlinkQuarantine, "hooks"));
+
+    const worldWritableQuarantine = NodePath.join(
+      primaryDir,
+      ".git",
+      "objects",
+      "tmp_objdir-t3code-world",
+      "hooks",
+    );
+    NodeFS.mkdirSync(worldWritableQuarantine, { recursive: true });
+    NodeFS.chmodSync(worldWritableQuarantine, 0o777);
 
     const wrongPrefixHooks = NodePath.join(primaryDir, ".git", "objects", "other-dir", "hooks");
     NodeFS.mkdirSync(wrongPrefixHooks, { recursive: true });
@@ -488,7 +574,24 @@ describe("verified direct T3 server git policy", () => {
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "revert", headSha]],
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "am"]],
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "config", "core.hooksPath", "/tmp/evil"]],
+      [
+        worktreeDir,
+        ["-c", "core.hooksPath=/dev/null", "submodule", "add", "https://example.com/a.git"],
+      ],
+      [primaryDir, ["-c", "core.hooksPath=/dev/null", "checkout"]],
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "checkout", "-b", "evil", headSha]],
+      [
+        worktreeDir,
+        ["-c", "core.hooksPath=/dev/null", "checkout", "--detach", "--no-detach", "main"],
+      ],
+      [
+        worktreeDir,
+        ["-c", "core.hooksPath=/dev/null", "checkout", "--detach", "--no-detach", "-fb", "evil"],
+      ],
+      [
+        worktreeDir,
+        ["-c", "core.hooksPath=/dev/null", "checkout", "--detach", "--no-detach", "--orp", "evil"],
+      ],
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "checkout", "--orphan", "evil"]],
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "checkout", "main"]],
       [primaryDir, ["-c", "core.hooksPath=/dev/null", "checkout", "--detach", headSha]],
@@ -496,6 +599,7 @@ describe("verified direct T3 server git policy", () => {
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "reset", "--soft", "HEAD"]],
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "reset", "--hard", "--", "."]],
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "branch", "-D", "feat/demo"]],
+      [primaryDir, ["-c", "core.hooksPath=/dev/null", "branch", "-D", "--", "main"]],
       [
         primaryDir,
         ["-c", "core.hooksPath=/dev/null", "branch", "--no-track", "--", "main", "HEAD"],
@@ -505,6 +609,7 @@ describe("verified direct T3 server git policy", () => {
         primaryDir,
         ["-c", `core.hooksPath=${NodePath.join(symlinkQuarantine, "hooks")}`, "fetch", "origin"],
       ],
+      [primaryDir, ["-c", `core.hooksPath=${worldWritableQuarantine}`, "fetch", "origin"]],
       [primaryDir, ["-c", `core.hooksPath=${wrongPrefixHooks}`, "fetch", "origin"]],
       [
         primaryDir,
@@ -516,7 +621,7 @@ describe("verified direct T3 server git policy", () => {
     }
   });
 
-  it("rejects agents, T3 terminals, setup scripts, spoofed launchers, untrusted shims, and injection env", () => {
+  it("rejects agents, T3 terminals, setup/layout scripts, spoofed launchers, untrusted shims, and injection env", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-srv-spoof-"));
     tempDirs.push(dir);
     const { config, primaryDir } = setupRepoFixture(dir);
@@ -560,8 +665,12 @@ describe("verified direct T3 server git policy", () => {
         }),
       },
       {
-        label: "controlling TTY",
+        label: "controlling TTY on self",
         procFs: makeDirectServerProcFs({ selfTtyNr: 34816 }),
+      },
+      {
+        label: "launcher TTY mismatch (server has no TTY)",
+        procFs: makeDirectServerProcFs({ serverTtyNr: 0, launcherTtyNr: 34816 }),
       },
       {
         label: "intermediate user shell / setup script",
@@ -575,10 +684,43 @@ describe("verified direct T3 server git policy", () => {
         }),
       },
       {
+        label: "worktreeLayout script env marker (T3_PROJECT_ROOT)",
+        env: { T3_PROJECT_ROOT: primaryDir },
+        procFs: makeDirectServerProcFs(),
+      },
+      {
+        label: "project setup script env marker (T3CODE_WORKTREE_PATH)",
+        procFs: makeDirectServerProcFs({ shimEnv: { T3CODE_WORKTREE_PATH: primaryDir } }),
+      },
+      {
         label: "non-proxy script sharing server binary",
         procFs: makeDirectServerProcFs({
           launcherMode: "proxy",
           launcherArgv: ["/tmp/.mount_MarsCoTest/t3code", "/home/testuser/user-script.mjs"],
+        }),
+      },
+      {
+        label: "proxy missing NODE_CHANNEL_FD",
+        procFs: makeDirectServerProcFs({ launcherMode: "proxy", launcherEnv: {} }),
+      },
+      {
+        label: "non-root-owned bash executable on shim",
+        procFs: makeDirectServerProcFs({ shimExeUid: 1000 }),
+      },
+      {
+        label: "non-system bash executable on shim",
+        procFs: makeDirectServerProcFs({ shimExe: "/home/testuser/.local/bin/bash" }),
+      },
+      {
+        label: "bash without -p flag",
+        procFs: makeDirectServerProcFs({
+          shimArgv: ["/bin/bash", "/home/testuser/.local/bin/git", "fetch"],
+        }),
+      },
+      {
+        label: "relative shim script path",
+        procFs: makeDirectServerProcFs({
+          shimArgv: ["/bin/bash", "-p", ".local/bin/git", "fetch"],
         }),
       },
       {
@@ -592,6 +734,21 @@ describe("verified direct T3 server git policy", () => {
       {
         label: "git shim missing MarsCode marker",
         procFs: makeDirectServerProcFs({ shimText: '#!/bin/bash -p\nexec /usr/bin/git "$@"\n' }),
+      },
+      {
+        label: "unsafe LD_LIBRARY_PATH in caller runEnv",
+        env: { LD_LIBRARY_PATH: "/tmp/evil-lib" },
+        procFs: makeDirectServerProcFs(),
+      },
+      {
+        label: "NODE_OPTIONS in launcher environ",
+        procFs: makeDirectServerProcFs({
+          launcherEnv: { NODE_CHANNEL_FD: "3", NODE_OPTIONS: "--require=/tmp/x.cjs" },
+        }),
+      },
+      {
+        label: "SHELLOPTS in shim environ",
+        procFs: makeDirectServerProcFs({ shimEnv: { SHELLOPTS: "xtrace" } }),
       },
       {
         label: "LD_PRELOAD in shim environ",
@@ -623,5 +780,80 @@ describe("verified direct T3 server git policy", () => {
       });
       expect(branchRes.verdict, `branch (${testCase.label})`).toBe("deny");
     }
+  });
+
+  it("routes hook-overriding fetch through real git-shim.sh to marscode-host-guard and refuses non-server callers", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-srv-shim-"));
+    tempDirs.push(dir);
+    const { primaryDir } = setupRepoFixture(dir);
+
+    const shimSrc = NodeFS.readFileSync(NodePath.join(PKG_ROOT, "shims", "git-shim.sh"), "utf8");
+    const binDir = NodePath.join(dir, "bin");
+    NodeFS.mkdirSync(binDir, { recursive: true });
+    const shimPath = NodePath.join(binDir, "git");
+    const guardLog = NodePath.join(dir, "guard.log");
+    const fakeGuard = NodePath.join(binDir, "marscode-host-guard");
+
+    NodeFS.writeFileSync(fakeGuard, `#!/bin/bash\nprintf '%s\\n' "$*" >> '${guardLog}'\nexit 2\n`, {
+      mode: 0o755,
+    });
+    NodeFS.writeFileSync(
+      shimPath,
+      shimSrc
+        .replaceAll("@REAL_GIT@", REAL_GIT)
+        .replaceAll("@HOST_GUARD@", fakeGuard)
+        .replaceAll("@SHIM_DEPTH@", NodePath.join(PKG_ROOT, "shims", "shim-depth.sh")),
+      { mode: 0o755 },
+    );
+
+    const quarantineHooks = NodePath.join(
+      primaryDir,
+      ".git",
+      "objects",
+      "tmp_objdir-t3code-shimtest",
+      "hooks",
+    );
+    NodeFS.mkdirSync(quarantineHooks, { recursive: true });
+
+    const handoffFetch = NodeChildProcess.spawnSync(
+      shimPath,
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "submodule.recurse=false",
+        "fetch",
+        "--quiet",
+        "origin",
+      ],
+      { cwd: primaryDir, encoding: "utf8" },
+    );
+    expect(handoffFetch.status).toBe(2);
+
+    const statusFetch = NodeChildProcess.spawnSync(
+      shimPath,
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        `core.hooksPath=${quarantineHooks}`,
+        "--git-dir",
+        NodePath.join(primaryDir, ".git"),
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--",
+        "origin",
+      ],
+      { cwd: primaryDir, encoding: "utf8" },
+    );
+    expect(statusFetch.status).toBe(2);
+
+    const logged = NodeFS.readFileSync(guardLog, "utf8");
+    expect(logged).toContain(
+      "git-check -- -c core.hooksPath=/dev/null -c submodule.recurse=false fetch",
+    );
+    expect(logged).toContain(`core.hooksPath=${quarantineHooks}`);
   });
 });

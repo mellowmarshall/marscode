@@ -405,6 +405,7 @@ export function decideGit(
         name,
         sub,
         requestedHooks,
+        isPrimary,
         repo,
         runEnv,
         config,
