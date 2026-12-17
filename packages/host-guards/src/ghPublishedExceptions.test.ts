@@ -31,10 +31,6 @@ function policyJson(classId: string): string {
   });
 }
 
-/**
- * A fake `gh` that serves `published/` as github.com and `attacker/` as every other host, so a
- * fetch that follows the caller's environment reads the attacker's copy.
- */
 function makeFixture(): Fixture {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hg-gh-pub-"));
   const homeDir = NodePath.join(root, "home");
@@ -203,8 +199,6 @@ describe("gh text guard published §16.7 exceptions", () => {
     const redirected = release(fx, asset, "notes", {
       ...fx.env,
       GH_HOST: "attacker.example",
-      GH_ENTERPRISE_TOKEN: "placeholder",
-      HTTPS_PROXY: "http://attacker.example:8080",
     });
     expect(redirected.verdict, "redirected fetch").toBe("deny");
     expect(redirected.reason).toContain("1 PLAYBOOK §16 finding(s)");

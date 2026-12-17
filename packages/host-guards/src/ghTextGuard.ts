@@ -202,7 +202,6 @@ export function decideGhText(
   const visibility = visibilities.includes("public") ? "public" : "unknown";
   // Name only the public candidates: a private one's name must not reach the refusal text.
   const where = posted.slugs.filter((_, i) => visibilities[i] === "public").join(", ");
-  // Only a call with one candidate repo has one place its published §16.7 exceptions can come from.
   const published: PublishedSource | undefined =
     posted.slugs.length === 1
       ? { slug: posted.slugs[0]!, config, env: options.env, testMode: options.testMode === true }

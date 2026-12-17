@@ -1,10 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Reads a repo's published §16.7 exceptions through the real gh.
-/**
- * PLAYBOOK §16.7 for posted `gh` text. A scoped exception covers a flagged line only when that
- * exact line is already in the excepted file on the default branch of a public target repo, as
- * github.com serves it to a hardened `gh`. A release archive that bundles such a file passes;
- * text that is not yet public stays refused. Every failure applies no exception.
- */
 import * as NodeChildProcess from "node:child_process";
 
 import { parsePolicy, type Finding, type HygieneClass } from "@t3tools/hygiene";
@@ -23,7 +17,6 @@ export interface PostedFinding {
   readonly entry: PostedText;
 }
 
-/** Where published exceptions are read from; `env` is the caller's and is hardened per request. */
 export interface PublishedSource {
   readonly slug: string;
   readonly config: HostGuardsConfig;
@@ -55,7 +48,6 @@ function fetchPublished(source: PublishedSource, slug: string, file: string): Bu
   ]);
 }
 
-/** The file's lines, plus the printable runs a binary asset that bundles it would carry. */
 function publishedLines(bytes: Buffer): ReadonlySet<string> {
   const lines = new Set<string>();
   for (const line of bytes.toString("utf8").split(/\r?\n/)) if (line) lines.add(line);
@@ -95,7 +87,6 @@ function loadPublishedLines(
   return out;
 }
 
-/** Drops each finding whose flagged line is already published in a §16.7 excepted file. */
 export function dropPublishedExceptions(
   hits: ReadonlyArray<PostedFinding>,
   source: PublishedSource,
