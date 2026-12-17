@@ -29,7 +29,7 @@ const STRIPPED_PROBE_ENV_VARS: ReadonlyArray<string> = [
   "NODE_EXTRA_CA_CERTS",
 ];
 
-function validSlug(raw: string): string | null {
+export function validSlug(raw: string): string | null {
   const slug = raw.trim().toLowerCase();
   if (!SLUG_RE.test(slug)) return null;
   const parts = slug.split("/");
@@ -45,7 +45,7 @@ function validSlug(raw: string): string | null {
   return slug;
 }
 
-function hardenedGhEnv(env: NodeJS.ProcessEnv, testMode: boolean): NodeJS.ProcessEnv {
+export function hardenedGhEnv(env: NodeJS.ProcessEnv, testMode: boolean): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env };
   for (const key of STRIPPED_PROBE_ENV_VARS) {
     delete out[key];

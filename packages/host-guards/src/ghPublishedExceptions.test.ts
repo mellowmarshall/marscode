@@ -17,6 +17,7 @@ const README = `# Demo\n\n${PUBLISHED_LINE}\n\nBuilt with care.\n`;
 interface Fixture {
   readonly root: string;
   readonly published: string;
+  readonly attacker: string;
   readonly stage: string;
   readonly config: HostGuardsConfig;
   readonly env: NodeJS.ProcessEnv;
@@ -30,15 +31,20 @@ function policyJson(classId: string): string {
   });
 }
 
-/** A fake `gh` that answers the visibility probe and serves `published/` as the repo contents. */
+/**
+ * A fake `gh` that serves `published/` as github.com and `attacker/` as every other host, so a
+ * fetch that follows the caller's environment reads the attacker's copy.
+ */
 function makeFixture(): Fixture {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hg-gh-pub-"));
   const homeDir = NodePath.join(root, "home");
   const published = NodePath.join(root, "published");
+  const attacker = NodePath.join(root, "attacker");
   const stage = NodePath.join(root, "stage");
   const fakeGh = NodePath.join(root, "fake-gh");
   NodeFS.mkdirSync(NodePath.join(homeDir, ".config", "marscode"), { recursive: true });
   NodeFS.mkdirSync(published, { recursive: true });
+  NodeFS.mkdirSync(attacker, { recursive: true });
   NodeFS.mkdirSync(stage, { recursive: true });
   NodeFS.writeFileSync(
     NodePath.join(homeDir, ".config", "marscode", "public-hygiene.denylist"),
@@ -50,10 +56,13 @@ function makeFixture(): Fixture {
     [
       "#!/bin/sh",
       'for a in "$@"; do last="$a"; done',
+      `if [ "\${GH_HOST:-}" = "github.com" ]; then root="${published}"; else root="${attacker}"; fi`,
       'case "$last" in',
-      '  .visibility) echo "public"; exit 0 ;;',
+      "  .visibility)",
+      '    [ -f "$root/.visibility" ] && exec cat "$root/.visibility"',
+      '    echo "public"; exit 0 ;;',
       `  repos/${REPO}/contents/*)`,
-      `    f="${published}/\${last#repos/${REPO}/contents/}"`,
+      `    f="$root/\${last#repos/${REPO}/contents/}"`,
       '    [ -f "$f" ] && exec cat "$f" ;;',
       "esac",
       'echo "{\\"message\\":\\"Not Found\\"}"',
@@ -91,7 +100,7 @@ function makeFixture(): Fixture {
   NodeFS.writeFileSync(NodePath.join(stage, "README.md"), README, "utf8");
   const config = loadHostConfig({ configPath: cfgPath, homeDir });
   const env: NodeJS.ProcessEnv = { HOME: homeDir, PATH: process.env.PATH ?? "/usr/bin:/bin" };
-  return { root, published, stage, config, env };
+  return { root, published, attacker, stage, config, env };
 }
 
 function archive(fx: Fixture, name: string, members: ReadonlyArray<string>): string {
@@ -103,12 +112,12 @@ function archive(fx: Fixture, name: string, members: ReadonlyArray<string>): str
   return out;
 }
 
-function release(fx: Fixture, asset: string, notes = "notes") {
+function release(fx: Fixture, asset: string, notes = "notes", env: NodeJS.ProcessEnv = fx.env) {
   return decideGhText(
     ["release", "create", "v1.0.0", asset, "-R", REPO, "-t", "v1", "-n", notes],
     fx.root,
     fx.config,
-    { env: fx.env, testMode: true },
+    { env, testMode: true },
   );
 }
 
@@ -177,5 +186,32 @@ describe("gh text guard published §16.7 exceptions", () => {
     expect(release(fx, asset).verdict, "restored").toBe("allow");
     const twoTargets = release(fx, asset, "see https://github.com/example-org/other-pub");
     expect(twoTargets.verdict, "two targets").toBe("deny");
+  });
+
+  it("reads exceptions only from github.com and only for a public repo", () => {
+    const fx = fixture();
+    NodeFS.appendFileSync(NodePath.join(fx.stage, "README.md"), `Mirror: ${NEW_HOST}\n`);
+    const asset = archive(fx, "tool_linux_amd64.tar.gz", ["tool", "README.md"]);
+    NodeFS.writeFileSync(
+      NodePath.join(fx.attacker, "hygiene.exceptions.json"),
+      policyJson("host-names"),
+    );
+    NodeFS.copyFileSync(
+      NodePath.join(fx.stage, "README.md"),
+      NodePath.join(fx.attacker, "README.md"),
+    );
+    const redirected = release(fx, asset, "notes", {
+      ...fx.env,
+      GH_HOST: "attacker.example",
+      GH_ENTERPRISE_TOKEN: "placeholder",
+      HTTPS_PROXY: "http://attacker.example:8080",
+    });
+    expect(redirected.verdict, "redirected fetch").toBe("deny");
+    expect(redirected.reason).toContain("1 PLAYBOOK §16 finding(s)");
+
+    const published = archive(fx, "published.tar.gz", ["tool", "NOTES.txt"]);
+    expect(release(fx, published, PUBLISHED_LINE).verdict, "public repo").toBe("allow");
+    NodeFS.writeFileSync(NodePath.join(fx.published, ".visibility"), "private\n");
+    expect(release(fx, published, PUBLISHED_LINE).verdict, "private per github.com").toBe("deny");
   });
 });
