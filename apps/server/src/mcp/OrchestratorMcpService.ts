@@ -84,7 +84,9 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import { normalizeThreadSearchQueries, searchThreadWithFallback } from "./threadQuerySearch.ts";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -93,6 +95,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { ChildProcessSpawner } from "effect/process";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -1542,6 +1545,13 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const processSpawner = Option.getOrUndefined(
+    yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner),
+  );
+  const threadRecallBin = (yield* Config.String("T3_THREAD_RECALL_BIN").pipe(
+    Config.withDefault(""),
+    Effect.orElseSucceed(() => ""),
+  )).trim();
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -4060,10 +4070,29 @@ const make = Effect.gen(function* () {
         input.threadId,
         requestedRunLimit,
       );
+      const searchQueries =
+        input.itemId === undefined &&
+        input.beforePosition === undefined &&
+        input.afterPosition === undefined
+          ? normalizeThreadSearchQueries(input.query, input.queries)
+          : [];
+      const isQueryMode = searchQueries.length > 0;
       const view = input.view ?? "messages";
-      const limit = input.limit ?? DEFAULT_THREAD_READ_LIMIT;
+      const limit = input.limit ?? (isQueryMode ? 2 : DEFAULT_THREAD_READ_LIMIT);
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
       const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
+      const search = isQueryMode
+        ? yield* searchThreadWithFallback(
+            threadManagement,
+            shell,
+            {
+              queries: searchQueries,
+              ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
+              recallBin: threadRecallBin,
+            },
+            processSpawner,
+          )
+        : undefined;
       const timeline = yield* threadManagement
         .getTimelinePage(shell.id, {
           ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
@@ -4117,6 +4146,7 @@ const make = Effect.gen(function* () {
         {
           thread,
           recentRuns,
+          ...(search === undefined ? {} : { search }),
           nextPosition: null,
           hasMore: false,
           ...(timeline.hasEarlier ? { earlierPosition: 0 } : {}),
@@ -4188,6 +4218,7 @@ const make = Effect.gen(function* () {
         thread,
         recentRuns,
         items,
+        ...(search === undefined ? {} : { search }),
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         ...(earlierPosition === null ? {} : { earlierPosition }),

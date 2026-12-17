@@ -497,6 +497,20 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
   threadId: ThreadId.annotate({
     description: "Thread id (last segment of `t3-thread://v2/<envId>/<threadId>`).",
   }),
+  query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(4_096))).annotate({
+    description:
+      "Optional focused search query to retrieve relevant excerpts from this thread before paging chronologically.",
+  }),
+  queries: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(4_096))).check(
+      Schema.isMaxLength(4),
+    ),
+  ).annotate({
+    description: "Optional 2-4 complementary phrasings to fuse in one targeted thread search.",
+  }),
+  maxTokens: Schema.optional(clampedPositiveInt(8_192)).annotate({
+    description: "Optional token budget for query results (default 1200, max 8192).",
+  }),
   itemId: Schema.optional(TurnItemId),
   textOffset: Schema.optional(NonNegativeInt),
   view: Schema.optional(Schema.Literals(["messages", "activity"])),
@@ -594,10 +608,32 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
+export const OrchestratorMcpThreadSearchHit = Schema.Struct({
+  rank: PositiveInt,
+  sessionId: Schema.optional(Schema.String),
+  turnIndex: Schema.optional(NonNegativeInt),
+  position: Schema.optional(NonNegativeInt),
+  speaker: Schema.String,
+  score: Schema.Number,
+  timestampMs: Schema.optional(NonNegativeInt),
+  snippet: Schema.String,
+});
+export type OrchestratorMcpThreadSearchHit = typeof OrchestratorMcpThreadSearchHit.Type;
+
+export const OrchestratorMcpThreadSearchResult = Schema.Struct({
+  provider: Schema.Literals(["external", "lexical", "none"]),
+  confidence: Schema.Literals(["high", "low", "abstain"]),
+  returnedTokens: NonNegativeInt,
+  hits: Schema.Array(OrchestratorMcpThreadSearchHit),
+  fallbackReason: Schema.optional(Schema.String),
+});
+export type OrchestratorMcpThreadSearchResult = typeof OrchestratorMcpThreadSearchResult.Type;
+
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
+  search: Schema.optional(OrchestratorMcpThreadSearchResult),
   nextPosition: Schema.NullOr(NonNegativeInt),
   hasMore: Schema.Boolean,
   /** null when nothing is older than the page. Missing from peers that only read forward. */
