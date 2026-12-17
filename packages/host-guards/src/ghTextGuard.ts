@@ -17,6 +17,7 @@ import {
   resolveEnvGhRepoSlug,
   scanGhApiInvocation,
 } from "./ghArgParse.ts";
+import { dropPublishedExceptions } from "./ghPublishedExceptions.ts";
 import {
   collectApiTexts,
   collectArgvTexts,
@@ -180,6 +181,8 @@ export function decideGhText(
       enforcedCreating.length === 1 ? enforcedCreating[0] : undefined,
     );
   }
+  const published: PublishedSource | undefined =
+    posted.slugs.length === 1 ? { slug: posted.slugs[0]!, config } : undefined;
   // Any public or unknown candidate makes the whole call public.
   const visibilities = posted.slugs.map((slug) => resolveRepoVisibility(slug, config, options.env));
   if (visibilities.length > 0 && visibilities.every(isPrivateVisibility)) {
@@ -196,12 +199,19 @@ export function decideGhText(
       options,
       "",
       posted.slugs.length === 1 ? posted.slugs[0] : undefined,
+      published,
     );
   }
   const visibility = visibilities.includes("public") ? "public" : "unknown";
   // Name only the public candidates: a private one's name must not reach the refusal text.
   const where = posted.slugs.filter((_, i) => visibilities[i] === "public").join(", ");
-  return judgePosted("gh", posted, visibility, options, where);
+  return judgePosted("gh", posted, visibility, options, where, undefined, published);
+}
+
+/** The one repo a call posts to: the only place its published §16.7 exceptions can come from. */
+interface PublishedSource {
+  readonly slug: string;
+  readonly config: HostGuardsConfig;
 }
 
 const isEmptyPost = (posted: Posted) =>
@@ -263,6 +273,7 @@ function judgePosted(
   options: GhTextGuardOptions,
   publicTargets: string,
   targetRepo?: string,
+  published?: PublishedSource,
 ): GuardVerdict {
   if (isEmptyPost(posted)) return ALLOW_VERDICT;
   const where = publicTargets || "the target repo";
@@ -302,14 +313,17 @@ function judgePosted(
       reason: `${head}: the private denylist at ${displayPath(denylist.path, options.env)} is ${denylist.kind}; it is required before text posts to ${repoDesc} (PLAYBOOK §16.3/§16.5).`,
     };
   }
-  const findings = posted.texts.flatMap(({ source, text, surface }) =>
-    scanText(text, {
-      source,
-      surface: surface ?? "github-text",
+  const hits = posted.texts.flatMap((entry) =>
+    scanText(entry.text, {
+      source: entry.source,
+      surface: entry.surface ?? "github-text",
       denylist: denylist.rules,
       ...(targetRepo ? { targetRepo } : {}),
-    }),
+    }).map((finding) => ({ finding, entry })),
   );
+  const findings = (
+    published ? dropPublishedExceptions(hits, published.slug, published.config, options.env) : hits
+  ).map((hit) => hit.finding);
   if (findings.length === 0) return ALLOW_VERDICT;
   return {
     verdict: "deny",
