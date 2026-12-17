@@ -370,7 +370,7 @@ function addPositional(
 const MAX_BINARY_BYTES = 512 * 1024 * 1024;
 
 /** Printable ASCII runs of 6+ bytes, one per line: what a reader of the asset could extract. */
-function printableRuns(bytes: Buffer): string {
+export function printableRuns(bytes: Buffer): string {
   const runs: string[] = [];
   let start = -1;
   for (let i = 0; i <= bytes.length; i += 1) {

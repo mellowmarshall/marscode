@@ -17,6 +17,7 @@ import {
   resolveEnvGhRepoSlug,
   scanGhApiInvocation,
 } from "./ghArgParse.ts";
+import { dropPublishedExceptions, type PublishedSource } from "./ghPublishedExceptions.ts";
 import {
   collectApiTexts,
   collectArgvTexts,
@@ -201,7 +202,11 @@ export function decideGhText(
   const visibility = visibilities.includes("public") ? "public" : "unknown";
   // Name only the public candidates: a private one's name must not reach the refusal text.
   const where = posted.slugs.filter((_, i) => visibilities[i] === "public").join(", ");
-  return judgePosted("gh", posted, visibility, options, where);
+  const published: PublishedSource | undefined =
+    posted.slugs.length === 1
+      ? { slug: posted.slugs[0]!, config, env: options.env, testMode: options.testMode === true }
+      : undefined;
+  return judgePosted("gh", posted, visibility, options, where, undefined, published);
 }
 
 const isEmptyPost = (posted: Posted) =>
@@ -263,6 +268,7 @@ function judgePosted(
   options: GhTextGuardOptions,
   publicTargets: string,
   targetRepo?: string,
+  published?: PublishedSource,
 ): GuardVerdict {
   if (isEmptyPost(posted)) return ALLOW_VERDICT;
   const where = publicTargets || "the target repo";
@@ -302,13 +308,16 @@ function judgePosted(
       reason: `${head}: the private denylist at ${displayPath(denylist.path, options.env)} is ${denylist.kind}; it is required before text posts to ${repoDesc} (PLAYBOOK §16.3/§16.5).`,
     };
   }
-  const findings = posted.texts.flatMap(({ source, text, surface }) =>
-    scanText(text, {
-      source,
-      surface: surface ?? "github-text",
+  const hits = posted.texts.flatMap((entry) =>
+    scanText(entry.text, {
+      source: entry.source,
+      surface: entry.surface ?? "github-text",
       denylist: denylist.rules,
       ...(targetRepo ? { targetRepo } : {}),
-    }),
+    }).map((finding) => ({ finding, entry })),
+  );
+  const findings = (published ? dropPublishedExceptions(hits, published) : hits).map(
+    (hit) => hit.finding,
   );
   if (findings.length === 0) return ALLOW_VERDICT;
   return {
