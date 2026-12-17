@@ -34,6 +34,7 @@ const WORKER_EXTRA_UNSAFE_ENV_PREFIXES: ReadonlyArray<string> = ["BASH_FUNC_"];
 
 const T3_CODEX_SCOPE_RE =
   /\/app-t3code-agents(?:-[0-9a-f]+)?\.slice\/t3code-codex-[A-Za-z0-9_.-]+\.scope(?:\s|$)/;
+const T3_SCOPED_CHILD_CGROUP_RE = /\/t3code-/;
 const UNTRUSTED_EXE_PREFIXES = [...TEST_TMP_PREFIXES, "/dev/shm/"];
 const TRUSTED_QUEUE_SCRIPT_BASENAMES: ReadonlySet<string> = new Set([
   "bin.mjs",
@@ -80,7 +81,7 @@ export function isTrustedT3ServerProcess(
   if (!exe) return false;
 
   const cg = readProcCgroup(pid, procFs);
-  if (isAgentCgroup(cg) || cg.includes("app-t3code-agents") || cg.includes("t3code-")) {
+  if (isAgentCgroup(cg) || cg.includes("app-t3code-agents") || T3_SCOPED_CHILD_CGROUP_RE.test(cg)) {
     return false;
   }
   if (isAgentProcess({ startPid: pid, procFs })) {
@@ -260,7 +261,7 @@ function buildTrustedQueueRoots(queueRoot: string, procFs: ProcFsReader): Readon
   return roots.map((r) => procFs.realpath(r));
 }
 
-function isSafeLdLibraryPath(value: string, procFs: ProcFsReader): boolean {
+export function isSafeLdLibraryPath(value: string, procFs: ProcFsReader): boolean {
   if (!value) return true;
   for (const seg of value.split(":")) {
     if (!seg || !seg.startsWith("/") || seg.includes("..")) return false;
@@ -319,7 +320,7 @@ export function isTrustedShipQueueProcess(
     isExplicitAgentCgroup(cg) ||
     isTransientServiceCgroup(cg) ||
     cg.includes("app-t3code-agents") ||
-    cg.includes("t3code-")
+    T3_SCOPED_CHILD_CGROUP_RE.test(cg)
   ) {
     return false;
   }
