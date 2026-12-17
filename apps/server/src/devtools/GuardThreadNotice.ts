@@ -61,7 +61,7 @@ export function guardThreadNoticeText(
     const list = req.osvAdvisories.slice(0, 6).join(", ");
     const jobLabel = req.jobId ? ` (${req.jobId})` : "";
     if (decision === "approved") {
-      return `Host guard: the owner waived the OSV advisories (${list}). The ship-queue job${jobLabel} resumes on its own, and T3 tells this thread when it ends; no watch is needed.`;
+      return `Host guard: the owner waived the OSV advisories (${list}). The ship-queue job${jobLabel} resumes on its own, and T3 tells this thread if it is challenged or when it ends; no watch is needed.`;
     }
     if (decision === "denied") {
       return `Host guard: the owner denied the OSV waiver (${list}): ${reason}.`;
@@ -82,7 +82,7 @@ export function guardThreadNoticeText(
     const summary = req.bundle.summary || req.bundle.branch;
     const jobLabel = req.jobId ? ` (${req.jobId})` : "";
     if (decision === "approved") {
-      return `Host guard: the owner approved the protected diff (${summary}). The ship-queue job${jobLabel} resumes on its own, and T3 tells this thread when it ends; no watch is needed.`;
+      return `Host guard: the owner approved the protected diff (${summary}). The ship-queue job${jobLabel} resumes on its own, and T3 tells this thread if it is challenged or when it ends; no watch is needed.`;
     }
     if (decision === "denied") {
       return `Host guard: the owner denied the protected diff (${summary}): ${reason}.`;

@@ -6,6 +6,10 @@
   },
   "type": "module",
   "exports": {
+    "./challengeGate": {
+      "types": "./src/challengeGate.ts",
+      "import": "./src/challengeGate.ts"
+    },
     "./ciExceptionsSync": {
       "types": "./src/ciExceptionsSync.ts",
       "import": "./src/ciExceptionsSync.ts"

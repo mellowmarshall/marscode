@@ -139,7 +139,7 @@ function stageOf(logText: string): string {
 function watcherBlock(id: string, bound: boolean): string {
   return [
     bound
-      ? "The job is bound to your thread, so it runs without a watch: T3 tells your thread when the owner decides and when the job ends. To follow it anyway:"
+      ? "The job is bound to your thread, so it runs without a watch: T3 tells your thread when the owner decides, when it is CHALLENGED, and when the job ends. To follow it anyway:"
       : "Arm the watcher now, before anything else: the job does not start without one.",
     `  ship-queue watch ${id}`,
     "The watch prints each marker as it lands and exits on DONE job= (0) or FAILED reason= (1).",
