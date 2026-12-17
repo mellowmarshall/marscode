@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -18,7 +19,7 @@ const MAX_QUERIES = 4;
 const MAX_QUERY_CHARS = 4_096;
 const MAX_SESSION_IDS = 32;
 const MAX_ANCESTOR_DEPTH = 8;
-const EXTERNAL_TIMEOUT = "6 seconds";
+const EXTERNAL_TIMEOUT_MS = 6_000;
 const EXTERNAL_MAX_STDOUT_BYTES = 512 * 1024;
 const LEXICAL_SCAN_LIMIT = 200;
 const MAX_SNIPPET_CHARS = 900;
@@ -34,6 +35,7 @@ export interface ThreadQuerySearchParams {
   readonly maxTokens?: number;
   readonly maxHits?: number;
   readonly recallBin?: string;
+  readonly timeoutMs?: number;
 }
 
 export function normalizeThreadSearchQueries(
@@ -155,9 +157,6 @@ function parseExternalRecallOutput(
   maxTokens: number,
   maxHits: number,
 ): ExternalRecallAttempt {
-  if (textEncoder.encode(stdout).byteLength > EXTERNAL_MAX_STDOUT_BYTES) {
-    return { ok: false, reason: "external_output_too_large" };
-  }
   let parsed: ExternalRecallJson;
   try {
     parsed = JSON.parse(stdout) as ExternalRecallJson;
@@ -248,6 +247,7 @@ const invokeExternalRecallBinary = Effect.fn("threadQuerySearch.invokeExternalRe
     queries: ReadonlyArray<string>,
     maxTokens: number,
     maxHits: number,
+    timeoutMs: number,
   ) {
     const args: Array<string> = ["recall"];
     for (const sid of sessionIds) {
@@ -261,7 +261,11 @@ const invokeExternalRecallBinary = Effect.fn("threadQuerySearch.invokeExternalRe
     const runCommand = Effect.scoped(
       Effect.gen(function* () {
         const handle = yield* spawner.spawn(
-          ChildProcess.make(binPath, args, { stdin: "ignore", stderr: "ignore" }),
+          ChildProcess.make(binPath, args, {
+            stdin: "ignore",
+            stderr: "ignore",
+            forceKillAfter: "1 second",
+          }),
         );
         const [stdoutResult, exitCode] = yield* Effect.all(
           [readBoundedStdout(handle.stdout), handle.exitCode],
@@ -277,7 +281,7 @@ const invokeExternalRecallBinary = Effect.fn("threadQuerySearch.invokeExternalRe
       }),
     );
     return yield* runCommand.pipe(
-      Effect.timeout(EXTERNAL_TIMEOUT),
+      Effect.timeout(Duration.millis(Math.max(timeoutMs, 50))),
       Effect.catchTags({
         TimeoutError: () =>
           Effect.succeed<ExternalRecallAttempt>({ ok: false, reason: "external_timeout" }),
@@ -452,8 +456,11 @@ export const searchThreadWithFallback = Effect.fn("threadQuerySearch.searchThrea
   ) {
     const maxTokens = Math.min(Math.max(params.maxTokens ?? DEFAULT_SEARCH_MAX_TOKENS, 128), 8_192);
     const maxHits = Math.min(Math.max(params.maxHits ?? DEFAULT_SEARCH_MAX_HITS, 1), 20);
-    const envBin = yield* recallBinConfig.pipe(Effect.orElseSucceed(() => ""));
-    const binPath = (params.recallBin ?? envBin).trim();
+    const binPath = (
+      params.recallBin !== undefined
+        ? params.recallBin
+        : yield* recallBinConfig.pipe(Effect.orElseSucceed(() => ""))
+    ).trim();
     const activeSpawner =
       spawner ??
       Option.getOrUndefined(yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner));
@@ -468,6 +475,7 @@ export const searchThreadWithFallback = Effect.fn("threadQuerySearch.searchThrea
           params.queries,
           maxTokens,
           maxHits,
+          params.timeoutMs ?? EXTERNAL_TIMEOUT_MS,
         );
         if (attempt.ok) {
           return attempt.result;

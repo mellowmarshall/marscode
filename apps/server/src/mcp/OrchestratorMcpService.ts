@@ -4071,7 +4071,11 @@ const make = Effect.gen(function* () {
         requestedRunLimit,
       );
       const searchQueries =
-        input.itemId === undefined ? normalizeThreadSearchQueries(input.query, input.queries) : [];
+        input.itemId === undefined &&
+        input.beforePosition === undefined &&
+        input.afterPosition === undefined
+          ? normalizeThreadSearchQueries(input.query, input.queries)
+          : [];
       const isQueryMode = searchQueries.length > 0;
       const view = input.view ?? "messages";
       const limit = input.limit ?? (isQueryMode ? 2 : DEFAULT_THREAD_READ_LIMIT);
@@ -4084,7 +4088,7 @@ const make = Effect.gen(function* () {
             {
               queries: searchQueries,
               ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
-              ...(threadRecallBin ? { recallBin: threadRecallBin } : {}),
+              recallBin: threadRecallBin,
             },
             processSpawner,
           )

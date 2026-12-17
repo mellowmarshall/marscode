@@ -495,3 +495,154 @@ it.effect("falls back to lexical search when external recall binary exits non-ze
     expect(res.hits[0]?.snippet).toContain("quartz_signing_key_v3");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.live(
+  "force-kills SIGTERM-ignoring recall binary on timeout and handles oversized or invalid stdout",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-query-resil-" });
+      const hangBin = path.join(tmpDir, "hang-recall.mjs");
+      const bigBin = path.join(tmpDir, "big-recall.mjs");
+      const badJsonBin = path.join(tmpDir, "badjson-recall.mjs");
+      yield* fs.writeFileString(
+        hangBin,
+        `#!/usr/bin/env node\nprocess.on("SIGTERM", () => {});\nsetInterval(() => {}, 60_000);\n`,
+      );
+      yield* fs.writeFileString(
+        bigBin,
+        `#!/usr/bin/env node\nprocess.stdout.write("x".repeat(600 * 1024));\n`,
+      );
+      yield* fs.writeFileString(
+        badJsonBin,
+        `#!/usr/bin/env node\nprocess.stdout.write("{broken");\n`,
+      );
+      yield* fs.chmod(hangBin, 0o755);
+      yield* fs.chmod(bigBin, 0o755);
+      yield* fs.chmod(badJsonBin, 0o755);
+
+      const shell = makeShell(targetThreadId);
+      const row = makeMessageRow(
+        0,
+        "m-resil",
+        "assistant",
+        "Verified beryllium_timeout_guard fallback recovery.",
+      );
+      const threadManagement = {
+        getThreadShell: () => Effect.succeed(shell),
+        getThreadRecords: (_tid: ThreadId, tables: ReadonlyArray<string>) =>
+          Effect.succeed({
+            providerThreads: tables.includes("providerThreads")
+              ? [makeProviderThread("pt-resil", targetThreadId, "native-resil-1")]
+              : [],
+            messages: [],
+          }),
+        getTimelinePage: () =>
+          Effect.succeed({
+            items: [row],
+            totalItems: 1,
+            hasMore: false,
+            hasEarlier: false,
+          }),
+      } as unknown as ThreadManagementService.ThreadManagementService["Service"];
+
+      const timedOut = yield* searchThreadWithFallback(threadManagement, shell, {
+        queries: ["beryllium_timeout_guard"],
+        recallBin: hangBin,
+        timeoutMs: 150,
+      });
+      expect(timedOut.provider).toBe("lexical");
+      expect(timedOut.fallbackReason).toBe("external_timeout");
+      expect(timedOut.hits[0]?.snippet).toContain("beryllium_timeout_guard");
+
+      const oversized = yield* searchThreadWithFallback(threadManagement, shell, {
+        queries: ["beryllium_timeout_guard"],
+        recallBin: bigBin,
+      });
+      expect(oversized.provider).toBe("lexical");
+      expect(oversized.fallbackReason).toBe("external_output_too_large");
+
+      const badJson = yield* searchThreadWithFallback(threadManagement, shell, {
+        queries: ["beryllium_timeout_guard"],
+        recallBin: badJsonBin,
+      });
+      expect(badJson.provider).toBe("lexical");
+      expect(badJson.fallbackReason).toBe("invalid_external_json");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("omits search when query is absent or pagination cursor is passed", () =>
+  Effect.gen(function* () {
+    const parentShell = makeShell(parentThreadId);
+    const targetShell = makeShell(targetThreadId);
+    const run = makeRun(RunId.make("run-1"), targetThreadId);
+    const rows = [
+      makeMessageRow(0, "m-p0", "user", "First historical message."),
+      makeMessageRow(1, "m-p1", "assistant", "Second historical message."),
+      makeMessageRow(2, "m-p2", "assistant", "Third live message."),
+    ];
+    const testLayer = OrchestratorMcpService.layer.pipe(
+      Layer.provide(
+        Layer.effect(
+          ThreadManagementService.ThreadManagementService,
+          Effect.map(ThreadManagementService.ThreadManagementService, (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              getThreadShell: (tid) =>
+                Effect.succeed(tid === parentThreadId ? parentShell : targetShell),
+              getRunCount: () => Effect.succeed(1),
+              getProjectThreadRecords: (_input, tables) => {
+                const tableNames = tables as ReadonlyArray<string>;
+                return Effect.succeed({
+                  thread: targetShell,
+                  runs: tableNames.includes("runs") ? [run] : [],
+                  providerTurns: [],
+                  runtimeRequests: [],
+                  contextTransfers: [],
+                } as never);
+              },
+              getThreadRecords: (tid) =>
+                Effect.succeed({
+                  thread: tid === parentThreadId ? parentShell : targetShell,
+                  providerThreads: [],
+                  messages: [],
+                  subagents: [],
+                } as never),
+              getTimelinePage: (_tid, pageOpts) => {
+                const slice = rows.slice(-pageOpts.limit);
+                return Effect.succeed({
+                  items: slice,
+                  totalItems: rows.length,
+                  hasMore: false,
+                  hasEarlier: slice.length < rows.length,
+                });
+              },
+            }),
+          ),
+        ),
+      ),
+      Layer.provide(layerBase),
+    );
+
+    const noQuery = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+      Effect.flatMap((service) => service.readThread(makeScope(), { threadId: targetThreadId })),
+      Effect.provide(testLayer),
+    );
+    expect(noQuery.search).toBeUndefined();
+    expect(noQuery.items).toHaveLength(3);
+
+    const pagedWithQuery = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+      Effect.flatMap((service) =>
+        service.readThread(makeScope(), {
+          threadId: targetThreadId,
+          query: "First historical",
+          beforePosition: 2,
+        }),
+      ),
+      Effect.provide(testLayer),
+    );
+    expect(pagedWithQuery.search).toBeUndefined();
+    expect(pagedWithQuery.items).toHaveLength(3);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
