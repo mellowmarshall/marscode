@@ -77,7 +77,7 @@ export function verifyLinuxSocketPeer(
   // Reject any server PID running inside an agent cgroup.
   try {
     const cg = NodeFS.readFileSync(`/proc/${serverPid}/cgroup`, "utf8");
-    if (cg.includes("app-t3code-agents") || cg.includes("t3code-")) {
+    if (cg.includes("app-t3code-agents") || /\/t3code-/.test(cg)) {
       return false;
     }
   } catch {

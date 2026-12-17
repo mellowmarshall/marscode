@@ -40,7 +40,6 @@ const T3_SERVER_NO_HOOK_PLUMBING_SUBS = new Set([
   "fetch",
   "sparse-checkout",
   "update-index",
-  "update-ref",
   "worktree",
   "write-tree",
 ]);
@@ -220,7 +219,7 @@ function isDirectT3ServerCaller(
   if (hasDisallowedProcEnv(selfPid, procFs)) return false;
 
   const socketPath =
-    procFs === defaultProcFs ? (resolveGuardSocketPath(runEnv) ?? undefined) : undefined;
+    procFs === defaultProcFs ? (resolveGuardSocketPath({}) ?? undefined) : undefined;
   const serverPid = resolveT3ServerPid({ procFs, socketPath });
   if (serverPid === null) return false;
   const serverExe = procFs.stat(`/proc/${serverPid}/exe`);
@@ -318,8 +317,9 @@ export function isT3ServerWorktreeBranchOp(
 }
 
 function isT3ServerHooklessCheckout(sub: ReadonlyArray<string>, isPrimary: boolean): boolean {
+  if (isPrimary) return false;
   const args = sub.slice(1);
-  if (args.length === 0) return !isPrimary;
+  if (args.length === 0) return true;
 
   const eoo = args.indexOf("--");
   if (eoo !== -1) {
@@ -337,7 +337,6 @@ function isT3ServerHooklessCheckout(sub: ReadonlyArray<string>, isPrimary: boole
     return true;
   }
 
-  if (isPrimary) return false;
   let hasDetach = false;
   let refs = 0;
   for (const a of args) {
@@ -350,6 +349,24 @@ function isT3ServerHooklessCheckout(sub: ReadonlyArray<string>, isPrimary: boole
     }
   }
   return hasDetach && refs === 1;
+}
+
+function isT3ServerHooklessUpdateRef(sub: ReadonlyArray<string>, repo: RepoInfo): boolean {
+  const args = sub.slice(1);
+  const isDelete = args[0] === "-d";
+  const rest = isDelete ? args.slice(1) : args;
+  if (rest.some((a) => a.startsWith("-"))) return false;
+  if (isDelete ? rest.length < 1 || rest.length > 2 : rest.length < 2 || rest.length > 3) {
+    return false;
+  }
+  const ref = rest[0] ?? "";
+  if (ref.startsWith("refs/t3code/handoff/")) {
+    return ref.length > "refs/t3code/handoff/".length && !ref.includes("..");
+  }
+  if (ref.startsWith("refs/heads/")) {
+    return isNonBaseNonHeadBranch(ref.slice("refs/heads/".length), repo);
+  }
+  return false;
 }
 
 function isT3ServerHooklessReset(sub: ReadonlyArray<string>): boolean {
@@ -408,7 +425,10 @@ function isAllowedServerHookOverrideShape(
 ): boolean {
   if (requestedHooks === "/dev/null") {
     if (T3_SERVER_NO_HOOK_PLUMBING_SUBS.has(name)) return true;
-    if (name === "submodule") return sub[1] === "update";
+    if (name === "update-ref") return isT3ServerHooklessUpdateRef(sub, repo);
+    if (name === "submodule") {
+      return sub[1] === "update" || (sub[1] === "init" && (sub.length === 2 || sub[2] === "--"));
+    }
     if (name === "checkout") return isT3ServerHooklessCheckout(sub, isPrimary);
     if (name === "reset") return isT3ServerHooklessReset(sub);
     if (name === "branch") {
