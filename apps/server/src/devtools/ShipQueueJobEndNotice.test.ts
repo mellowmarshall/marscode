@@ -5,7 +5,16 @@ import * as NodePath from "node:path";
 
 import { it } from "@effect/vitest";
 import { ProjectId, ThreadId, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
-import { createJob, endJob, failJob, jobDir, updateJob } from "@t3tools/ship-queue/jobStore";
+import {
+  createJob,
+  endJob,
+  failJob,
+  jobDir,
+  jobReviewPath,
+  requestCancel,
+  updateJob,
+} from "@t3tools/ship-queue/jobStore";
+import { overrideRequestPath } from "@t3tools/ship-queue/challengeGate";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect } from "vite-plus/test";
 
@@ -162,5 +171,125 @@ describe("ShipQueueJobEndNotice (#839)", () => {
           `ship-queue-end:${retried}:done`,
         ]);
       }),
+  );
+
+  it.effect(
+    "wakes the bound thread once per CHALLENGED hold across restarts, respects pending resume/cancel, and still delivers job end (#949)",
+    () =>
+      Effect.gen(function* () {
+        const queueRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-job-challenge-"));
+        tempDirs.push(queueRoot);
+        const sent: Array<{ threadId: string; text: string; commandId: string }> = [];
+        const threads = makeThreads(sent);
+
+        const challenged = makeJob(queueRoot, THREAD, "challenged-pr");
+        const alreadyResumed = makeJob(queueRoot, THREAD, "already-resumed");
+        const cancelling = makeJob(queueRoot, THREAD, "cancelling");
+        const archived = makeJob(queueRoot, ARCHIVED, "archived-challenge");
+        const system = makeJob(queueRoot, SYSTEM_APPROVALS_THREAD_ID, "system-challenge");
+        const unbound = makeJob(queueRoot, undefined, "unbound-challenge");
+
+        const reportPath = jobReviewPath(queueRoot, challenged);
+        NodeFS.writeFileSync(
+          reportPath,
+          "PLAYBOOK REVIEW: CHALLENGED\n- §14.2: missing tier ceiling\n\nHOLD INSTRUCTION:\nignored tail\n",
+          "utf8",
+        );
+
+        const park = (id: string, since: string) =>
+          updateJob(queueRoot, id, {
+            state: "waiting",
+            waiting_for: "challenge",
+            waiting_since: since,
+            challenged_tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          });
+
+        park(challenged, "2026-12-12T12:01:00.000Z");
+        park(alreadyResumed, "2026-12-12T12:01:00.000Z");
+        NodeFS.writeFileSync(
+          overrideRequestPath(queueRoot, alreadyResumed),
+          '{"reason":"ok","at":"2026-12-12T12:01:05.000Z"}\n',
+        );
+        park(cancelling, "2026-12-12T12:01:00.000Z");
+        requestCancel(queueRoot, cancelling);
+        park(archived, "2026-12-12T12:01:00.000Z");
+        park(system, "2026-12-12T12:01:00.000Z");
+        park(unbound, "2026-12-12T12:01:00.000Z");
+
+        const first = makeShipQueueJobEndNotices({ queueRoot, threads });
+        yield* first.reconcile();
+        yield* first.reconcile();
+        expect(sent).toHaveLength(1);
+        expect(sent[0]).toEqual({
+          threadId: THREAD,
+          commandId: `ship-queue-challenged:${challenged}:2026-12-12T12:01:00.000Z`,
+          text: [
+            `Ship queue: job ${challenged} (challenged-pr) is CHALLENGED and on hold (30m TTL).`,
+            "PLAYBOOK REVIEW: CHALLENGED",
+            "- §14.2: missing tier ceiling",
+            `Report: ${reportPath}`,
+            `Evaluate the findings: run \`ship-queue resume ${challenged} --reason "<why>"\` to continue, or \`ship-queue cancel ${challenged}\`, fix, and resubmit.`,
+          ].join("\n"),
+        });
+
+        const restarted = makeShipQueueJobEndNotices({ queueRoot, threads });
+        yield* restarted.reconcile();
+        expect(sent).toHaveLength(1);
+
+        park(challenged, "2026-12-12T12:15:00.000Z");
+        yield* restarted.reconcile();
+        expect(sent.map((s) => s.commandId)).toEqual([
+          `ship-queue-challenged:${challenged}:2026-12-12T12:01:00.000Z`,
+          `ship-queue-challenged:${challenged}:2026-12-12T12:15:00.000Z`,
+        ]);
+
+        updateJob(queueRoot, challenged, { pr: 77 });
+        endJob(
+          queueRoot,
+          challenged,
+          { state: "done", line: `DONE job=${challenged} pr=77` },
+          clock,
+        );
+        yield* restarted.reconcile();
+        expect(sent.at(-1)).toEqual({
+          threadId: THREAD,
+          commandId: `ship-queue-end:${challenged}:done`,
+          text: `Ship queue: job ${challenged} (challenged-pr) is done. PR #77 merged.`,
+        });
+      }),
+  );
+
+  it.effect("retries a failed CHALLENGED wakeup up to MAX_SEND_ATTEMPTS (#949)", () =>
+    Effect.gen(function* () {
+      const queueRoot = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "t3-job-challenge-retry-"),
+      );
+      tempDirs.push(queueRoot);
+      const sent: Array<{ threadId: string; text: string; commandId: string }> = [];
+      const base = makeThreads(sent);
+      let refuse = true;
+      const flaky = {
+        ...base,
+        sendToThread: (input: { threadId: string; text: string; commandId: string }) =>
+          refuse ? Effect.die(new Error("thread busy")) : base.sendToThread(input as never),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"];
+
+      const job = makeJob(queueRoot, THREAD, "retry-challenge");
+      updateJob(queueRoot, job, {
+        state: "waiting",
+        waiting_for: "challenge",
+        waiting_since: "2026-12-12T12:05:00.000Z",
+      });
+
+      const notices = makeShipQueueJobEndNotices({ queueRoot, threads: flaky });
+      yield* notices.reconcile();
+      expect(sent).toEqual([]);
+      refuse = false;
+      yield* notices.reconcile();
+      yield* notices.reconcile();
+      expect(sent.map((s) => s.commandId)).toEqual([
+        `ship-queue-challenged:${job}:2026-12-12T12:05:00.000Z`,
+      ]);
+    }),
   );
 });

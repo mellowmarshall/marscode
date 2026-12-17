@@ -308,6 +308,12 @@ export async function challengeGate(
     );
     return "go";
   }
+  const instruction = challengeHoldInstruction(job.id);
+  NodeFS.writeFileSync(
+    reportPath,
+    `${withoutHoldInstruction(report).trimEnd()}\n\n${HOLD_INSTRUCTION_HEADING}\n${instruction}\n`,
+    "utf8",
+  );
   updateJob(deps.root, job.id, {
     state: "waiting",
     waiting_for: "challenge",
@@ -315,12 +321,6 @@ export async function challengeGate(
     challenged_tip: rebase.head,
     challenged_patch: patch || undefined,
   });
-  const instruction = challengeHoldInstruction(job.id);
-  NodeFS.writeFileSync(
-    reportPath,
-    `${withoutHoldInstruction(report).trimEnd()}\n\n${HOLD_INSTRUCTION_HEADING}\n${instruction}\n`,
-    "utf8",
-  );
   mark(deps.root, job.id, `CHALLENGED job=${job.id} report=${reportPath}`);
   appendLog(deps.root, job.id, instruction);
   return "wait";
