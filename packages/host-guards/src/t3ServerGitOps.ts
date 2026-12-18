@@ -78,7 +78,7 @@ const SCRIPT_MARKER_ENV_KEYS = new Set([
   "T3CODE_WORKTREE_PATH",
 ]);
 
-function isAgentOrTerminalCgroup(cg: string): boolean {
+export function isAgentOrTerminalCgroup(cg: string): boolean {
   return (
     isAgentCgroup(cg) || cg.includes("app-t3code-agents") || T3_SCOPED_CHILD_CGROUP_RE.test(cg)
   );
@@ -93,14 +93,14 @@ function isDisallowedEnvPair(key: string, val: string, procFs: ProcFsReader): bo
   return INJECTION_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
-function hasDisallowedRunEnv(env: NodeJS.ProcessEnv, procFs: ProcFsReader): boolean {
+export function hasDisallowedRunEnv(env: NodeJS.ProcessEnv, procFs: ProcFsReader): boolean {
   for (const [key, val] of Object.entries(env)) {
     if (val !== undefined && isDisallowedEnvPair(key, val, procFs)) return true;
   }
   return false;
 }
 
-function hasDisallowedProcEnv(pid: number, procFs: ProcFsReader): boolean {
+export function hasDisallowedProcEnv(pid: number, procFs: ProcFsReader): boolean {
   const raw = procFs.readText(`/proc/${pid}/environ`);
   if (raw === null) return true;
   for (const entry of raw.split("\0")) {
@@ -169,12 +169,14 @@ function trustedGitShimPaths(config: HostGuardsConfig, procFs: ProcFsReader): Re
   return new Set(candidates.map((candidate) => procFs.realpath(candidate)));
 }
 
-function isInstalledGitShimProcess(
+export function isVerifiedGitShimProcess(
   pid: number,
   config: HostGuardsConfig,
   procFs: ProcFsReader,
 ): boolean {
-  if (!hasCleanProcessContext(pid, procFs)) return false;
+  const procSt = procFs.stat(`/proc/${pid}`);
+  if (!procSt || procSt.uid !== procFs.currentUid()) return false;
+  if (hasDisallowedProcEnv(pid, procFs)) return false;
   const rawExe = procFs.readLink(`/proc/${pid}/exe`);
   if (!rawExe || rawExe.endsWith(" (deleted)") || isUntrustedPath(rawExe)) return false;
   const realExe = procFs.realpath(rawExe);
@@ -201,6 +203,14 @@ function isInstalledGitShimProcess(
   }
   const scriptText = procFs.readText(scriptReal);
   return scriptText !== null && scriptText.includes(GIT_SHIM_MARKER);
+}
+
+function isInstalledGitShimProcess(
+  pid: number,
+  config: HostGuardsConfig,
+  procFs: ProcFsReader,
+): boolean {
+  return hasCleanProcessContext(pid, procFs) && isVerifiedGitShimProcess(pid, config, procFs);
 }
 
 function isDirectT3ServerCaller(

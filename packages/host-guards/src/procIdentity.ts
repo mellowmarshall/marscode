@@ -66,6 +66,16 @@ const AGENT_ENV_KEYS = [
   "CURSOR_TRACE_ID",
 ];
 
+/** Whether an env var key identifies an AI agent session or T3 terminal that must not leak into detached workers. */
+export function isAgentSessionEnvKey(key: string): boolean {
+  return (
+    key === AGENT_THREAD_ENV ||
+    key === "TERM_PROGRAM" ||
+    AGENT_ENV_KEYS.includes(key) ||
+    SESSION_KEY_RE.test(key)
+  );
+}
+
 const T3_AGENT_SLICE_RE = /app-t3code-agents-[0-9a-f]+\.slice/;
 const T3_AGENT_SCOPE_RE = /t3code-(?!terminal-)[a-z0-9._-]+-[0-9a-f]+\.scope/;
 const T3_TERMINAL_SCOPE_RE = /\/t3code-terminal-[0-9a-f]+\.scope(?:\s|$)/;

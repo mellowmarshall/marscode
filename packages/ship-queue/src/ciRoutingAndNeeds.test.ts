@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { validateCiHostsManifest } from "./ciHosts.ts";
-import { HOST_LOAD_SH, sampleHostTelemetry } from "./ciPlacement.ts";
+import { HOST_LOAD_SH, manifestCiPlacer, sampleHostTelemetry } from "./ciPlacement.ts";
 import {
   checkPlaywrightNeeds,
   evaluateJobCiNeeds,
@@ -266,7 +266,7 @@ describe("CI capability/arch routing with in-memory telemetry, battery skip, set
     };
   }
 
-  it("routes by priority, room limit, active settle-window lease, arch filter, battery skip, and guest parent", () => {
+  it("routes by priority, room limit, active settle-window lease, arch filter, battery skip, and guest parent", async () => {
     const queueRoot = mkTempDir("sq-route-");
     const manifest = makeManifest();
     const manifestPath = NodePath.join(queueRoot, "ci-hosts.json");
@@ -301,6 +301,82 @@ describe("CI capability/arch routing with in-memory telemetry, battery skip, set
     });
     expect(r1.kind).toBe("routed");
     if (r1.kind === "routed") expect(r1.target.host).toBe("worker-1");
+
+    // Excluding failed worker-1 selects next eligible host hub instead.
+    const rExcluded = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry,
+      probesByHost: probes,
+      requiredTools: ["vp"],
+      activeLeases: [],
+      nowEpochSec: fixedNowSec,
+      excludeHosts: ["worker-1"],
+    });
+    expect(rExcluded.kind).toBe("routed");
+    if (rExcluded.kind === "routed") expect(rExcluded.target.host).toBe("hub");
+
+    // When excludeHosts leaves no remaining qualified host, routeCiJob/manifestCiPlacer returns wait (unreachable), not fail.
+    const rAllExcluded = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry,
+      probesByHost: probes,
+      requiredTools: ["vp"],
+      requiredArch: ["x86_64"],
+      activeLeases: [],
+      nowEpochSec: fixedNowSec,
+      excludeHosts: ["hub", "worker-1", "guest-vm"],
+    });
+    expect(rAllExcluded.kind).toBe("unreachable");
+
+    const pinManifest = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        { name: "hub", ssh: null, role: "ci", priority: 2, data_root: "~/data" },
+        { name: "ci-1", ssh: "ci-1-ssh", role: "ci", priority: 1, data_root: "~/data" },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+        node: { version: ">=22", probe: "node -v", install: null, base: true },
+      },
+    }).manifest!;
+    const pinManifestPath = NodePath.join(queueRoot, "pin-hosts.json");
+    NodeFS.writeFileSync(pinManifestPath, JSON.stringify(pinManifest));
+    const pinPlacer = manifestCiPlacer({
+      queueRoot,
+      manifestPath: pinManifestPath,
+      telemetry: {
+        getNodesMap: () => ({
+          hub: sample("hub", 8, [5, 5]),
+          "ci-1": sample("ci-1", 8, [5, 5]),
+        }),
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      deps: {
+        runRemote: async (_ssh, script) => {
+          if (script.includes("ci-node")) return { exitCode: 0, stdout: "", stderr: "" };
+          return {
+            exitCode: 0,
+            stdout: "__os=linux\n__arch=x86_64\ngit=2.43.0\nnode=24.1.0\n",
+            stderr: "",
+          };
+        },
+        runLocal: async () => ({
+          exitCode: 0,
+          stdout: "__os=linux\n__arch=x86_64\ngit=2.43.0\nnode=22.0.0\n",
+          stderr: "",
+        }),
+      },
+    });
+    const declPin = parseShipDeclaration("ship_repo=demo\nship_ci_tool=node@=24.1.0\n");
+    const placedAfterExclude = await pinPlacer({
+      jobId: "j-pin",
+      decl: declPin,
+      activeLeases: [],
+      excludeHosts: ["ci-1"],
+    });
+    expect(placedAfterExclude.kind).toBe("wait");
 
     // When worker-1 has 4 active leases within the settle window (limit = floor(8/2) = 4), hub is chosen.
     const r2 = routeCiJob({

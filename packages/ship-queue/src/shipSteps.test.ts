@@ -847,3 +847,207 @@ describe("the owner's approval in CI steps", () => {
     expect(ciEnvNames(fx.root, plain)).not.toContain("SHIP_QUEUE_OWNER_APPROVED");
   });
 });
+
+describe("multi-host remote CI failover", () => {
+  const host1 = { name: "ci-1", ssh: "ci-1-ssh", role: "ci" as const, data_root: "/srv/ci" };
+  const host2 = { name: "ci-2", ssh: "ci-2-ssh", role: "ci" as const, data_root: "/srv/ci" };
+
+  it("fails over from an unavailable remote host to the next remote host before falling back to local", async () => {
+    const fx = makeFixture();
+    const seenExcludes: Array<ReadonlyArray<string>> = [];
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      run: async (req) => {
+        if (
+          req.command === "git" &&
+          req.args.includes("push") &&
+          req.args.some((a) => a.startsWith("ssh://ci-2-ssh"))
+        ) {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return fx.deps.run(req);
+      },
+      runRemote: async (ssh, script) => {
+        if (ssh === "ci-1-ssh") return { exitCode: 255, stdout: "", stderr: "ssh: down" };
+        if (script.includes('echo "ok $d"'))
+          return { exitCode: 0, stdout: "ok /srv/clone\n", stderr: "" };
+        if (script.includes('echo "wt $wt"')) {
+          return {
+            exitCode: 0,
+            stdout: "slot_mode slot-0\ncargo_target /srv/ci/target\nwt /srv/ci/wt\n",
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "remote ok\n", stderr: "" };
+      },
+      ciPlacer: async ({ excludeHosts }) => {
+        seenExcludes.push(excludeHosts ?? []);
+        if (!excludeHosts?.includes("ci-1"))
+          return { kind: "remote", host: host1, note: "ci host ci-1: room" };
+        if (!excludeHosts?.includes("ci-2"))
+          return { kind: "remote", host: host2, note: "ci host ci-2: room" };
+        return { kind: "local", host: "local-box", dataRoot: "", note: "local ok" };
+      },
+    };
+    const wt = fx.worktree("feat/failover-r2r", { "a.txt": "a\n" });
+    const id = await fx.submit(wt, "feat/failover-r2r", deps);
+    expect(await runJob(deps, id)).toBe("ended");
+    const job = readJob(fx.root, id)!;
+    expect(job.state).toBe("done");
+    expect(fx.ciRuns()).toBe(0);
+    expect(seenExcludes).toEqual([[], ["ci-1"]]);
+    expect(readLog(fx.root, id)).toContain("trying next CI host ci-2");
+    expect(job.steps?.some((s) => s.host === "ci-2")).toBe(true);
+  });
+
+  it("cascades across multiple failed remote hosts and uses local directly without a redundant ciLocalOnly query", async () => {
+    const fx = makeFixture();
+    let localOnlyQueries = 0;
+    const seenExcludes: Array<ReadonlyArray<string>> = [];
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      runRemote: async (ssh) => ({ exitCode: 255, stdout: "", stderr: `${ssh}: down` }),
+      ciPlacer: async ({ decl: d, excludeHosts }) => {
+        if (d.ciLocalOnly) localOnlyQueries += 1;
+        seenExcludes.push(excludeHosts ?? []);
+        if (!excludeHosts?.includes("ci-1"))
+          return { kind: "remote", host: host1, note: "ci host ci-1: room" };
+        if (!excludeHosts?.includes("ci-2"))
+          return { kind: "remote", host: host2, note: "ci host ci-2: room" };
+        return { kind: "local", host: "local-box", dataRoot: "", note: "local ok" };
+      },
+    };
+    const wt = fx.worktree("feat/failover-cascade", { "b.txt": "b\n" });
+    const id = await fx.submit(wt, "feat/failover-cascade", deps);
+    expect(await runJob(deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)?.state).toBe("done");
+    expect(fx.ciRuns()).toBe(1);
+    expect(localOnlyQueries).toBe(0);
+    expect(seenExcludes).toEqual([[], ["ci-1"], ["ci-1", "ci-2"]]);
+  });
+
+  it("respects wait/fail verdicts when no remaining host is available, and terminates when a mock placer ignores excludeHosts", async () => {
+    const fx = makeFixture();
+    const waitDeps: ShipQueueDeps = {
+      ...fx.deps,
+      runRemote: async () => ({ exitCode: 255, stdout: "", stderr: "down" }),
+      ciPlacer: async ({ excludeHosts }) =>
+        excludeHosts?.includes("ci-1")
+          ? { kind: "wait", reason: "ci_hosts_off hosts=ci-2" }
+          : { kind: "remote", host: host1, note: "" },
+    };
+    const wtWait = fx.worktree("feat/failover-wait", { "w.txt": "w\n" });
+    const waitId = await fx.submit(wtWait, "feat/failover-wait", waitDeps);
+    expect(await runJob(waitDeps, waitId)).toBe("blocked");
+    expect(readJob(fx.root, waitId)?.ci_wait?.reason).toBe("ci_hosts_off hosts=ci-2");
+
+    const failDeps: ShipQueueDeps = {
+      ...fx.deps,
+      runRemote: async () => ({ exitCode: 255, stdout: "", stderr: "down" }),
+      ciPlacer: async ({ excludeHosts }) =>
+        excludeHosts?.includes("ci-1")
+          ? { kind: "fail", reason: "ci_host_missing_arch host=local need=arm64" }
+          : { kind: "remote", host: host1, note: "" },
+    };
+    const wtFail = fx.worktree("feat/failover-fail", { "f.txt": "f\n" });
+    const failId = await fx.submit(wtFail, "feat/failover-fail", failDeps);
+    expect(await runJob(failDeps, failId)).toBe("ended");
+    expect(readJob(fx.root, failId)).toMatchObject({
+      state: "failed",
+      reason: "ci_host_missing_arch host=local need=arm64",
+    });
+    expect(readLog(fx.root, failId)).toContain("local fallback refused");
+
+    // Mock placer that ignores excludeHosts and only honors decl.ciLocalOnly terminates cleanly in 1 attempt.
+    let remoteTries = 0;
+    const staleMockDeps: ShipQueueDeps = {
+      ...fx.deps,
+      runRemote: async () => {
+        remoteTries += 1;
+        return { exitCode: 255, stdout: "", stderr: "down" };
+      },
+      ciPlacer: async ({ decl: d }) =>
+        d.ciLocalOnly
+          ? { kind: "local", host: "local-box", dataRoot: "", note: "local ok" }
+          : { kind: "remote", host: host1, note: "" },
+    };
+    const wtMock = fx.worktree("feat/failover-mock-loop", { "m.txt": "m\n" });
+    const mockId = await fx.submit(wtMock, "feat/failover-mock-loop", staleMockDeps);
+    expect(await runJob(staleMockDeps, mockId)).toBe("ended");
+    expect(readJob(fx.root, mockId)?.state).toBe("done");
+    expect(remoteTries).toBe(1);
+    expect(fx.ciRuns()).toBe(1);
+  });
+
+  it("converts thrown remote errors to infra failover, checks local data paths, honors cancel, and always clears ci_lease", async () => {
+    const fx = makeFixture();
+    // 1. Thrown error on ci-1 fails over cleanly to ci-2, and ci_lease is cleared after completion.
+    const throwDeps: ShipQueueDeps = {
+      ...fx.deps,
+      run: async (req) => {
+        if (
+          req.command === "git" &&
+          req.args.includes("push") &&
+          req.args.some((a) => a.startsWith("ssh://ci-2-ssh"))
+        ) {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return fx.deps.run(req);
+      },
+      runRemote: async (ssh, script) => {
+        if (ssh === "ci-1-ssh") throw new Error("socket reset by peer");
+        if (script.includes('echo "ok $d"'))
+          return { exitCode: 0, stdout: "ok /srv/clone\n", stderr: "" };
+        if (script.includes('echo "wt $wt"')) {
+          return {
+            exitCode: 0,
+            stdout: "slot_mode slot-0\ncargo_target /srv/ci/target\nwt /srv/ci/wt\n",
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "remote ok\n", stderr: "" };
+      },
+      ciPlacer: async ({ excludeHosts }) =>
+        excludeHosts?.includes("ci-1")
+          ? { kind: "remote", host: host2, note: "" }
+          : { kind: "remote", host: host1, note: "" },
+    };
+    const wtThrow = fx.worktree("feat/failover-throw", { "t.txt": "t\n" });
+    const throwId = await fx.submit(wtThrow, "feat/failover-throw", throwDeps);
+    expect(await runJob(throwDeps, throwId)).toBe("ended");
+    const throwJob = readJob(fx.root, throwId)!;
+    expect(throwJob.state).toBe("done");
+    expect(throwJob.ci_lease).toBeUndefined();
+    expect(readLog(fx.root, throwId)).toContain("socket reset by peer");
+
+    // 2. Local fallback still checks ensureCiDataPaths when remote fails and ship_ci_path requires an admin root.
+    const adminDeclConf = NodeFS.readFileSync(
+      NodePath.join(fx.primary, ".tree-guard.conf"),
+      "utf8",
+    );
+    const blockedRoot = NodePath.join(fx.root, "not-a-dir");
+    NodeFS.writeFileSync(blockedRoot, "blocked\n");
+    const wtAdmin = fx.worktree("feat/failover-admin-local", {
+      ".tree-guard.conf": `${adminDeclConf}ship_ci_path=cache\n`,
+    });
+    const adminDeps: ShipQueueDeps = {
+      ...fx.deps,
+      runRemote: async (ssh, script) => {
+        if (script.includes("SHIP_QUEUE_CI_PATHS") || script.includes("mkdir -p")) {
+          return { exitCode: 0, stdout: "path ok /srv/ci/cache\n", stderr: "" };
+        }
+        return { exitCode: 255, stdout: "", stderr: `${ssh}: down` };
+      },
+      ciPlacer: async ({ decl: d }) =>
+        d.ciLocalOnly
+          ? { kind: "local", host: "local-box", dataRoot: blockedRoot, note: "" }
+          : { kind: "remote", host: host1, note: "" },
+    };
+    const adminId = await fx.submit(wtAdmin, "feat/failover-admin-local", adminDeps);
+    expect(await runJob(adminDeps, adminId)).toBe("ended");
+    const adminJob = readJob(fx.root, adminId)!;
+    expect(adminJob.state).toBe("failed");
+    expect(adminJob.reason).toContain("ci_host_missing_path");
+    expect(adminJob.ci_lease).toBeUndefined();
+  });
+});

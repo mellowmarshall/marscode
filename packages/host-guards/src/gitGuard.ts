@@ -12,11 +12,13 @@ import {
   splitGitGlobals,
   splitSimpleAliasArgs,
 } from "./gitArgParse.ts";
+import { isCiSlotHookOverrideAllowed, isSafeScratchGitIndexFile } from "./ciSlotGitOps.ts";
 import { checkGitConfigWrite } from "./gitConfigGuard.ts";
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { ALLOW_VERDICT, decidePush, type GuardVerdict } from "./pushGuard.ts";
 import { formatMergeRefusal, inspectRepo, isUrlInScope, runHardenedGit } from "./repoScope.ts";
+import { isDirectShipQueueDeployHookOverrideAllowed } from "./shipQueueSubmitTrust.ts";
 import { isT3ServerHookOverrideAllowed, isT3ServerWorktreeBranchOp } from "./t3ServerGitOps.ts";
 
 const SKIP_CI_SUBS = new Set(["commit", "push", "merge"]);
@@ -32,6 +34,7 @@ const COMMIT_CREATING_SUBS = new Set([
 ]);
 const READ_ONLY_NO_HOOK_SUBS = new Set([
   "annotate",
+  "archive",
   "blame",
   "cat-file",
   "check-attr",
@@ -391,6 +394,8 @@ export function decideGit(
     READ_ONLY_NO_HOOK_SUBS.has(name) ||
     (name === "remote" && (sub.length === 1 || REMOTE_READ_SUBS.has(sub[1]!))) ||
     (name === "branch" && isReadOnlyBranchList(sub)) ||
+    (name === "worktree" && sub[1] === "list") ||
+    (name === "update-index" && isSafeScratchGitIndexFile(runEnv.GIT_INDEX_FILE, repo)) ||
     (name === "config" && checkGitConfigWrite(repo, sub, config).verdict === "allow");
   const overridden =
     configs.length > 0 ||
@@ -398,19 +403,24 @@ export function decideGit(
   if (overridden) {
     const requestedHooks = effectiveHooksDir(cwd, configs, runEnv, config, false);
     const baselineHooks = effectiveHooksDir(cwd, configs, runEnv, config, true);
+    const hookOverrideCtx = {
+      name,
+      sub,
+      configs,
+      cwd,
+      requestedHooks,
+      isPrimary,
+      repo,
+      runEnv,
+      config,
+      procFs,
+    };
     if (
       requestedHooks !== baselineHooks &&
       !(isReadOnlyNoHook && requestedHooks === "/dev/null") &&
-      !isT3ServerHookOverrideAllowed({
-        name,
-        sub,
-        requestedHooks,
-        isPrimary,
-        repo,
-        runEnv,
-        config,
-        procFs,
-      })
+      !isT3ServerHookOverrideAllowed(hookOverrideCtx) &&
+      !isCiSlotHookOverrideAllowed(hookOverrideCtx) &&
+      !isDirectShipQueueDeployHookOverrideAllowed(hookOverrideCtx)
     ) {
       return {
         verdict: "deny",

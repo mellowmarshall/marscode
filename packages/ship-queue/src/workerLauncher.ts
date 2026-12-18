@@ -2,6 +2,11 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { isAgentSessionEnvKey } from "@t3tools/host-guards/proc-identity";
+import {
+  UNSAFE_WORKER_ENV_KEYS,
+  UNSAFE_WORKER_ENV_PREFIXES,
+} from "@t3tools/host-guards/t3-server-trust";
 
 import { isEnded, readJob, updateJob } from "./jobStore.ts";
 import {
@@ -48,16 +53,61 @@ export type LaunchResult =
       readonly entryPath: string;
     };
 
-function onPath(binary: string, env: Readonly<Record<string, string | undefined>>): string | null {
+const WORKER_EXTRA_STRIP_KEYS = new Set([
+  "LD_LIBRARY_PATH",
+  "T3_PROJECT_ROOT",
+  "T3_WORKTREE_ROOT",
+  "T3_WORKTREE_PROJECT_PATH",
+  "T3CODE_PROJECT_ROOT",
+  "T3CODE_WORKTREE_PATH",
+]);
+
+function isUntrustedTempDir(dir: string): boolean {
+  const trimmed = dir.trim();
+  if (!trimmed || !NodePath.isAbsolute(trimmed)) return true;
+  const normalized = NodePath.posix.normalize(trimmed);
+  return ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/dev/shm"].some(
+    (p) => normalized === p || normalized.startsWith(`${p}/`),
+  );
+}
+
+function defaultIsExecutable(candidate: string): boolean {
+  try {
+    NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function defaultIsOwnedSocket(filePath: string, expectedUid?: number): boolean {
+  try {
+    const st = NodeFS.lstatSync(filePath);
+    return st.isSocket() && (expectedUid === undefined || st.uid === expectedUid);
+  } catch {
+    return false;
+  }
+}
+
+function onPath(
+  binary: string,
+  env: Readonly<Record<string, string | undefined>>,
+  isExecutable: (path: string) => boolean = defaultIsExecutable,
+): string | null {
   for (const dir of (env.PATH ?? "").split(NodePath.delimiter)) {
-    if (!dir) continue;
+    if (!dir || isUntrustedTempDir(dir)) continue;
     const candidate = NodePath.join(dir, binary);
-    try {
-      NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-      return candidate;
-    } catch {
-      // next
-    }
+    if (isExecutable(candidate)) return candidate;
+  }
+  return null;
+}
+
+function firstExecutable(
+  paths: ReadonlyArray<string>,
+  isExecutable: (path: string) => boolean = defaultIsExecutable,
+): string | null {
+  for (const candidate of paths) {
+    if (isExecutable(candidate)) return candidate;
   }
   return null;
 }
@@ -140,19 +190,73 @@ export function withoutEphemeralTempDir(
   return out;
 }
 
+/** Strips host-guard-disallowed injection/git-config vars and AI agent session markers from worker env. */
+export function withoutUnsafeWorkerEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> {
+  const out = { ...env };
+  for (const key of Object.keys(out)) {
+    if (
+      WORKER_EXTRA_STRIP_KEYS.has(key) ||
+      UNSAFE_WORKER_ENV_KEYS.has(key) ||
+      UNSAFE_WORKER_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
+      isAgentSessionEnvKey(key)
+    ) {
+      delete out[key];
+    }
+  }
+  return out;
+}
+
+export interface SystemdScopeRunner {
+  readonly bin: string;
+  readonly runtimeDir: string;
+  readonly dbusAddress?: string | undefined;
+}
+
 /**
  * A transient `systemd-run --user --scope` moves the worker out of the caller's cgroup, so a
  * desktop or service manager stopping MarsCode's unit cannot take the worker with it.
+ * Prefers `/run/user/<uid>` and system binaries before falling back to non-tmp `XDG_RUNTIME_DIR`/`PATH`.
  */
-function systemdScopeRunner(
+export function resolveSystemdScopeRunner(
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>>,
-): string | null {
+  options?: {
+    readonly uid?: number | undefined;
+    readonly existsSync?: ((path: string) => boolean) | undefined;
+    readonly isOwnedSocket?: ((path: string, uid?: number) => boolean) | undefined;
+    readonly isExecutable?: ((path: string) => boolean) | undefined;
+  },
+): SystemdScopeRunner | null {
   if (platform !== "linux" || env.SHIP_QUEUE_NO_SYSTEMD === "1") return null;
-  const runtimeDir = env.XDG_RUNTIME_DIR;
-  if (!runtimeDir || !NodeFS.existsSync(NodePath.join(runtimeDir, "systemd", "private")))
-    return null;
-  return onPath("systemd-run", env);
+  const isOwnedSocket =
+    options?.isOwnedSocket ??
+    (options?.existsSync ? (p: string) => options.existsSync!(p) : defaultIsOwnedSocket);
+  const isExecutable = options?.isExecutable ?? defaultIsExecutable;
+  const uid = options?.uid ?? (typeof process.getuid === "function" ? process.getuid() : undefined);
+  const candidates: string[] = [];
+  if (uid !== undefined) {
+    candidates.push(`/run/user/${uid}`);
+  }
+  const rawRuntime = env.XDG_RUNTIME_DIR?.trim();
+  if (rawRuntime && !isUntrustedTempDir(rawRuntime) && !candidates.includes(rawRuntime)) {
+    candidates.push(rawRuntime);
+  }
+  const runtimeDir = candidates.find((dir) =>
+    isOwnedSocket(NodePath.join(dir, "systemd", "private"), uid),
+  );
+  if (!runtimeDir) return null;
+  const bin =
+    firstExecutable(["/usr/bin/systemd-run", "/bin/systemd-run"], isExecutable) ??
+    onPath("systemd-run", env, isExecutable);
+  if (!bin) return null;
+  const dbusSocket = NodePath.join(runtimeDir, "bus");
+  const dbusAddress =
+    !env.DBUS_SESSION_BUS_ADDRESS?.trim() && isOwnedSocket(dbusSocket, uid)
+      ? `unix:path=${dbusSocket}`
+      : undefined;
+  return { bin, runtimeDir, ...(dbusAddress ? { dbusAddress } : {}) };
 }
 
 function resolveTargetVersion(input: LaunchInput): WorkerRuntimeVersion {
@@ -251,18 +355,26 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
 
   const node = input.nodePath ?? process.execPath;
   const env: Record<string, string | undefined> = {
-    ...withoutEphemeralTempDir(
-      withoutTestOverrides(withoutAppImageRuntime(input.env)),
-      input.platform,
+    ...withoutUnsafeWorkerEnv(
+      withoutEphemeralTempDir(
+        withoutTestOverrides(withoutAppImageRuntime(input.env)),
+        input.platform,
+      ),
     ),
     SHIP_QUEUE_ROOT: input.root,
     SHIP_QUEUE_WORKER_VERSION: target.version,
     SHIP_QUEUE_WORKER_ENTRY: target.entryPath,
   };
-  const systemdRun = systemdScopeRunner(input.platform, input.env);
-  const workerArgv = systemdRun
+  const scope = resolveSystemdScopeRunner(input.platform, env);
+  if (scope) {
+    env.XDG_RUNTIME_DIR = scope.runtimeDir;
+    if (scope.dbusAddress && !env.DBUS_SESSION_BUS_ADDRESS?.trim()) {
+      env.DBUS_SESSION_BUS_ADDRESS = scope.dbusAddress;
+    }
+  }
+  const workerArgv = scope
     ? [
-        systemdRun,
+        scope.bin,
         "--user",
         "--scope",
         "--quiet",
@@ -278,7 +390,10 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
     : [node, target.entryPath, "work"];
   // `setsid --fork` returns at once, so the worker never stays a child of the caller (a `watch`
   // inside an agent shell). Host guards trust the queue worker only outside agent ancestry.
-  const setsid = input.platform === "linux" ? onPath("setsid", input.env) : null;
+  const setsid =
+    input.platform === "linux"
+      ? (firstExecutable(["/usr/bin/setsid", "/bin/setsid"]) ?? onPath("setsid", env))
+      : null;
   const [command, args] = setsid
     ? [setsid, ["--fork", ...workerArgv]]
     : [workerArgv[0]!, workerArgv.slice(1)];
@@ -291,7 +406,7 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
   child.unref();
   return {
     kind: "spawned",
-    via: systemdRun ? "systemd-scope" : "detached",
+    via: scope ? "systemd-scope" : "detached",
     launcherPid: child.pid ?? 0,
     version: target.version,
     entryPath: target.entryPath,

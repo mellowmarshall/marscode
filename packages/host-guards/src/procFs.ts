@@ -224,7 +224,7 @@ export function verifyServerOwnsSocket(
   return false;
 }
 
-const UNIVERSAL_UNSAFE_ENV_KEYS = new Set([
+export const UNIVERSAL_UNSAFE_ENV_KEYS = new Set([
   "LD_PRELOAD",
   "LD_AUDIT",
   "OPENSSL_CONF",
@@ -247,7 +247,7 @@ const UNIVERSAL_UNSAFE_ENV_KEYS = new Set([
   "SSH_ASKPASS",
 ]);
 
-const UNIVERSAL_UNSAFE_ENV_PREFIXES: ReadonlyArray<string> = [
+export const UNIVERSAL_UNSAFE_ENV_PREFIXES: ReadonlyArray<string> = [
   "DYLD_",
   "GIT_CONFIG_KEY_",
   "GIT_CONFIG_VALUE_",
