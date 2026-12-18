@@ -110,31 +110,68 @@ function matchesStagedVersion(script: string, queueRoot: string, procFs: ProcFsR
 }
 
 /**
- * What follows `submit` once its leading options are read as the queue's own parser reads them:
- * `--no-start` anywhere, then `--review FILE`, `--review-thread ID` (or their `=` forms) and `--`.
- * Any other leading option is not a submit the queue would run.
+ * What follows `submit` once its options are read as the queue's own parser reads them:
+ * leading `--review FILE`, `--review-thread ID`, `--commit MSG`, `--add PATH` (or their `=`
+ * forms), `--no-start`, `--skip-preflight`, and `--`, plus trailing `--no-start` /
+ * `--skip-preflight` (when `--` was not used). Any other option is not a submit the queue runs.
  */
 function submitPositionals(args: ReadonlyArray<string>): ReadonlyArray<string> | null {
-  const rest = args.filter((a) => a !== "--no-start");
-  let i = 0;
-  while (i < rest.length) {
-    const arg = rest[i]!;
-    if (arg === "--review" || arg === "--review-thread") {
-      if (!rest[i + 1]) return null;
-      i += 2;
-    } else if (arg.startsWith("--review=") || arg.startsWith("--review-thread=")) {
-      if (arg.endsWith("=")) return null;
-      i += 1;
-    } else if (arg === "--") {
-      i += 1;
-      break;
-    } else if (arg.startsWith("-")) {
-      return null;
-    } else {
-      break;
+  const rest: string[] = [];
+  let positionalOnly = false;
+  let sawCommit = false;
+  let sawAdd = false;
+
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (positionalOnly) {
+      rest.push(arg);
+      continue;
     }
+    if (arg === "--no-start" || arg === "--skip-preflight") {
+      continue;
+    }
+    if (rest.length > 0) {
+      if (rest.length >= 4 && arg.startsWith("-")) return null;
+      rest.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      positionalOnly = true;
+      continue;
+    }
+    if (arg === "--review" || arg === "--review-thread" || arg === "--commit" || arg === "--add") {
+      const next = args[i + 1];
+      if (!next) return null;
+      if (arg === "--commit") {
+        if (!next.trim()) return null;
+        sawCommit = true;
+      } else if (arg === "--add") {
+        sawAdd = true;
+      }
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--review=") || arg.startsWith("--review-thread=")) {
+      if (arg.endsWith("=")) return null;
+      continue;
+    }
+    if (arg.startsWith("--commit=")) {
+      if (!arg.slice("--commit=".length).trim()) return null;
+      sawCommit = true;
+      continue;
+    }
+    if (arg.startsWith("--add=")) {
+      if (!arg.slice("--add=".length)) return null;
+      sawAdd = true;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      return null;
+    }
+    rest.push(arg);
   }
-  return rest.slice(i);
+  if (sawAdd && !sawCommit) return null;
+  return rest;
 }
 
 export type ShipQueueSubmitTrustResult =

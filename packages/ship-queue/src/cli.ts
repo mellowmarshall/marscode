@@ -5,7 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { bindGuardJob, identifyGuardThread } from "@t3tools/guard-protocol/client";
+import { identifyGuardThread } from "@t3tools/guard-protocol/client";
 import { migrateLegacyMarscodeConfig } from "@t3tools/guard-protocol/config-home";
 import {
   anchorGuardDeployChild,
@@ -29,12 +29,11 @@ import {
   playbookDeclarationChallenger,
 } from "./houseGate.ts";
 import { scannerCommentHygieneGate, scannerHygieneGate } from "./hygieneGate.ts";
-import { isEnded, isJobId, jobLogPath, listJobIds, readJob, readLog } from "./jobStore.ts";
+import { isEnded, isJobId, listJobIds, readJob, readLog } from "./jobStore.ts";
 import { lastMarker, SHIP_QUEUE_STAGE_AFTER, SHIP_QUEUE_STAGE_MARKERS } from "./markers.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { currentProcessIdentity, isProcessAlive } from "./processIdentity.ts";
-import { submitJob } from "./submit.ts";
-import { parseSubmitReviewFlags } from "./submitReview.ts";
+import { runSubmitCli } from "./submitCli.ts";
 import type { ShipQueueDeps } from "./types.ts";
 import { fileChangeWaiter, watchJob } from "./watcher.ts";
 import { cancelJob } from "./worker.ts";
@@ -337,73 +336,24 @@ export async function runShipQueueCli(
   const [sub, ...rest] = argv;
   const startWorker =
     options.startWorker ?? ((r: string, jobId?: string) => startDetachedWorker(r, io.env, jobId));
-  const usage = `ship-queue <submit [--review FILE] [--review-thread ID] WORKTREE BRANCH TITLE BODY.md [--no-start] | watch JOB | status [--json] [--all | --limit N] [JOB...] | cancel JOB | resume JOB --reason WHY | work [--once] | hosts ... | deps ... | pins ... | version ... | ${EXTENDED_USAGE}>\n`;
+  const usage = `ship-queue <submit [--review FILE] [--review-thread ID] [--commit MSG] [--add PATH]... [--skip-preflight] WORKTREE BRANCH TITLE BODY.md [--no-start] | watch JOB | status [--json] [--all | --limit N] [JOB...] | cancel JOB | resume JOB --reason WHY | work [--once] | hosts ... | deps ... | pins ... | version ... | ${EXTENDED_USAGE}>\n`;
 
   if (!sub || sub === "--help" || sub === "-h") {
     io.stdout(usage);
     return 0;
   }
   if (sub === "submit") {
-    const flags = parseSubmitReviewFlags(rest.filter((a) => a !== "--no-start"));
-    if (!flags.ok) {
-      io.stderr(`ship-queue: refused: ${flags.reason}\n`);
-      return 64;
-    }
-    const [worktree, branch, title, bodyFile] = flags.rest;
-    if (!worktree || !branch || title === undefined || !bodyFile) {
-      io.stderr(usage);
-      return 64;
-    }
-    let body: string;
-    try {
-      body = NodeFS.readFileSync(NodePath.resolve(io.cwd, bodyFile), "utf8");
-    } catch {
-      io.stderr(`ship-queue: refused: body file not readable: ${bodyFile}\n`);
-      return 1;
-    }
-    // The job's thread decides whose owner grants its worker may use, so it comes from the
-    // broker's view of this process, never from the caller's environment.
-    const thread = await (options.identifyThread ?? (() => verifiedSubmitterThread(io.env)))();
-    const res = await submitJob(deps, {
-      worktree: NodePath.resolve(io.cwd, worktree),
-      branch,
-      title,
-      body,
-      identity: { session: io.env.SHIP_QUEUE_AGENT_SESSION, thread },
-      // Every CLI submit presents its adversarial review log, as the legacy queue's did.
-      review: {
-        file: flags.review.file ? NodePath.resolve(io.cwd, flags.review.file) : undefined,
-        thread: flags.review.thread,
-        bodyPath: NodePath.resolve(io.cwd, bodyFile),
-        t3Home: io.env.T3CODE_HOME,
-      },
+    return runSubmitCli({
+      root,
+      rest,
+      usage,
+      deps,
+      io,
+      options,
+      identifyThread: options.identifyThread ?? (() => verifiedSubmitterThread(io.env)),
+      startWorker,
+      watcherBlock,
     });
-    if (!res.ok) {
-      io.stderr(`ship-queue: refused: ${res.reason}\n`);
-      return 1;
-    }
-    for (const warning of res.warnings) io.stderr(`ship-queue: warning: ${warning}\n`);
-    let unboundWhy = thread ? "" : "the guard broker could not verify your agent thread";
-    if (thread) {
-      const bind =
-        options.bindJob ?? (async (input) => bindGuardJob({ ...input, env: { ...io.env } }));
-      const raw = await bind({ jobId: res.id, worktree: res.record.worktree, branch });
-      const bound = typeof raw === "boolean" ? { ok: raw } : raw;
-      if (!bound.ok) {
-        const reason = bound.error?.trim() ? ` (${bound.error.trim()})` : "";
-        unboundWhy = `the guard broker did not bind this job to your thread${reason}`;
-      }
-    }
-    if (unboundWhy) {
-      io.stderr(
-        `ship-queue: warning: ${unboundWhy}; if the job changes protected files it fails with reason=unbound instead of asking the owner. Cancel it and run ship-queue submit again from your agent thread's shell while T3 Code is running\n`,
-      );
-    }
-    io.stdout(
-      `job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id, Boolean(res.record.thread_id?.trim()))}\n`,
-    );
-    if (!rest.includes("--no-start")) io.stdout(`${startWorker(root, res.id)}\n`);
-    return 0;
   }
   if (sub === "watch" || sub === "cancel") {
     const id = rest[0] ?? "";
