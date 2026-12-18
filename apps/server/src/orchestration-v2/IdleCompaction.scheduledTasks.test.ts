@@ -26,6 +26,7 @@ import {
   threadId,
 } from "./IdleCompaction.testkit.ts";
 import * as IdleCompactionService from "./IdleCompactionService.ts";
+import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -113,6 +114,9 @@ describe("IdleCompactionService scheduled tasks", () => {
         }),
         Layer.mock(ServerSettings.ServerSettingsService)({
           getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, idleCompaction: "onReturn" }),
+        }),
+        Layer.mock(BackgroundCompactions)({
+          settled: () => Effect.succeed(false),
         }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({
           findSettled: () =>

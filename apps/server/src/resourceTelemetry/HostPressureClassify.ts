@@ -44,7 +44,7 @@ export const PRESSURE_RANK = { none: 0, elevated: 1, severe: 2 } as const;
 // A level is left only well below where it was entered, so it does not flicker.
 const EXIT_RATIO = 0.4;
 const SATURATED_CPU_IDLE = 0.1;
-const SHORT_MEMORY_SHARE = 0.1;
+export const SHORT_MEMORY_SHARE = 0.1;
 const HEAVIEST_AGENT_COUNT = 3;
 const GiB = 1024 ** 3;
 
@@ -163,10 +163,13 @@ export function roundCoarsely(bytes: number): number {
   return Math.ceil(bytes / step) * step;
 }
 
-/** Half a core below two cores, whole cores above; a busy agent never reads as 0 cores. */
+// Below a quarter core is idle noise (keepalives, epoll wakeups), not CPU overload.
+const MIN_REPORTED_CPU_CORES = 0.25;
+
+/** Half a core below two cores, whole cores above; below a quarter core reads as 0. */
 function roundCores(cores: number): number {
-  if (!Number.isFinite(cores) || cores <= 0) return 0;
-  return cores < 2 ? Math.max(0.5, Math.round(cores * 2) / 2) : Math.round(cores);
+  if (!Number.isFinite(cores) || cores < MIN_REPORTED_CPU_CORES) return 0;
+  return cores < 2 ? Math.round(cores * 2) / 2 : Math.round(cores);
 }
 
 /** Ranked by exact size: rounding first would tie close agents and could drop the largest. */
@@ -176,8 +179,10 @@ export function heaviestAgents(
 ): ReadonlyArray<HostPressureAgent> {
   const size = (agent: HostPressureAgent) =>
     by === "memory" ? agent.memoryBytes : (agent.cpuCores ?? 0);
+  const included = (agent: HostPressureAgent) =>
+    by === "memory" ? agent.memoryBytes > 0 : (agent.cpuCores ?? 0) >= MIN_REPORTED_CPU_CORES;
   return agents
-    .filter((agent) => size(agent) > 0)
+    .filter(included)
     .toSorted((left, right) => size(right) - size(left))
     .slice(0, HEAVIEST_AGENT_COUNT)
     .map((agent) => ({

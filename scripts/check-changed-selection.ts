@@ -50,10 +50,13 @@ export const collectAffectedTests = Effect.fn("checkChanged.collectAffectedTests
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const tests = new Set(options.code.filter((file) => TEST.test(file)));
+    const listings = new Map<string, ReadonlyArray<string>>();
     for (const file of options.code) {
       const dir = path.dirname(file);
       const prefix = `${path.basename(file).replace(CODE, "")}.`;
-      for (const entry of yield* fs.readDirectory(path.join(options.root, dir))) {
+      const entries = listings.get(dir) ?? (yield* fs.readDirectory(path.join(options.root, dir)));
+      listings.set(dir, entries);
+      for (const entry of entries) {
         if (entry.startsWith(prefix) && TEST.test(entry)) tests.add(path.join(dir, entry));
       }
     }

@@ -127,6 +127,8 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
     if (!base) continue;
     const ahead = Number((yield* git(root, ["rev-list", "--count", base + "..HEAD"])).toString());
     if (!closest || ahead < closest.ahead) closest = { ref, base, ahead };
+    // A zero distance is optimal; later ties never replace the first candidate.
+    if (ahead === 0) break;
   }
   if (!closest) {
     const tried = candidates.map(({ ref }) => ref).join(", ") || "a remote main";
@@ -153,15 +155,20 @@ export const computeInputKey = Effect.fn("checkChanged.computeInputKey")(functio
   options.inputDigests.clear();
   // CI changes test behavior (vite.config.ts rejects .only under CI).
   hash.update(`${process.version}\0${options.base}\0${options.ci}\0`);
-  const diff = yield* git(options.root, [
-    "diff",
-    "--binary",
-    "--no-renames",
-    "--no-ext-diff",
-    "--no-textconv",
-    options.base,
-    "--",
-  ]);
+  const flags = ["--no-renames", "--no-ext-diff", "--no-textconv", options.base, "--"];
+  const raw = yield* git(options.root, ["diff", "--raw", "-z", "--no-abbrev", ...flags]);
+  // `-z` output is "<meta>\0<path>\0" per file, so splitting leaves one trailing "".
+  const records = raw.toString().split("\0");
+  const trailing = records.pop();
+  const rawPaths = records.filter((_, i) => i % 2);
+  const regular = /^:(?:100644|100755|000000) (?:100644|100755|000000) [a-f0-9]+ [a-f0-9]+ [AMD]$/;
+  // Links, submodules, unmerged records and non-UTF8 paths still need the full patch.
+  const needsPatch =
+    trailing !== "" ||
+    records.length % 2 !== 0 ||
+    records.some((value, i) => (i % 2 ? value.includes("\uFFFD") : !regular.test(value)));
+  const diff = needsPatch ? yield* git(options.root, ["diff", "--binary", ...flags]) : raw;
+  const changed = needsPatch ? yield* listChangedFiles(options.root, options.base) : rawPaths;
   hash.update(diff);
   options.inputDigests.set(
     "(diff against base)",
@@ -171,7 +178,7 @@ export const computeInputKey = Effect.fn("checkChanged.computeInputKey")(functio
   for (const file of [
     // Raw bytes of changed files too: .gitattributes normalizes line endings in
     // the diff, but the formatter reads the file as it is on disk.
-    ...(yield* listChangedFiles(options.root, options.base)),
+    ...changed,
     ...(yield* listUntrackedFiles(options.root)),
     ...ignored,
     "node_modules/.modules.yaml",
@@ -182,7 +189,7 @@ export const computeInputKey = Effect.fn("checkChanged.computeInputKey")(functio
     const info = yield* Effect.option(fs.stat(inRoot(file)));
     if (Option.isSome(info) && info.value.type === "File") {
       const bytes = yield* fs.readFile(inRoot(file));
-      hash.update(bytes);
+      hash.update(`${bytes.length}\0`).update(bytes);
       options.inputDigests.set(file, NodeCrypto.createHash("sha256").update(bytes).digest("hex"));
     } else {
       options.inputDigests.set(file, "absent");

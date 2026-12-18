@@ -317,7 +317,18 @@ export const makeFakeAcpRuntime = Effect.fn("AcpTesting.makeFakeAcpRuntime")(fun
       Effect.tap((result) =>
         Effect.sync(() => {
           activeSessionId = result.sessionId;
-        }),
+        }).pipe(
+          Effect.andThen(
+            result.sessionSetupResult.configOptions != null ||
+              (
+                result.sessionSetupResult._meta as
+                  | { readonly t3SessionLoadReady?: unknown }
+                  | undefined
+              )?.t3SessionLoadReady !== "replay_idle"
+              ? SubscriptionRef.set(configOptionsRef, result.sessionSetupResult.configOptions ?? [])
+              : Effect.void,
+          ),
+        ),
       ),
     );
 

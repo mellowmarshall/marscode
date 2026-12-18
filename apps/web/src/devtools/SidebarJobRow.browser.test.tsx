@@ -66,7 +66,7 @@ describe("SidebarThreadRow with active bounded job", () => {
             dropVerb={null}
             dragOverPinned={false}
             sweepAction={null}
-            snoozeWakeLabelText={null}
+            snoozedUntil={null}
             wokeAt={null}
             isActive
             isRouteThread
@@ -171,7 +171,7 @@ describe("SidebarThreadRow with active bounded job", () => {
             dropVerb={null}
             dragOverPinned={false}
             sweepAction={null}
-            snoozeWakeLabelText={null}
+            snoozedUntil={null}
             wokeAt={null}
             isActive
             isRouteThread
@@ -276,7 +276,7 @@ describe("SidebarThreadRow with active bounded job", () => {
             dropVerb={null}
             dragOverPinned={false}
             sweepAction={null}
-            snoozeWakeLabelText={null}
+            snoozedUntil={null}
             wokeAt={null}
             isActive
             isRouteThread

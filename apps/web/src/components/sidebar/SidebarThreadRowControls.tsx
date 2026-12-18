@@ -24,6 +24,7 @@ import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from
 import { T, useGT, useMessages } from "gt-react";
 import { cn } from "~/lib/utils";
 import { useJobProgressPercent } from "../../devtools/jobs/jobsStore";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { parseTimestampDate } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
 import {
@@ -37,7 +38,12 @@ import {
 } from "../Icons";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import type { SidebarDropVerb } from "../Sidebar.logic";
-import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
+import {
+  pickSnoozePreset,
+  resolveSnoozePresets,
+  snoozeWakeLabel,
+  type SnoozePreset,
+} from "../Sidebar.snooze";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuItemDetail, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -52,8 +58,8 @@ export type SortableThreadRowBag = Pick<
 export const draftSurfaceClassName = "bg-warning/4 hover:bg-warning/8";
 export const draftPenClassName = "size-3 shrink-0 text-warning-foreground";
 
-// The compact provider's instance badge hangs 0.1875rem past the icon's right and bottom edges.
-// A clipped line ending in it keeps that much room past its right edge without moving its items.
+// The compact provider's account tab ring reaches past the icon's right edge, and the tab hangs
+// below it. A clipped line ending in it keeps room past its right edge without moving its items.
 export const LINE_BADGE_ROOM_CLASS_NAME = "-mr-0.75 pr-0.75";
 export const DIMMED_PROJECT_ICON_CLASS_NAME =
   "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0";
@@ -73,6 +79,12 @@ export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 // does not shift under the pointer when the hint is narrower (⌘N on macOS).
 export const JUMP_HINT_SLOT_CLASS_NAME =
   "grid justify-items-end [&>*]:col-start-1 [&>*]:row-start-1 [&>:not([data-jump-hint])]:invisible";
+
+export function SnoozeWakeLabel(props: { snoozedUntil: string }) {
+  const nowMinute = useNowMinute();
+  const m = useMessages();
+  return snoozeWakeLabel(props.snoozedUntil, { now: `${nowMinute}:00.000Z` }, m);
+}
 
 export function JumpHintBadge(props: { label: string }) {
   return (
