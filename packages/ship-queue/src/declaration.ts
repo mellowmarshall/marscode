@@ -46,6 +46,7 @@ const SCALAR_KEYS: Readonly<Record<string, keyof MutableDeclScalars>> = {
   ship_worktree_root: "worktreeRoot",
   ship_body_check: "bodyCheck",
   ship_install: "install",
+  ship_preflight: "preflight",
   ship_secret_scan: "secretScan",
   ship_ci: "ci",
   ship_ci_needs: "ciNeeds",
@@ -68,6 +69,7 @@ interface MutableDeclScalars {
   worktreeRoot: string;
   bodyCheck: string;
   install: string;
+  preflight: string;
   secretScan: string;
   ci: string;
   ciNeeds: string;
@@ -129,6 +131,7 @@ export function declaredStepPaths(decl: ShipDeclaration): ReadonlyArray<string> 
   const cmds = [
     decl.bodyCheck,
     decl.install,
+    decl.preflight,
     decl.secretScan,
     decl.ci === "pre-push" ? "" : decl.ci,
     decl.ciNeeds,
@@ -169,6 +172,7 @@ export function parseShipDeclaration(
     worktreeRoot: "",
     bodyCheck: "",
     install: "",
+    preflight: "",
     secretScan: "",
     ci: "",
     ciNeeds: "",

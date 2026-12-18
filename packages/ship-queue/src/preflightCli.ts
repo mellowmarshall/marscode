@@ -52,19 +52,6 @@ export async function runPreflightSubcommand(
   const branch = await gitOut(deps.run, worktree, ["symbolic-ref", "--short", "-q", "HEAD"]);
   if (!branch) return refuse(io, `worktree ${worktree} is on a detached HEAD`);
 
-  if (parsed.flags.commitMessage) {
-    const committed = await stageAndCommitWorktree(
-      deps.run,
-      worktree,
-      parsed.flags.commitMessage,
-      parsed.flags.addPaths,
-    );
-    if (!committed.ok) return refuse(io, committed.reason);
-    if (committed.committed && committed.sha) {
-      io.stdout(`committed ${branch} ${committed.sha.slice(0, 12)}\n`);
-    }
-  }
-
   let bodyPath = "";
   let bodyText: string | undefined;
   if (body) {
@@ -81,6 +68,19 @@ export async function runPreflightSubcommand(
       NodeFS.accessSync(reviewFile, NodeFS.constants.R_OK);
     } catch {
       return refuse(io, `review file not readable: ${parsed.flags.review.file}`);
+    }
+  }
+
+  if (parsed.flags.commitMessage) {
+    const committed = await stageAndCommitWorktree(
+      deps.run,
+      worktree,
+      parsed.flags.commitMessage,
+      parsed.flags.addPaths,
+    );
+    if (!committed.ok) return refuse(io, committed.reason);
+    if (committed.committed && committed.sha) {
+      io.stdout(`committed ${branch} ${committed.sha.slice(0, 12)}\n`);
     }
   }
   const checked = await checkSubmission(deps, { worktree, branch, body: bodyText });

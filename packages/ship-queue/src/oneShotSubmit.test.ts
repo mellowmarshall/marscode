@@ -7,6 +7,10 @@ import { runShipQueueCli } from "./cli.ts";
 import { listJobIds, readJob } from "./jobStore.ts";
 import { parseSubmitAndPreflightFlags } from "./preflightChecks.ts";
 import { runPreflightSubcommand } from "./preflightCli.ts";
+import {
+  formatPlaybookFailuresOnly,
+  isOwnerApprovablePlaybookFailure,
+} from "./preflightPlaybook.ts";
 import { fixtureCleanups, makeFixture, sh } from "./testing/shipStepsFixture.ts";
 
 afterEach(() => {
@@ -312,27 +316,233 @@ describe("one-shot ship-queue submit", () => {
     expect(readJob(fx.root, ids[0]!)?.title).toBe("--");
   });
 
-  it("skips ungenerated CI-evidence playbook contracts during submit while enforcing them in preflight", async () => {
+  it("skips stale/default-evidenceDir playbook contracts during submit, fails closed on malformed playbook.json, and keeps green submit quiet", async () => {
     const fx = makeFixture();
     const wt = fx.worktree("feat/pb-evidence", {
       "playbook.json": JSON.stringify(
         {
+          evidenceDir: ".playbook/evidence",
           contracts: {
-            size: { evidence: ".playbook/evidence/size.json", maxLines: 500 },
-            fleet: { evidence: ".playbook/evidence/fleet.json", file: "fleet-shape.json" },
+            size: { maxLines: 500 },
+            fleet: { file: "fleet-shape.json" },
           },
         },
         null,
         2,
       ),
     });
+    // Plant a stale receipt in the worktree and edit a file for --commit
+    NodeFS.mkdirSync(NodePath.join(wt, ".playbook", "evidence"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(wt, ".playbook", "evidence", "size.json"),
+      JSON.stringify({ schema: "playbook-evidence/v1", tree: "0".repeat(40), status: "pass" }),
+    );
+    NodeFS.writeFileSync(NodePath.join(wt, "README.md"), "# updated\n");
+    // Ignore .playbook so untracked guard allows --commit
+    NodeFS.writeFileSync(NodePath.join(wt, ".gitignore"), ".playbook/\n");
     const body = writeReviewedBody(fx.tmp);
 
-    // In submit mode, missing CI evidence receipts are deferred to the queue worker (never invokes playbook with empty contract list)
+    // Submit with --commit skips stale/default-evidenceDir contracts and suppresses gitleaks/junk pass noise
     const ok = makeSubmitCli(fx, fx.tmp);
     expect(
-      await ok.run(["submit", wt, "feat/pb-evidence", "feat: playbook repo", body, "--no-start"]),
+      await ok.run([
+        "submit",
+        "--commit",
+        "feat: update readme",
+        "--add",
+        ".gitignore",
+        wt,
+        "feat/pb-evidence",
+        "feat: playbook repo",
+        body,
+        "--no-start",
+      ]),
     ).toBe(0);
+    expect(ok.out()).not.toContain("house secret-scan:");
+    expect(ok.out()).not.toContain("house tracked-junk:");
     expect(listJobIds(fx.root)).toHaveLength(1);
+
+    // Malformed playbook.json fails closed in both submit and preflight
+    const badWt = fx.worktree("feat/pb-bad-json", { "playbook.json": "{ not-json" });
+    const badSub = makeSubmitCli(fx, fx.tmp);
+    expect(
+      await badSub.run(["submit", badWt, "feat/pb-bad-json", "feat: bad pb", body, "--no-start"]),
+    ).toBe(1);
+    expect(badSub.err()).toContain("invalid playbook.json");
+
+    const preOut: string[] = [];
+    const preErr: string[] = [];
+    expect(
+      await runPreflightSubcommand(
+        fx.root,
+        [badWt],
+        {
+          stdout: (t) => preOut.push(t),
+          stderr: (t) => preErr.push(t),
+          env: { ...process.env },
+          cwd: fx.tmp,
+        },
+        fx.deps,
+      ),
+    ).toBe(1);
+    expect(preErr.join("")).toContain("invalid playbook.json");
+  });
+
+  it("runs declared ship_preflight into a temp PLAYBOOK_EVIDENCE_DIR and prints only failures on submit", async () => {
+    const fx = makeFixture({ declaration: "ship_preflight=scripts/ship/preflight.sh\n" });
+    NodeFS.writeFileSync(
+      NodePath.join(fx.primary, "scripts", "ship", "preflight.sh"),
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'printf \'{"emitted":true}\\n\' > "$PLAYBOOK_EVIDENCE_DIR/size.json"',
+        'echo "noisy preflight pass banner"',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    sh(fx.primary, ["add", "-A"]);
+    sh(fx.primary, ["commit", "-q", "-m", "add ship_preflight"]);
+    sh(fx.primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+
+    const wt = fx.worktree("feat/with-preflight-step", {
+      "playbook.json": JSON.stringify({ contracts: { size: { maxLines: 500 } } }),
+    });
+    const body = writeReviewedBody(fx.tmp);
+
+    // Stub playbook runner to inspect PLAYBOOK_EVIDENCE_DIR and test quiet pass + compact fail
+    let seenEvidenceDir = "";
+    let playbookMode: "pass" | "fail" = "pass";
+    const deps = {
+      ...fx.deps,
+      run: async (req: Parameters<typeof fx.deps.run>[0]) => {
+        if (req.command === "playbook") {
+          seenEvidenceDir = req.env?.PLAYBOOK_EVIDENCE_DIR ?? "";
+          const hasReceipt =
+            seenEvidenceDir !== "" &&
+            NodeFS.existsSync(NodePath.join(seenEvidenceDir, "size.json"));
+          expect(hasReceipt).toBe(true);
+          expect(seenEvidenceDir.startsWith(wt)).toBe(false);
+          if (playbookMode === "pass") {
+            return {
+              exitCode: 0,
+              stdout: "PASS declaration: ok\nPASS size: all files <= 500\n",
+              stderr: "",
+            };
+          }
+          return {
+            exitCode: 1,
+            stdout: [
+              "PASS declaration: ok",
+              "PASS fleet: not applicable",
+              "FAIL size: src/big.ts has 610 lines (max 500)",
+              "  files: src/big.ts",
+              "  fix: split src/big.ts under 500 lines",
+              "",
+            ].join("\n"),
+            stderr: "",
+          };
+        }
+        return fx.deps.run(req);
+      },
+    };
+    const fxWrapped = { ...fx, deps };
+
+    // On pass: silent (no PASS spam, no noisy preflight banner) and temp dir cleaned up
+    const passCli = makeSubmitCli(fxWrapped, fx.tmp);
+    expect(
+      await passCli.run([
+        "submit",
+        wt,
+        "feat/with-preflight-step",
+        "feat: preflight pass",
+        body,
+        "--no-start",
+      ]),
+    ).toBe(0);
+    expect(passCli.out()).not.toContain("PASS declaration");
+    expect(passCli.out()).not.toContain("noisy preflight pass banner");
+    expect(NodeFS.existsSync(seenEvidenceDir)).toBe(false);
+
+    // On fail: emits ONLY FAIL block (no PASS lines) and creates no new job
+    playbookMode = "fail";
+    const failWt = fx.worktree("feat/with-preflight-fail", {
+      "playbook.json": JSON.stringify({ contracts: { size: { maxLines: 500 } } }),
+    });
+    const failCli = makeSubmitCli(fxWrapped, fx.tmp);
+    expect(
+      await failCli.run([
+        "submit",
+        failWt,
+        "feat/with-preflight-fail",
+        "feat: preflight fail",
+        body,
+        "--no-start",
+      ]),
+    ).toBe(1);
+    expect(failCli.out()).toContain("FAIL size: src/big.ts has 610 lines");
+    expect(failCli.out()).toContain("fix: split src/big.ts under 500 lines");
+    expect(failCli.out()).not.toContain("PASS declaration");
+    expect(failCli.out()).not.toContain("PASS fleet");
+  });
+
+  it("refuses unreadable body before committing in preflight --commit", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/pre-body-missing", { "a.txt": "v1\n" });
+    NodeFS.writeFileSync(NodePath.join(wt, "a.txt"), "v2\n");
+    const beforeSha = sh(wt, ["rev-parse", "HEAD"]);
+    const out: string[] = [];
+    const err: string[] = [];
+    expect(
+      await runPreflightSubcommand(
+        fx.root,
+        ["--commit", "should not commit", wt, "missing-body.md"],
+        {
+          stdout: (t) => out.push(t),
+          stderr: (t) => err.push(t),
+          env: { ...process.env },
+          cwd: fx.tmp,
+        },
+        fx.deps,
+      ),
+    ).toBe(1);
+    expect(err.join("")).toContain("body file not readable");
+    expect(sh(wt, ["rev-parse", "HEAD"])).toBe(beforeSha);
+  });
+});
+
+describe("playbook output filtering and owner-approval deferral", () => {
+  it("strips PASS lines and keeps FAIL/UNPROVEN blocks with files and fix hints", () => {
+    const raw = [
+      "PASS declaration: valid",
+      "PASS design: not applicable",
+      "FAIL size: big.ts exceeds 500 lines",
+      "  files: src/big.ts",
+      "  fix: split src/big.ts",
+      "PASS fleet: ok",
+      "UNPROVEN intent: unreadable surface",
+      "  fix: regenerate surface",
+    ].join("\n");
+    const compact = formatPlaybookFailuresOnly(raw);
+    expect(compact).toContain("FAIL size: big.ts exceeds 500 lines");
+    expect(compact).toContain("  files: src/big.ts");
+    expect(compact).toContain("  fix: split src/big.ts");
+    expect(compact).toContain("UNPROVEN intent: unreadable surface");
+    expect(compact).not.toContain("PASS declaration");
+    expect(compact).not.toContain("PASS fleet");
+  });
+
+  it("never defers when UNPROVEN coexists with FAIL ratchet/exceptions", () => {
+    expect(isOwnerApprovablePlaybookFailure("PASS declaration: ok\nFAIL ratchet: loosened\n")).toBe(
+      true,
+    );
+    expect(
+      isOwnerApprovablePlaybookFailure(
+        "FAIL ratchet: loosened\nUNPROVEN intent: missing surface\n",
+      ),
+    ).toBe(false);
+    expect(isOwnerApprovablePlaybookFailure("FAIL ratchet: loosened\nFAIL size: too big\n")).toBe(
+      false,
+    );
   });
 });

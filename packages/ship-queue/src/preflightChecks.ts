@@ -9,11 +9,11 @@ import { extractBaseStepTree } from "./declarationValidation.ts";
 import { gitOut, resolveBaseBranch } from "./gitQueries.ts";
 import { houseSecretScan, runDeclaredSecretScan } from "./houseSecretScan.ts";
 import { houseTrackedJunk } from "./junkGate.ts";
+import { runPlaybookPreflightGate } from "./preflightPlaybook.ts";
 import type { CheckedSubmission } from "./submit.ts";
 import type { ReviewFlags } from "./submitReview.ts";
 import type { ProcessRunner, ShipQueueDeps } from "./types.ts";
 
-const PLAYBOOK_CONTRACTS = ["design", "size", "fleet", "actions", "optimization"];
 const UNMERGED_CODES = new Set(["UU", "AA", "DD", "AU", "UA", "DU", "UD"]);
 
 export interface SubmitAndPreflightFlags {
@@ -79,8 +79,13 @@ export function parseSubmitAndPreflightFlags(
       if (!next) return { ok: false, reason: options.usage };
       if (arg === "--review") file = next;
       else if (arg === "--review-thread") thread = next;
-      else if (arg === "--commit") commitMessage = next;
-      else addPaths.push(next);
+      else if (arg === "--commit") {
+        if (!next.trim())
+          return { ok: false, reason: "--commit requires a non-empty commit message" };
+        commitMessage = next;
+      } else {
+        addPaths.push(next);
+      }
       i += 1;
       continue;
     }
@@ -112,9 +117,6 @@ export function parseSubmitAndPreflightFlags(
     rest.push(arg);
   }
 
-  if (commitMessage !== undefined && !commitMessage.trim()) {
-    return { ok: false, reason: "--commit requires a non-empty commit message" };
-  }
   if (addPaths.length > 0 && commitMessage === undefined) {
     return { ok: false, reason: "--add requires --commit <message>" };
   }
@@ -271,6 +273,7 @@ async function declaredSecretScan(
   decl: ShipDeclaration,
   branch: string,
   tip: string,
+  quietOnPass: boolean,
 ): Promise<boolean> {
   const scratch = NodeFS.mkdtempSync(NodePath.join(safeTmpDir(), "ship-queue-steps-"));
   try {
@@ -311,87 +314,11 @@ async function declaredSecretScan(
       base: checked.baseSha,
       tip,
     });
-    emit(io, scan.output);
+    if (!scan.ok || !quietOnPass) emit(io, scan.output);
     return scan.ok;
   } finally {
     NodeFS.rmSync(scratch, { recursive: true, force: true });
   }
-}
-
-function selectPlaybookContracts(
-  worktree: string,
-  bodyPath: string,
-  mode: "preflight" | "submit",
-): ReadonlyArray<string> {
-  let contracts: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(
-      NodeFS.readFileSync(NodePath.join(worktree, "playbook.json"), "utf8"),
-    );
-    const c = (parsed as { contracts?: unknown } | null)?.contracts;
-    if (c && typeof c === "object" && !Array.isArray(c)) contracts = c as Record<string, unknown>;
-  } catch {
-    return [];
-  }
-  const want = [...PLAYBOOK_CONTRACTS, ...(bodyPath ? ["intent"] : [])];
-  return want.filter((k) => {
-    if (!(k in contracts)) return false;
-    if (mode !== "submit") return true;
-    const spec = contracts[k];
-    if (spec && typeof spec === "object" && !Array.isArray(spec)) {
-      const evidence = (spec as { evidence?: unknown }).evidence;
-      if (typeof evidence === "string" && evidence.trim().length > 0) {
-        // Evidence receipts are emitted by CI in the queue worker; skip missing receipts at submit time.
-        return NodeFS.existsSync(NodePath.join(worktree, evidence));
-      }
-    }
-    return true;
-  });
-}
-
-function isOwnerApprovablePlaybookFailure(output: string): boolean {
-  const lines = output.split("\n").filter((l) => l.startsWith("FAIL "));
-  if (lines.length === 0) return false;
-  return lines.every((l) => l.startsWith("FAIL ratchet:") || l.startsWith("FAIL exceptions:"));
-}
-
-async function playbookCheck(
-  deps: ShipQueueDeps,
-  io: SubcommandIo,
-  worktree: string,
-  baseSha: string,
-  bodyPath: string,
-  mode: "preflight" | "submit",
-): Promise<{ readonly ok: boolean; readonly exitCode: number }> {
-  const selected = selectPlaybookContracts(worktree, bodyPath, mode);
-  if (selected.length === 0) {
-    return { ok: true, exitCode: 0 };
-  }
-  const args = ["-C", worktree, "check", ...selected, "--ship"];
-  if (bodyPath) args.push("--pr-body", bodyPath);
-  let res;
-  try {
-    res = await deps.run({
-      command: "playbook",
-      args,
-      cwd: worktree,
-      env: { SHIP_QUEUE_ONTO: baseSha },
-    });
-  } catch {
-    io.stderr("ship-queue: playbook is not installed on this host\n");
-    return { ok: false, exitCode: 1 };
-  }
-  const combined = `${res.stdout}\n${res.stderr}`;
-  if (mode === "submit" && res.exitCode !== 0 && isOwnerApprovablePlaybookFailure(combined)) {
-    emit(
-      io,
-      "ship-queue: playbook ratchet/exception diff will request owner approval in the queue worker",
-    );
-    return { ok: true, exitCode: 0 };
-  }
-  if (res.stdout) io.stdout(res.stdout);
-  if (res.stderr) io.stderr(res.stderr);
-  return { ok: res.exitCode === 0, exitCode: res.exitCode };
 }
 
 export async function runLocalPreflightGates(
@@ -403,6 +330,7 @@ export async function runLocalPreflightGates(
   mode: "preflight" | "submit" = "preflight",
 ): Promise<{ readonly ok: boolean; readonly exitCode: number }> {
   const { worktree, baseSha, decl, headSha: tip } = checked;
+  const quietOnPass = mode === "submit";
   if (!baseSha) {
     io.stderr(`ship-queue: cannot resolve the base of ${worktree}\n`);
     return { ok: false, exitCode: 1 };
@@ -417,18 +345,26 @@ export async function runLocalPreflightGates(
   if (mode === "submit" && secret.allowlistBlocked) {
     emit(io, "ship-queue: allowlist diff will request owner approval in the queue worker");
   } else {
-    emit(io, secret.output);
+    if (!secret.ok || !quietOnPass) emit(io, secret.output);
     if (!secret.ok) return { ok: false, exitCode: 1 };
   }
   if (decl?.secretScan.trim()) {
-    const ok = await declaredSecretScan(deps, io, checked, decl, branch, tip);
+    const ok = await declaredSecretScan(deps, io, checked, decl, branch, tip, quietOnPass);
     if (!ok) return { ok: false, exitCode: 1 };
   }
   const junk = await houseTrackedJunk(deps.run, worktree, baseSha, tip, decl?.junkAllow ?? []);
-  emit(io, junk.output);
+  if (!junk.ok || !quietOnPass) emit(io, junk.output);
   if (!junk.ok) return { ok: false, exitCode: 1 };
   if (NodeFS.existsSync(NodePath.join(worktree, "playbook.json"))) {
-    return playbookCheck(deps, io, worktree, baseSha, bodyPath, mode);
+    return runPlaybookPreflightGate({
+      deps,
+      io,
+      checked,
+      branch,
+      bodyPath,
+      mode,
+      safeTmpDir,
+    });
   }
   return { ok: true, exitCode: 0 };
 }
