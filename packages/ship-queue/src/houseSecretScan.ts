@@ -91,7 +91,8 @@ export async function withGitleaksConfig<T>(
   fn: (confPath: string, tempDir: string) => Promise<T>,
   ignoreText?: string,
 ): Promise<T> {
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "house-gitleaks-"));
+  const tmpBase = NodeFS.existsSync(NodeOS.tmpdir()) ? NodeOS.tmpdir() : "/tmp";
+  const dir = NodeFS.mkdtempSync(NodePath.join(tmpBase, "house-gitleaks-"));
   const confPath = NodePath.join(dir, "gitleaks.toml");
   NodeFS.writeFileSync(confPath, conf, { mode: 0o600 });
   if (ignoreText && ignoreText.length > 0) {
