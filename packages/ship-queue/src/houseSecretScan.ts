@@ -85,14 +85,23 @@ export async function resolveHouseGitleaksIgnore(
   return res.exitCode === 0 && res.stdout.length > 0 ? res.stdout : undefined;
 }
 
+function safeTmpDir(): string {
+  const cand = NodeOS.tmpdir();
+  try {
+    if (NodeFS.statSync(cand).isDirectory()) return cand;
+  } catch {
+    // Fall back to /tmp when TMPDIR points at a vanished directory.
+  }
+  return "/tmp";
+}
+
 /** Writes `conf` (and optional `ignoreText`) to a private temp dir for the duration of `fn`. */
 export async function withGitleaksConfig<T>(
   conf: string,
   fn: (confPath: string, tempDir: string) => Promise<T>,
   ignoreText?: string,
 ): Promise<T> {
-  const tmpBase = NodeFS.existsSync(NodeOS.tmpdir()) ? NodeOS.tmpdir() : "/tmp";
-  const dir = NodeFS.mkdtempSync(NodePath.join(tmpBase, "house-gitleaks-"));
+  const dir = NodeFS.mkdtempSync(NodePath.join(safeTmpDir(), "house-gitleaks-"));
   const confPath = NodePath.join(dir, "gitleaks.toml");
   NodeFS.writeFileSync(confPath, conf, { mode: 0o600 });
   if (ignoreText && ignoreText.length > 0) {
@@ -176,6 +185,7 @@ export async function runGitleaksGitRange(input: {
 export interface HouseVerdict {
   readonly ok: boolean;
   readonly output: string;
+  readonly allowlistBlocked?: boolean | undefined;
 }
 
 /**
@@ -209,9 +219,11 @@ export async function houseSecretScan(
   }
   const changed = changedRes.stdout.split("\n").filter((l) => l.length > 0);
   if (changed.length > 0 && !allowlistOk) {
-    return fail(
-      `house secret-scan: this job changes the scanner's allowlist (${changed.join(" ")}); that is the owner's to approve: submit it with HOST_GUARD_OVERRIDE="<why, in words>" (opens the T3 approval prompt in T3 Code, or run from a terminal)`,
-    );
+    return {
+      ok: false,
+      allowlistBlocked: true,
+      output: `house secret-scan: this job changes the scanner's allowlist (${changed.join(" ")}); that is the owner's to approve: submit it with HOST_GUARD_OVERRIDE="<why, in words>" (opens the T3 approval prompt in T3 Code, or run from a terminal)`,
+    };
   }
   let res: ProcessResult;
   try {

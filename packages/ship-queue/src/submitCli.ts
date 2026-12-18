@@ -12,12 +12,12 @@ import {
   runLocalPreflightGates,
   stageAndCommitWorktree,
 } from "./preflightChecks.ts";
-import { checkSubmission, submitJob } from "./submit.ts";
+import { bodyProblem, checkSubmission, submitJob } from "./submit.ts";
 import { findReviewLog } from "./submitReview.ts";
 import type { ShipQueueDeps } from "./types.ts";
 
 const SUBMIT_USAGE =
-  "usage: submit [--review REVIEWFILE] [--review-thread THREAD_ID] [--commit MSG] [--add PATH]... [--skip-preflight] WORKTREE BRANCH TITLE BODYFILE [--no-start]";
+  "usage: submit [--review REVIEWFILE] [--review-thread THREAD_ID] [--commit MSG] [--add PATH]... [--skip-preflight] [--no-start] WORKTREE BRANCH TITLE BODYFILE";
 
 export async function runSubmitCli(input: {
   readonly root: string;
@@ -36,8 +36,12 @@ export async function runSubmitCli(input: {
     io.stderr(`ship-queue: refused: ${parsed.reason}\n`);
     return 64;
   }
-  const [worktree, branch, title, bodyFile] = parsed.rest;
-  if (!worktree || !branch || title === undefined || !bodyFile) {
+  if (parsed.rest.length !== 4) {
+    io.stderr(usage);
+    return 64;
+  }
+  const [worktree, branch, title, bodyFile] = parsed.rest as [string, string, string, string];
+  if (!worktree || !branch || !bodyFile) {
     io.stderr(usage);
     return 64;
   }
@@ -48,6 +52,15 @@ export async function runSubmitCli(input: {
     body = NodeFS.readFileSync(resolvedBodyPath, "utf8");
   } catch {
     io.stderr(`ship-queue: refused: body file not readable: ${bodyFile}\n`);
+    return 1;
+  }
+  if (!title.trim()) {
+    io.stderr("ship-queue: refused: title is empty\n");
+    return 1;
+  }
+  const bodyWhy = bodyProblem(body);
+  if (bodyWhy) {
+    io.stderr(`ship-queue: refused: ${bodyWhy}\n`);
     return 1;
   }
   if (parsed.flags.commitMessage) {
@@ -77,6 +90,7 @@ export async function runSubmitCli(input: {
     const checked = await checkSubmission(deps, {
       worktree: resolvedWorktree,
       branch,
+      title,
       body,
     });
     if (!checked.ok) {
@@ -106,7 +120,7 @@ export async function runSubmitCli(input: {
       io.stderr(`ship-queue: refused: ${reviewCheck.why}\n`);
       return 1;
     }
-    const gatesOk = await runLocalPreflightGates(
+    const gates = await runLocalPreflightGates(
       deps,
       io,
       checked.value,
@@ -114,7 +128,7 @@ export async function runSubmitCli(input: {
       resolvedBodyPath,
       "submit",
     );
-    if (!gatesOk) return 1;
+    if (!gates.ok) return gates.exitCode || 1;
   }
   const res = await submitJob(deps, {
     worktree: resolvedWorktree,

@@ -213,4 +213,126 @@ describe("one-shot ship-queue submit", () => {
     expect(await runPreflightSubcommand(fx.root, ["--commit", "chore: noop"], io, fx.deps)).toBe(0);
     expect(sh(wt, ["rev-parse", "HEAD"])).toBe(shaAfterFirst);
   });
+
+  it("refuses --commit on a primary checkout, on main, or with invalid body without mutating index", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/protect-index", { "a.txt": "v1\n" });
+    NodeFS.writeFileSync(NodePath.join(wt, "a.txt"), "v2\n");
+    NodeFS.writeFileSync(NodePath.join(wt, "stray.txt"), "untracked\n");
+    const body = writeReviewedBody(fx.tmp);
+
+    // Untracked file refusal leaves index untouched (a.txt still unstaged)
+    const blocked = makeSubmitCli(fx, fx.tmp);
+    expect(
+      await blocked.run([
+        "submit",
+        "--commit",
+        "feat: blocked",
+        wt,
+        "feat/protect-index",
+        "feat: blocked",
+        body,
+        "--no-start",
+      ]),
+    ).toBe(1);
+    expect(sh(wt, ["diff", "--cached", "--name-only"])).toBe("");
+
+    // Primary checkout refusal on preflight --commit
+    NodeFS.writeFileSync(NodePath.join(fx.primary, "README.md"), "# edited\n");
+    const primaryOut: string[] = [];
+    const primaryErr: string[] = [];
+    const primaryIo = {
+      stdout: (t: string) => primaryOut.push(t),
+      stderr: (t: string) => primaryErr.push(t),
+      env: { ...process.env },
+      cwd: fx.primary,
+    };
+    expect(
+      await runPreflightSubcommand(fx.root, ["--commit", "bad primary commit"], primaryIo, fx.deps),
+    ).toBe(1);
+    expect(primaryErr.join("")).toContain("refusing --commit in primary checkout");
+
+    // Bad body refuses BEFORE creating a commit
+    NodeFS.unlinkSync(NodePath.join(wt, "stray.txt"));
+    const badBody = NodePath.join(fx.tmp, "bad-body.md");
+    NodeFS.writeFileSync(badBody, "no closing issue\n");
+    const beforeSha = sh(wt, ["rev-parse", "HEAD"]);
+    const badCli = makeSubmitCli(fx, fx.tmp);
+    expect(
+      await badCli.run([
+        "submit",
+        "--commit",
+        "should not commit",
+        wt,
+        "feat/protect-index",
+        "feat: bad body",
+        badBody,
+        "--no-start",
+      ]),
+    ).toBe(1);
+    expect(sh(wt, ["rev-parse", "HEAD"])).toBe(beforeSha);
+  });
+
+  it("refuses trailing option typos and extra positionals, preserves '--' title, and keeps review gate under --skip-preflight", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/cli-strict", { "a.txt": "v1\n" });
+    const body = writeReviewedBody(fx.tmp);
+
+    const typo = makeSubmitCli(fx, fx.tmp);
+    expect(await typo.run(["submit", wt, "feat/cli-strict", "t", body, "--no-strt"])).toBe(64);
+    expect(listJobIds(fx.root)).toEqual([]);
+
+    const extra = makeSubmitCli(fx, fx.tmp);
+    expect(await extra.run(["submit", wt, "feat/cli-strict", "t", body, "extra-arg"])).toBe(64);
+
+    // --skip-preflight still enforces review gate
+    const noRevBody = NodePath.join(fx.tmp, "norev.md");
+    NodeFS.writeFileSync(noRevBody, "Closes #956\n");
+    const noRev = makeSubmitCli(fx, fx.tmp);
+    expect(
+      await noRev.run([
+        "submit",
+        "--skip-preflight",
+        wt,
+        "feat/cli-strict",
+        "--",
+        noRevBody,
+        "--no-start",
+      ]),
+    ).toBe(1);
+    expect(noRev.err()).toContain("missing required adversarial code review log");
+
+    // Positional title "--" is accepted and not swallowed
+    const dashTitle = makeSubmitCli(fx, fx.tmp);
+    expect(await dashTitle.run(["submit", wt, "feat/cli-strict", "--", body, "--no-start"])).toBe(
+      0,
+    );
+    const ids = listJobIds(fx.root);
+    expect(ids).toHaveLength(1);
+    expect(readJob(fx.root, ids[0]!)?.title).toBe("--");
+  });
+
+  it("skips ungenerated CI-evidence playbook contracts during submit while enforcing them in preflight", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/pb-evidence", {
+      "playbook.json": JSON.stringify(
+        {
+          contracts: {
+            size: { evidence: ".playbook/evidence/size.json", maxLines: 500 },
+            fleet: { evidence: ".playbook/evidence/fleet.json", file: "fleet-shape.json" },
+          },
+        },
+        null,
+        2,
+      ),
+    });
+    const body = writeReviewedBody(fx.tmp);
+
+    // In submit mode, missing CI evidence receipts are deferred to the queue worker (never invokes playbook with empty contract list)
+    const ok = makeSubmitCli(fx, fx.tmp);
+    expect(
+      await ok.run(["submit", wt, "feat/pb-evidence", "feat: playbook repo", body, "--no-start"]),
+    ).toBe(0);
+    expect(listJobIds(fx.root)).toHaveLength(1);
+  });
 });

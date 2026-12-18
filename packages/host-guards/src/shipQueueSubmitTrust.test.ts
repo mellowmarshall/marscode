@@ -135,6 +135,37 @@ describe("isTrustedShipQueueSubmit", () => {
         805: submit({
           argv: ["node", LINK_SCRIPT, "submit", "--review=r.md", "--no-start", "wt", "feat/74"],
         }),
+        806: submit({
+          argv: [
+            "node",
+            LINK_SCRIPT,
+            "submit",
+            "--commit",
+            "feat: one-shot",
+            "--add",
+            "src/a.ts",
+            "--add=src/b.ts",
+            "--skip-preflight",
+            "wt",
+            "feat/74",
+            "t",
+            "b.md",
+            "--no-start",
+          ],
+        }),
+        807: submit({
+          argv: [
+            "node",
+            LINK_SCRIPT,
+            "submit",
+            "--commit=feat: eq",
+            "--review-thread=t",
+            "wt",
+            "feat/74",
+            "t",
+            "b.md",
+          ],
+        }),
         // Probes: any other node, an agent-writable copy of the script, flags, or another shape.
         810: submit({ exe: "/usr/bin/node" }),
         811: submit({
@@ -169,17 +200,23 @@ describe("isTrustedShipQueueSubmit", () => {
         828: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review", "", "wt", "feat/74"] }),
         829: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review=", "wt", "feat/74"] }),
         830: submit({ argv: ["node", LINK_SCRIPT, "submit", "--review-thread=", "wt", "feat/74"] }),
+        831: submit({ argv: ["node", LINK_SCRIPT, "submit", "--add", "a.ts", "wt", "feat/74"] }),
+        832: submit({ argv: ["node", LINK_SCRIPT, "submit", "--commit=", "wt", "feat/74"] }),
+        833: submit({ argv: ["node", LINK_SCRIPT, "submit", "--commit", "   ", "wt", "feat/74"] }),
+        834: submit({
+          argv: ["node", LINK_SCRIPT, "submit", "wt", "feat/74", "t", "b.md", "--no-strt"],
+        }),
       },
     });
     expect(isTrustedShipQueueSubmit(800, input, fs)).toBe(true);
     expect(isTrustedShipQueueSubmit(801, input, fs)).toBe(true);
     expect(isTrustedShipQueueSubmit(802, input, fs)).toBe(true);
-    for (const pid of [803, 804, 805]) {
+    for (const pid of [803, 804, 805, 806, 807]) {
       expect(isTrustedShipQueueSubmit(pid, input, fs), String(pid)).toBe(true);
     }
     for (const pid of [
       810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828,
-      829, 830, 999,
+      829, 830, 831, 832, 833, 834, 999,
     ]) {
       expect(isTrustedShipQueueSubmit(pid, input, fs), String(pid)).toBe(false);
     }

@@ -97,8 +97,15 @@ export async function runPreflightSubcommand(
     if (!review.ok) return refuse(io, review.why || "missing adversarial code review log");
   }
 
-  const gatesOk = await runLocalPreflightGates(deps, io, checked.value, branch, bodyPath);
-  if (!gatesOk) return 1;
+  const gates = await runLocalPreflightGates(
+    deps,
+    io,
+    checked.value,
+    branch,
+    bodyPath,
+    "preflight",
+  );
+  if (!gates.ok) return gates.exitCode || 1;
   io.stdout(
     `preflight ok: ${decl?.repo || checked.value.repo} ${branch} (${baseSha.slice(0, 12)}..${tip.slice(0, 12)})\n`,
   );

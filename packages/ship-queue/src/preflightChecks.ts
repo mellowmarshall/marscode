@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
-import { gitOut } from "./gitQueries.ts";
+import { gitOut, resolveBaseBranch } from "./gitQueries.ts";
 import { houseSecretScan, runDeclaredSecretScan } from "./houseSecretScan.ts";
 import { houseTrackedJunk } from "./junkGate.ts";
 import type { CheckedSubmission } from "./submit.ts";
@@ -14,6 +14,7 @@ import type { ReviewFlags } from "./submitReview.ts";
 import type { ProcessRunner, ShipQueueDeps } from "./types.ts";
 
 const PLAYBOOK_CONTRACTS = ["design", "size", "fleet", "actions", "optimization"];
+const UNMERGED_CODES = new Set(["UU", "AA", "DD", "AU", "UA", "DU", "UD"]);
 
 export interface SubmitAndPreflightFlags {
   readonly review: ReviewFlags;
@@ -53,10 +54,6 @@ export function parseSubmitAndPreflightFlags(
       rest.push(arg);
       continue;
     }
-    if (arg === "--") {
-      positionalOnly = true;
-      continue;
-    }
     if (arg === "--no-start" && options.verb === "submit") {
       noStart = true;
       continue;
@@ -66,7 +63,15 @@ export function parseSubmitAndPreflightFlags(
       continue;
     }
     if (rest.length > 0) {
+      const maxPos = options.verb === "submit" ? 4 : 2;
+      if (rest.length >= maxPos && arg.startsWith("-")) {
+        return { ok: false, reason: `unknown ${options.verb} option: ${arg} (${options.usage})` };
+      }
       rest.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      positionalOnly = true;
       continue;
     }
     if (arg === "--review" || arg === "--review-thread" || arg === "--commit" || arg === "--add") {
@@ -131,6 +136,31 @@ export type StageCommitResult =
   | { readonly ok: true; readonly committed: boolean; readonly sha?: string | undefined }
   | { readonly ok: false; readonly reason: string };
 
+async function readPorcelainEntries(
+  run: ProcessRunner,
+  worktree: string,
+): Promise<{ readonly ok: true; readonly lines: ReadonlyArray<string> } | { readonly ok: false }> {
+  const res = await run({
+    command: "git",
+    args: ["status", "--porcelain", "--untracked-files=all"],
+    cwd: worktree,
+  });
+  if (res.exitCode !== 0) return { ok: false };
+  const lines = res.stdout.split("\n").filter((line) => line.length > 0);
+  return { ok: true, lines };
+}
+
+function formatUntrackedRefusal(lines: ReadonlyArray<string>): string | null {
+  const untracked = lines
+    .filter((line) => line.startsWith("?? "))
+    .map((line) => line.slice(3).trim())
+    .filter(Boolean);
+  if (untracked.length === 0) return null;
+  const preview = untracked.slice(0, 5).join(", ");
+  const extra = untracked.length > 5 ? ` (+${untracked.length - 5} more)` : "";
+  return `untracked files remain in worktree (${preview}${extra}); pass --add <path> to include them or remove/ignore them`;
+}
+
 export async function stageAndCommitWorktree(
   run: ProcessRunner,
   worktree: string,
@@ -138,8 +168,18 @@ export async function stageAndCommitWorktree(
   addPaths: ReadonlyArray<string>,
   expectedBranch?: string,
 ): Promise<StageCommitResult> {
-  if (!NodeFS.existsSync(NodePath.join(worktree, ".git"))) {
+  const dotGit = NodePath.join(worktree, ".git");
+  let isLinkedWorktree = false;
+  try {
+    isLinkedWorktree = NodeFS.statSync(dotGit).isFile();
+  } catch {
     return { ok: false, reason: `not a git checkout: ${worktree}` };
+  }
+  if (!isLinkedWorktree) {
+    return {
+      ok: false,
+      reason: `refusing --commit in primary checkout ${worktree}; use a linked worktree`,
+    };
   }
   const branch = await gitOut(run, worktree, ["symbolic-ref", "--short", "-q", "HEAD"]);
   if (!branch) {
@@ -151,38 +191,43 @@ export async function stageAndCommitWorktree(
       reason: `worktree ${worktree} is on branch ${branch}, not ${expectedBranch}`,
     };
   }
-  const initialStatus = await gitOut(run, worktree, ["status", "--porcelain"]);
-  if (initialStatus === null) {
+  const baseBranch = await resolveBaseBranch(run, worktree, "origin");
+  if (branch === "main" || branch === "master" || branch === baseBranch) {
+    return { ok: false, reason: `refusing --commit on base branch ${branch}` };
+  }
+
+  const initial = await readPorcelainEntries(run, worktree);
+  if (!initial.ok) {
     return { ok: false, reason: `could not inspect git status in ${worktree}` };
   }
-  if (!initialStatus.trim()) {
+  if (initial.lines.length === 0) {
     return { ok: true, committed: false };
   }
-  if (addPaths.length > 0) {
+  const unmerged = initial.lines.filter((line) => UNMERGED_CODES.has(line.slice(0, 2)));
+  if (unmerged.length > 0) {
+    return { ok: false, reason: `unresolved merge conflicts remain in ${worktree}` };
+  }
+  if (addPaths.length === 0) {
+    const untrackedWhy = formatUntrackedRefusal(initial.lines);
+    if (untrackedWhy) return { ok: false, reason: untrackedWhy };
+  } else {
     const addRes = await run({ command: "git", args: ["add", "--", ...addPaths], cwd: worktree });
     if (addRes.exitCode !== 0) {
       const msg = (addRes.stderr || addRes.stdout).trim() || "git add failed";
       return { ok: false, reason: `--add failed: ${msg}` };
     }
+    const afterAdd = await readPorcelainEntries(run, worktree);
+    if (!afterAdd.ok) {
+      return { ok: false, reason: `could not inspect git status in ${worktree}` };
+    }
+    const untrackedWhy = formatUntrackedRefusal(afterAdd.lines);
+    if (untrackedWhy) return { ok: false, reason: untrackedWhy };
   }
+
   const trackedRes = await run({ command: "git", args: ["add", "-u"], cwd: worktree });
   if (trackedRes.exitCode !== 0) {
     const msg = (trackedRes.stderr || trackedRes.stdout).trim() || "git add -u failed";
     return { ok: false, reason: msg };
-  }
-  const afterStatus = (await gitOut(run, worktree, ["status", "--porcelain"])) ?? "";
-  const untracked = afterStatus
-    .split("\n")
-    .filter((line) => line.startsWith("?? "))
-    .map((line) => line.slice(3).trim())
-    .filter(Boolean);
-  if (untracked.length > 0) {
-    const preview = untracked.slice(0, 5).join(", ");
-    const extra = untracked.length > 5 ? ` (+${untracked.length - 5} more)` : "";
-    return {
-      ok: false,
-      reason: `untracked files remain in worktree (${preview}${extra}); pass --add <path> to include them or remove/ignore them`,
-    };
   }
   const cachedDiff = await run({
     command: "git",
@@ -205,6 +250,16 @@ export async function stageAndCommitWorktree(
   return { ok: true, committed: true, sha };
 }
 
+function safeTmpDir(): string {
+  const cand = NodeOS.tmpdir();
+  try {
+    if (NodeFS.statSync(cand).isDirectory()) return cand;
+  } catch {
+    // Fall back to /tmp when TMPDIR points at a vanished directory.
+  }
+  return "/tmp";
+}
+
 function emit(io: SubcommandIo, text: string): void {
   if (text) io.stdout(`${text.replace(/\n+$/, "")}\n`);
 }
@@ -217,8 +272,7 @@ async function declaredSecretScan(
   branch: string,
   tip: string,
 ): Promise<boolean> {
-  const tmpBase = NodeFS.existsSync(NodeOS.tmpdir()) ? NodeOS.tmpdir() : "/tmp";
-  const scratch = NodeFS.mkdtempSync(NodePath.join(tmpBase, "ship-queue-steps-"));
+  const scratch = NodeFS.mkdtempSync(NodePath.join(safeTmpDir(), "ship-queue-steps-"));
   try {
     const stepTree = NodePath.join(scratch, "base");
     const extracted = await extractBaseStepTree({
@@ -264,13 +318,11 @@ async function declaredSecretScan(
   }
 }
 
-async function playbookCheck(
-  deps: ShipQueueDeps,
-  io: SubcommandIo,
+function selectPlaybookContracts(
   worktree: string,
-  baseSha: string,
   bodyPath: string,
-): Promise<boolean> {
+  mode: "preflight" | "submit",
+): ReadonlyArray<string> {
   let contracts: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(
@@ -279,10 +331,43 @@ async function playbookCheck(
     const c = (parsed as { contracts?: unknown } | null)?.contracts;
     if (c && typeof c === "object" && !Array.isArray(c)) contracts = c as Record<string, unknown>;
   } catch {
-    contracts = {};
+    return [];
   }
   const want = [...PLAYBOOK_CONTRACTS, ...(bodyPath ? ["intent"] : [])];
-  const args = ["-C", worktree, "check", ...want.filter((k) => k in contracts), "--ship"];
+  return want.filter((k) => {
+    if (!(k in contracts)) return false;
+    if (mode !== "submit") return true;
+    const spec = contracts[k];
+    if (spec && typeof spec === "object" && !Array.isArray(spec)) {
+      const evidence = (spec as { evidence?: unknown }).evidence;
+      if (typeof evidence === "string" && evidence.trim().length > 0) {
+        // Evidence receipts are emitted by CI in the queue worker; skip missing receipts at submit time.
+        return NodeFS.existsSync(NodePath.join(worktree, evidence));
+      }
+    }
+    return true;
+  });
+}
+
+function isOwnerApprovablePlaybookFailure(output: string): boolean {
+  const lines = output.split("\n").filter((l) => l.startsWith("FAIL "));
+  if (lines.length === 0) return false;
+  return lines.every((l) => l.startsWith("FAIL ratchet:") || l.startsWith("FAIL exceptions:"));
+}
+
+async function playbookCheck(
+  deps: ShipQueueDeps,
+  io: SubcommandIo,
+  worktree: string,
+  baseSha: string,
+  bodyPath: string,
+  mode: "preflight" | "submit",
+): Promise<{ readonly ok: boolean; readonly exitCode: number }> {
+  const selected = selectPlaybookContracts(worktree, bodyPath, mode);
+  if (selected.length === 0) {
+    return { ok: true, exitCode: 0 };
+  }
+  const args = ["-C", worktree, "check", ...selected, "--ship"];
   if (bodyPath) args.push("--pr-body", bodyPath);
   let res;
   try {
@@ -294,11 +379,19 @@ async function playbookCheck(
     });
   } catch {
     io.stderr("ship-queue: playbook is not installed on this host\n");
-    return false;
+    return { ok: false, exitCode: 1 };
+  }
+  const combined = `${res.stdout}\n${res.stderr}`;
+  if (mode === "submit" && res.exitCode !== 0 && isOwnerApprovablePlaybookFailure(combined)) {
+    emit(
+      io,
+      "ship-queue: playbook ratchet/exception diff will request owner approval in the queue worker",
+    );
+    return { ok: true, exitCode: 0 };
   }
   if (res.stdout) io.stdout(res.stdout);
   if (res.stderr) io.stderr(res.stderr);
-  return res.exitCode === 0;
+  return { ok: res.exitCode === 0, exitCode: res.exitCode };
 }
 
 export async function runLocalPreflightGates(
@@ -308,11 +401,11 @@ export async function runLocalPreflightGates(
   branch: string,
   bodyPath: string,
   mode: "preflight" | "submit" = "preflight",
-): Promise<boolean> {
+): Promise<{ readonly ok: boolean; readonly exitCode: number }> {
   const { worktree, baseSha, decl, headSha: tip } = checked;
   if (!baseSha) {
     io.stderr(`ship-queue: cannot resolve the base of ${worktree}\n`);
-    return false;
+    return { ok: false, exitCode: 1 };
   }
   const secret = await houseSecretScan(
     deps.run,
@@ -321,26 +414,21 @@ export async function runLocalPreflightGates(
     tip,
     Boolean(io.env.SHIP_QUEUE_ALLOWLIST_OK),
   );
-  const allowlistDeferred =
-    mode === "submit" &&
-    !secret.ok &&
-    secret.output.includes("this job changes the scanner's allowlist");
-  if (allowlistDeferred) {
+  if (mode === "submit" && secret.allowlistBlocked) {
     emit(io, "ship-queue: allowlist diff will request owner approval in the queue worker");
   } else {
     emit(io, secret.output);
-    if (!secret.ok) return false;
+    if (!secret.ok) return { ok: false, exitCode: 1 };
   }
   if (decl?.secretScan.trim()) {
     const ok = await declaredSecretScan(deps, io, checked, decl, branch, tip);
-    if (!ok) return false;
+    if (!ok) return { ok: false, exitCode: 1 };
   }
   const junk = await houseTrackedJunk(deps.run, worktree, baseSha, tip, decl?.junkAllow ?? []);
   emit(io, junk.output);
-  if (!junk.ok) return false;
+  if (!junk.ok) return { ok: false, exitCode: 1 };
   if (NodeFS.existsSync(NodePath.join(worktree, "playbook.json"))) {
-    const ok = await playbookCheck(deps, io, worktree, baseSha, bodyPath);
-    if (!ok) return false;
+    return playbookCheck(deps, io, worktree, baseSha, bodyPath, mode);
   }
-  return true;
+  return { ok: true, exitCode: 0 };
 }
