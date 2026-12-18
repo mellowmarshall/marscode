@@ -45,7 +45,7 @@ const LINUX_IGNORED_MOUNT_PREFIXES = [
   "/var/snap",
 ] as const;
 
-const unescapeMountField = (value: string) =>
+export const unescapeMountField = (value: string) =>
   value.replace(/\\([0-7]{3})/g, (_, oct: string) => String.fromCharCode(Number.parseInt(oct, 8)));
 
 const normalizePosixPath = (path: string) =>

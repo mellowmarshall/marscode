@@ -160,9 +160,9 @@ describe("htmlRenderTheme", () => {
 
   it("zooms the whole page and sizes text from the theme in the base sheet", () => {
     const injected = injectHtmlRenderBootstrap("<p>x</p>");
-    expect(injected).toContain("zoom:var(--t3-scale,1)");
-    expect(injected).toContain("font-size:var(--font-size-base,15px)");
-    expect(injected).toContain(":where(code,kbd,pre,samp){font-size:var(--font-size-code,.92em)}");
+    expect(injected).toContain("zoom:var(--t3-scale, 1)");
+    expect(injected).toContain("font-size:var(--font-size-base, 15px)");
+    expect(injected).toContain(":where(code,kbd,pre,samp){font-size:var(--font-size-code, .92em)}");
     expect(injected).not.toContain("font-size:14px");
   });
 });

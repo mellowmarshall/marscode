@@ -22,6 +22,7 @@
     "readme:media": "node scripts/readme-media.ts",
     "primitives": "node packages/playbook/src/bin.ts primitives",
     "primitives:check": "node packages/playbook/src/bin.ts primitives --check",
+    "html-render:generate": "node scripts/generate-html-render.ts",
     "i18n:check": "node scripts/i18n-check.ts",
     "licenses:sync": "node scripts/sync-third-party-license-notices.ts",
     "icons:export:android": "node scripts/export-android-icons.ts",

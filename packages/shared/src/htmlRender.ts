@@ -5,22 +5,27 @@ import {
   type ThemeColors,
 } from "./themePalettes.ts";
 import { GENERIC_MIME_TYPES } from "./image.ts";
-import { graphemeCutIndex } from "./String.ts";
 import {
-  CONTAIN_SCROLL_FRAGMENT_KEY,
-  FILE_PREVIEW_RESTORE_SCROLL_METHOD,
-  FILE_PREVIEW_SCROLL_METHOD,
-  FILE_PREVIEW_SCROLL_RESTORED_METHOD,
   HOST_CONTEXT_CHANGED_METHOD,
+  OPEN_LINK_METHOD,
+  SIZE_CHANGED_METHOD,
+  SHORTCUTS_METHOD,
   KEY_DOWN_METHOD,
   OPEN_IMAGE_METHOD,
-  OPEN_LINK_METHOD,
-  SHORTCUTS_METHOD,
-  SIZE_CHANGED_METHOD,
   THEME_FRAGMENT_KEY,
-  blankNonMarkup,
-  bootstrapMarkup,
-} from "./htmlRenderBootstrap.ts";
+  CONTAIN_SCROLL_FRAGMENT_KEY,
+  FILE_PREVIEW_SCROLL_METHOD,
+  FILE_PREVIEW_RESTORE_SCROLL_METHOD,
+  FILE_PREVIEW_SCROLL_RESTORED_METHOD,
+} from "./htmlRender/protocol.ts";
+import {
+  base as baseCss,
+  bootstrap,
+  escape,
+  nativeOpenImage,
+  filePreviewScroll,
+} from "./htmlRender/assets.generated.ts";
+import { graphemeCutIndex } from "./String.ts";
 
 export const HTML_RENDER_TOOL_NAME = "html_render";
 export const HTML_RENDER_MIN_HEIGHT = 80;
@@ -117,12 +122,7 @@ export function htmlRenderFrameHeight(
   width: number,
   contentHeight?: number,
 ) {
-  if (contentHeight !== undefined) {
-    return Math.min(
-      HTML_RENDER_MAX_FIT_HEIGHT,
-      Math.max(HTML_RENDER_MIN_HEIGHT, Math.ceil(contentHeight)),
-    );
-  }
+  if (contentHeight !== undefined) return fitHtmlRenderHeight(contentHeight);
   const heights = reference.heights;
   if (heights === undefined || heights.length === 0) {
     return clampHtmlRenderHeight(reference.height);
@@ -133,6 +133,9 @@ export function htmlRenderFrameHeight(
       : HTML_RENDER_MAX_HEIGHT;
   return clampHtmlRenderHeight(Math.min(cap, measuredHeight(heights, width)));
 }
+
+const fitHtmlRenderHeight = (contentHeight: number) =>
+  Math.min(HTML_RENDER_MAX_FIT_HEIGHT, Math.max(HTML_RENDER_MIN_HEIGHT, Math.ceil(contentHeight)));
 
 export function htmlRenderFileName(title: string) {
   const name = title
@@ -323,35 +326,7 @@ export const HTML_RENDER_LAYOUT_GUIDE = [
 export const HTML_RENDER_FULLSCREEN_PARAM = "t3-fullscreen";
 
 // Served with the fullscreen document so previously published pages get the bridge too.
-export const HTML_RENDER_ESCAPE_SCRIPT = `<script>
-if (window.parent !== window) {
-  window.addEventListener("keydown", (event) => {
-    if (!event.isTrusted || event.key !== "Escape" || event.isComposing || event.repeat ||
-        document.fullscreenElement || document.querySelector(":modal")) return;
-    // Register during capture to run after the page's existing bubble listeners.
-    const forward = (bubbled) => {
-      if (bubbled !== event || event.defaultPrevented || event.cancelBubble) return;
-      window.parent.postMessage({
-        jsonrpc: "2.0",
-        method: ${JSON.stringify(KEY_DOWN_METHOD)},
-        params: { key: event.key, code: event.code },
-      }, "*");
-    };
-    window.addEventListener("keydown", forward);
-    setTimeout(() => window.removeEventListener("keydown", forward));
-  }, true);
-}
-</script>`;
-
-// Opacity-zero layers still receive clicks (e.g. stacked cross-fade galleries); resolve the visible target in capture before page handlers mutate styles, then open after bubble if unhandled.
-const openImageListener = (post: (message: string) => string) =>
-  `window.addEventListener("click",function(e){var t=e.composedPath()[0],u,a,b,h=function(n){for(;n&&n.nodeType===1;n=n.parentElement||(n.getRootNode&&n.getRootNode().host))if(parseFloat(getComputedStyle(n).opacity)===0)return true;return false;};if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!t||t.nodeType!==1||t.closest("a[href],button"))return;if(h(t)){if(t.closest("input,select,textarea,label")||(!e.detail&&!e.clientX&&!e.clientY))return;var r=t.getRootNode&&t.getRootNode().elementsFromPoint?t.getRootNode():document,f=function(d){return d.elementsFromPoint?d.elementsFromPoint(e.clientX,e.clientY).find(function(n){return !h(n);}):null;};t=f(r)||(r!==document?f(document):null);}if(!t||t.tagName!=="IMG"||t.closest("a[href],button"))return;u=t.currentSrc||t.src;if(!u)return;a=t.alt||t.title||"";b=function(v){if(v!==e)return;window.removeEventListener("click",b);if(e.defaultPrevented)return;var g=[],i=-1;Array.prototype.forEach.call(document.images,function(m){var s=m.currentSrc||m.src;if(!s||m.closest("a[href],button"))return;if(m===t)i=g.length;g.push({src:s,name:m.alt||m.title||""});});${post(`{jsonrpc:"2.0",method:${JSON.stringify(OPEN_IMAGE_METHOD)},params:{src:u,name:a,images:g,index:i}}`)};};window.addEventListener("click",b);setTimeout(function(){window.removeEventListener("click",b);});},true);`;
-
-/**
- * A native WebView loads the render as its top page, where the bootstrap's frame bridge stays off.
- * Inject this there and read its messages with `readHtmlRenderImageRequest`.
- */
-export const HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT = `(function(){${openImageListener((message) => `window.ReactNativeWebView.postMessage(JSON.stringify(${message}))`)}})();true;`;
+export const HTML_RENDER_ESCAPE_SCRIPT = `<script>${escape}</script>`;
 
 export function readHtmlRenderContentHeight(data: unknown): number | undefined {
   if (typeof data !== "object" || data === null) return undefined;
@@ -362,6 +337,31 @@ export function readHtmlRenderContentHeight(data: unknown): number | undefined {
       ? (params as { height?: unknown }).height
       : undefined;
   return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
+}
+
+/**
+ * A page that sizes itself from its frame's height can chase the frame forever and shake the
+ * thread. Once reported heights change direction several times within a second, the frame holds
+ * the taller of the last two for the rest of the page's life.
+ */
+export function htmlRenderHeightFollower() {
+  let previous: number | undefined;
+  let direction = 0;
+  let flips: number[] = [];
+  let held: number | undefined;
+  return (reported: number, now: number): number => {
+    if (held !== undefined) return held;
+    // Flips count as the frame shows them, so a page past the fit cap is never held.
+    const height = fitHtmlRenderHeight(reported);
+    const next = previous === undefined ? 0 : Math.sign(height - previous);
+    if (next !== 0 && next === -direction) {
+      flips = [...flips.filter((at) => now - at < 1000), now];
+      if (flips.length >= 4) held = Math.max(height, previous ?? height);
+    }
+    if (next !== 0) direction = next;
+    previous = height;
+    return held ?? height;
+  };
 }
 
 export function readHtmlRenderLinkRequest(data: unknown):
@@ -510,15 +510,83 @@ export function htmlRenderThemeMessage(theme: HtmlRenderTheme) {
   } as const;
 }
 
+function rootRule(theme: HtmlRenderTheme): string {
+  const declarations = Object.entries(theme.variables)
+    .map(([name, value]) => `${name}:${value};`)
+    .join("");
+  return `:root{color-scheme:${theme.appearance};${declarations}}`;
+}
+
+/**
+ * A native WebView loads the render as its top page, where the bootstrap's frame bridge stays off.
+ * Inject this there and read its messages with `readHtmlRenderImageRequest`.
+ */
+export const HTML_RENDER_NATIVE_OPEN_IMAGE_SCRIPT = `${nativeOpenImage}true;`;
+
+// The tag patterns below stop at the next `<` outside a quoted value, so matching stays linear in
+// the length of the document.
+function hasViewportMeta(markup: string): boolean {
+  for (const [, attrs = ""] of markup.matchAll(/<meta(?=[\s/])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi)) {
+    for (const [, attrName, doubleQuoted, singleQuoted, unquoted] of attrs.matchAll(
+      /([^\s"'/<=>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g,
+    )) {
+      if (attrName?.toLowerCase() === "name") {
+        const value = doubleQuoted ?? singleQuoted ?? unquoted;
+        if (value?.toLowerCase() === "viewport") return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+function bootstrapMarkup(markup: string): string {
+  const dark = htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark");
+  const light = htmlRenderTheme(T3_CODE_LIGHT_THEME_COLORS, "light");
+  const defaultCss = `${rootRule(dark)}@media (prefers-color-scheme: light){${rootRule(light)}}`;
+  return [
+    /<meta\s[^<>]*charset/i.test(markup.slice(0, 4096)) ? "" : '<meta charset="utf-8">',
+    hasViewportMeta(markup)
+      ? ""
+      : '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<style id="t3-theme">${defaultCss}</style>`,
+    `<style>${baseCss}</style>`,
+    `<script>${bootstrap}</script>`,
+  ].join("");
+}
+
+// Blank inert content without shifting offsets so it cannot receive the bootstrap.
+const blankNonMarkup = (html: string) => {
+  const scan = html.replace(
+    /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)\b[\s\S]*?(?:<\/\1\s*>|$)|<plaintext\b[\s\S]*$/gi,
+    (match) => " ".repeat(match.length),
+  );
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let at = 0;
+  for (const match of scan.matchAll(/<(\/?)template(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\/?>/gi)) {
+    if (!match[1]) {
+      if (depth++ === 0) start = match.index;
+    } else if (depth > 0 && --depth === 0) {
+      const end = match.index + match[0].length;
+      parts.push(scan.slice(at, start), " ".repeat(end - start));
+      at = end;
+    }
+  }
+  if (depth > 0) {
+    parts.push(scan.slice(at, start), " ".repeat(scan.length - start));
+    at = scan.length;
+  }
+  parts.push(scan.slice(at));
+  return parts.join("");
+};
+
 export function injectHtmlRenderBootstrap(html: string): string {
   const scan = blankNonMarkup(
     html.replace(/<!---?>|--!>/g, (delimiter) => "-->".padStart(delimiter.length)),
   );
-  const markup = bootstrapMarkup(
-    scan,
-    htmlRenderTheme(T3_CODE_DARK_THEME_COLORS, "dark"),
-    htmlRenderTheme(T3_CODE_LIGHT_THEME_COLORS, "light"),
-  );
+  const markup = bootstrapMarkup(scan);
   const headOpen = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
   if (headOpen) {
     const at = headOpen.index + headOpen[0].length;
@@ -547,7 +615,7 @@ export interface FilePreviewScroll {
  * the doctype. A preview frame is an opaque origin, so only the page can report and restore its
  * scroll position across the reload that follows each workspace change.
  */
-export const FILE_PREVIEW_SCROLL_SCRIPT = `<script>(function(){var p=window.parent,f=0;if(p===window)return;addEventListener("scroll",function(){if(!f)f=requestAnimationFrame(function(){f=0;p.postMessage({jsonrpc:"2.0",method:${JSON.stringify(FILE_PREVIEW_SCROLL_METHOD)},params:{x:scrollX,y:scrollY}},"*");});},{passive:true});addEventListener("message",function(e){var d=e.data,q=d&&d.params;if(e.source!==p||!d||d.jsonrpc!=="2.0"||d.method!==${JSON.stringify(FILE_PREVIEW_RESTORE_SCROLL_METHOD)}||!q||typeof q.x!=="number"||typeof q.y!=="number")return;scrollTo({left:q.x,top:q.y,behavior:"instant"});p.postMessage({jsonrpc:"2.0",method:${JSON.stringify(FILE_PREVIEW_SCROLL_RESTORED_METHOD)}},"*");});})();</script>`;
+export const FILE_PREVIEW_SCROLL_SCRIPT = `<script>${filePreviewScroll}</script>`;
 
 export function readFilePreviewScroll(data: unknown): FilePreviewScroll | undefined {
   if (typeof data !== "object" || data === null) return undefined;

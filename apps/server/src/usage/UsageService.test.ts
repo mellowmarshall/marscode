@@ -4032,7 +4032,7 @@ describe("UsageService", () => {
           yield* upgraded.awaitPersisted;
           const stateEntries = yield* Effect.promise(() => NodeFSP.readdir(stateDir));
           assert.isTrue(stateEntries.includes(USAGE_SQLITE_INDEX_FILE));
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v20.json");
+          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v21.json");
           assert.deepStrictEqual(
             stateEntries.filter((name) => name.startsWith("usage-scan-cache")).toSorted(),
             [`${SCAN_CACHE_FILE_NAME}.active`],

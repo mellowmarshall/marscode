@@ -19,6 +19,7 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "@t3tools/contracts";
+import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -582,8 +583,17 @@ describe("ProjectionPayloadCompaction integration", () => {
         const turnStartHistory = yield* store.getTurnStartHistory(threadId, [runId]);
         assert.deepEqual(
           turnStartHistory.find((item) => item.id === commandItem.id),
-          expectedCommand,
+          {
+            ...expectedCommand,
+            output: expectedCommand.output!.slice(-(HANDOFF_COMMAND_OUTPUT_CHARS + 1)),
+          },
         );
+        const fullTurnStartOutputChars = yield* store.sumTurnStartHistory(threadId, (item) =>
+          item.id === commandItem.id && item.type === "command_execution"
+            ? (item.output?.length ?? 0)
+            : 0,
+        );
+        assert.equal(fullTurnStartOutputChars, expectedCommand.output!.length);
 
         // Attachment discovery still matches compressed htmlRender dynamic_tool rows.
         const attachmentIds = yield* store.getThreadAttachmentIds(threadId);

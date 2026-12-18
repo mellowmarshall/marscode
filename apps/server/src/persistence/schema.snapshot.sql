@@ -871,6 +871,15 @@ CREATE TABLE home_widgets (
     );
 
 -- @statement
+CREATE TABLE orchestration_v2_projection_turn_item_ordinal_buckets (
+      thread_id TEXT NOT NULL,
+      level INTEGER NOT NULL,
+      bucket INTEGER NOT NULL,
+      item_count INTEGER NOT NULL,
+      PRIMARY KEY (thread_id, level, bucket)
+    ) WITHOUT ROWID;
+
+-- @statement
 CREATE VIRTUAL TABLE orchestration_v2_message_search USING fts5(
       text,
       content = '',
@@ -1065,7 +1074,43 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (154, '1970-01-01 00:00:00', 'HomeWidgetInlineWorkOutput');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (155, '1970-01-01 00:00:00', 'ActiveThreadGroupIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (156, '1970-01-01 00:00:00', 'WebhookTaskDueIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (157, '1970-01-01 00:00:00', 'GuestShareLookupIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (158, '1970-01-01 00:00:00', 'RunUpdatedEventIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (159, '1970-01-01 00:00:00', 'WorkflowRunsByWorkflowIndex');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (16, '1970-01-01 00:00:00', 'CanonicalizeModelSelections');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (160, '1970-01-01 00:00:00', 'WorkflowExpiryIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (161, '1970-01-01 00:00:00', 'WorkflowRunningStepIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (162, '1970-01-01 00:00:00', 'FreshContextRunIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (163, '1970-01-01 00:00:00', 'WorkflowRunsParentWaitIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (164, '1970-01-01 00:00:00', 'LiveRunForkIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (165, '1970-01-01 00:00:00', 'ProjectSettledThreadsIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (166, '1970-01-01 00:00:00', 'TimelineHistoryReadIndexes');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (17, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAt');
@@ -1855,9 +1900,6 @@ CREATE INDEX orchestration_v2_projection_messages_deferred_command_idx
 CREATE INDEX agent_feedback_run_idx ON agent_feedback(run_id, user_requested);
 
 -- @statement
-CREATE INDEX workflow_runs_parent ON workflow_runs (parent_run_id);
-
--- @statement
 CREATE UNIQUE INDEX workflow_runs_key ON workflow_runs (workflow, idempotency_key);
 
 -- @statement
@@ -2033,9 +2075,7 @@ CREATE INDEX orchestration_v2_projection_turn_items_window_ordinal_idx
 CREATE INDEX orchestration_v2_projection_turn_items_fold_run_idx
     ON orchestration_v2_projection_turn_items(
       run_id, ordinal, turn_item_id, thread_id, type, status, node_id, parent_item_id,
-      inline_work_output,
-      CASE WHEN type = 'dynamic_tool' AND json_valid(payload_json) THEN json_extract(payload_json, '$.toolName') END,
-      CASE WHEN type = 'command_execution' AND json_valid(payload_json) THEN json_extract(payload_json, '$.input') = 'Preparing workspace' END
+      inline_work_output
     )
     WHERE inline_work_output >= 0;
 
@@ -2086,6 +2126,90 @@ CREATE INDEX orchestration_v2_effect_outbox_prune_settled_idx
 CREATE INDEX workflow_steps_thread
     ON workflow_steps (run_id, started_at)
     WHERE thread_id IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_active_group_idx
+    ON orchestration_v2_projection_threads(
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.id') END,
+      updated_at, thread_id
+    )
+    WHERE deleted_at IS NULL AND archived_at IS NULL
+      AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.group.id') END IS NOT NULL;
+
+-- @statement
+CREATE INDEX idx_webhook_pending_task_due
+    ON scheduled_task_webhook_pending(task_id, due_at);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_guest_share_idx
+    ON orchestration_v2_projection_threads(
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.guestShare.id') END
+    )
+    WHERE CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.guestShare.id') END IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_events_v2_run_updated_idx
+    ON orchestration_events(stream_id, sequence)
+    WHERE application_event_version = 2
+      AND aggregate_kind = 'thread'
+      AND event_type = 'run.updated';
+
+-- @statement
+CREATE INDEX workflow_runs_workflow_started
+    ON workflow_runs (workflow, started_at);
+
+-- @statement
+CREATE INDEX workflow_mail_expires_at
+    ON workflow_mail (expires_at);
+
+-- @statement
+CREATE INDEX workflow_signals_kept_until
+    ON workflow_signals (kept_until);
+
+-- @statement
+CREATE INDEX workflow_steps_running
+    ON workflow_steps (run_id, started_at)
+    WHERE status = 'running';
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_runs_fresh_context_idx
+    ON orchestration_v2_projection_runs(thread_id, ordinal)
+    WHERE json_valid(payload_json)
+      AND json_extract(payload_json, '$.freshContext') = 1;
+
+-- @statement
+CREATE INDEX workflow_runs_parent_wait
+    ON workflow_runs (parent_run_id, parent_wait);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_live_run_fork_idx
+    ON orchestration_v2_projection_threads(
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.forkedFrom.threadId') END
+    )
+    WHERE deleted_at IS NULL
+      AND (CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.forkedFrom.type') END) = 'run';
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_project_settled_idx
+    ON orchestration_v2_projection_threads(
+      project_id,
+      deleted_at,
+      archived_at,
+      thread_id,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.relationshipToParent') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.environmentId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.delegatedFrom.threadId') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END
+    );
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_run_attempts_root_latest_idx
+    ON orchestration_v2_projection_run_attempts(
+      run_id, root_node_id, attempt_ordinal DESC, attempt_id, status
+    );
 
 -- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert
@@ -2436,3 +2560,56 @@ CREATE TRIGGER orchestration_v2_message_search_thread_include
 
           AND json_extract(messages.payload_json, '$.text') IS NOT NULL;
       END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_insert
+    AFTER INSERT ON orchestration_v2_projection_turn_items
+    BEGIN
+      INSERT INTO orchestration_v2_projection_turn_item_ordinal_buckets (
+        thread_id, level, bucket, item_count
+      )
+      VALUES
+        (new.thread_id, 1, new.ordinal >> 26, 1),
+        (new.thread_id, 2, new.ordinal >> 10, 1)
+      ON CONFLICT (thread_id, level, bucket) DO UPDATE SET item_count = item_count + 1;
+    END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_update
+    AFTER UPDATE OF thread_id, ordinal ON orchestration_v2_projection_turn_items
+    WHEN old.thread_id IS NOT new.thread_id OR old.ordinal IS NOT new.ordinal
+    BEGIN
+      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
+      SET item_count = item_count - 1
+      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26;
+      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
+      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26 AND item_count <= 0;
+      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
+      SET item_count = item_count - 1
+      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10;
+      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
+      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10 AND item_count <= 0;
+      INSERT INTO orchestration_v2_projection_turn_item_ordinal_buckets (
+        thread_id, level, bucket, item_count
+      )
+      VALUES
+        (new.thread_id, 1, new.ordinal >> 26, 1),
+        (new.thread_id, 2, new.ordinal >> 10, 1)
+      ON CONFLICT (thread_id, level, bucket) DO UPDATE SET item_count = item_count + 1;
+    END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_delete
+    AFTER DELETE ON orchestration_v2_projection_turn_items
+    BEGIN
+      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
+      SET item_count = item_count - 1
+      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26;
+      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
+      WHERE thread_id = old.thread_id AND level = 1 AND bucket = old.ordinal >> 26 AND item_count <= 0;
+      UPDATE orchestration_v2_projection_turn_item_ordinal_buckets
+      SET item_count = item_count - 1
+      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10;
+      DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
+      WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10 AND item_count <= 0;
+    END;

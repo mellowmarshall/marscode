@@ -64,7 +64,7 @@ export type SidebarThreadRowProps = {
   dropVerb: SidebarDropVerb | null;
   dragOverPinned: boolean;
   sweepAction: SidebarSweepAction | null;
-  snoozeWakeLabelText: string | null;
+  snoozedUntil: string | null;
   wokeAt: string | null;
   isActive: boolean;
   // Set on the active row only; scrolls it into view when a reveal is owed.
@@ -386,21 +386,43 @@ export function resolveSidebarThreadRowLines(input: {
         token.id !== "time" &&
         !endsOutline(token),
     );
+  const outlineEnd = (["pullRequest", "agents"] as const).flatMap((id) =>
+    [...layout.top, ...layout.middle, ...layout.bottom].filter(
+      (token) => endsOutline(token) && token.id === id,
+    ),
+  );
+  const joinedLine = withoutStraySpacers(
+    VISIBLE_LINES.filter((line) => line !== titleLine)
+      .flatMap((line) => withoutFolderItems(layout[line]))
+      .concat(outlineEnd),
+  );
+  // In the row layout an end sits right after a spacer, or after a title stretching on a line
+  // without one. The joined line has no title, and may have lost its spacers, so it adds one back.
+  const sitsRight = (token: SidebarRowToken) => {
+    const line =
+      VISIBLE_LINES.map((name) => layout[name]).find((tokens) => tokens.includes(token)) ?? [];
+    const before = line.slice(0, line.indexOf(token));
+    return (
+      before.some((item) => item.id === "spacer") ||
+      (before.some((item) => item.id === "title") && !line.some((item) => item.id === "spacer"))
+    );
+  };
+  // The provider icon decides, or the pull request when it is the only end item that draws.
+  const endLead = outlineEnd.filter((token) => hasContent(token)).at(-1);
+  const endSitsRight = endLead !== undefined && sitsRight(endLead);
+  const underTitleLine =
+    endSitsRight && !joinedLine.some((token) => token.id === "spacer")
+      ? [
+          ...joinedLine.slice(0, -outlineEnd.length),
+          { id: "spacer", form: null, key: "outline-end-spacer" } satisfies SidebarRowToken,
+          ...outlineEnd,
+        ]
+      : joinedLine;
   return resolveSidebarRowLines({
     lines: {
       top: [],
       middle: withoutFolderItems(layout[titleLine]),
-      bottom: withoutStraySpacers(
-        VISIBLE_LINES.filter((line) => line !== titleLine)
-          .flatMap((line) => withoutFolderItems(layout[line]))
-          .concat(
-            (["pullRequest", "agents"] as const).flatMap((id) =>
-              [...layout.top, ...layout.middle, ...layout.bottom].filter(
-                (token) => endsOutline(token) && token.id === id,
-              ),
-            ),
-          ),
-      ),
+      bottom: underTitleLine,
     },
     titleLine: "middle",
     // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep

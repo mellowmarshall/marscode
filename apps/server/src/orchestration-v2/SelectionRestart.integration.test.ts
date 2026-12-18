@@ -35,7 +35,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import { makeAntigravityAdapter } from "./Adapters/AntigravityAdapter.ts";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { makeAntigravityAcpRuntime } from "../provider/acp/AntigravityAcpSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";

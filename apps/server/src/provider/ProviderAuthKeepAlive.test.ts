@@ -39,6 +39,7 @@ function makeRegistryStub(
   overrides: Partial<ProviderRegistry.ProviderRegistry["Service"]>,
 ): ProviderRegistry.ProviderRegistry["Service"] {
   return ProviderRegistry.ProviderRegistry.of({
+    preloadAdapter: () => Effect.void,
     getProviders: Effect.succeed(providers),
     refresh: () => Effect.succeed(providers),
     refreshInstance: () => Effect.succeed(providers),

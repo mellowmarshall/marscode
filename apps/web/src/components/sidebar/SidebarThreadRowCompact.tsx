@@ -10,6 +10,7 @@ import {
   JUMP_HINT_SLOT_CLASS_NAME,
   JumpHintBadge,
   SnoozeMenuButton,
+  SnoozeWakeLabel,
   ThreadJobProgressLeaf,
   TopStatusIcon,
 } from "./SidebarThreadRowControls";
@@ -202,11 +203,11 @@ export function SidebarThreadRowCompact({
                   <span className="text-xs">
                     <PendingSyncLabel />
                   </span>
-                ) : variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
+                ) : variantAction === "unsnooze" && props.snoozedUntil !== null ? (
                   <span className="inline-flex items-center gap-1 text-xs text-info-foreground tabular-nums">
                     {/* The clock tells a wake time from an age at a glance. */}
                     <AlarmClockIcon aria-hidden className="size-3" />
-                    {props.snoozeWakeLabelText}
+                    <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
                   </span>
                 ) : (inFolder || isWokeStatus) && topStatus ? (
                   // Folder rows have no status line, so the status takes the time slot.

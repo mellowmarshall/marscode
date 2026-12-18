@@ -13,7 +13,7 @@ import { useMessages } from "gt-react";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { contextMenuSourceOf } from "../../contextMenuSource";
-import { useThreadShell } from "../../state/entities";
+import { useQuietThreadShell } from "../../state/entities";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import type { SidebarThreadSummary } from "../../types";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -73,7 +73,8 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
 }) {
   const messages = useMessages();
   const thread =
-    useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
+    useQuietThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ??
+    props.thread;
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel: null,

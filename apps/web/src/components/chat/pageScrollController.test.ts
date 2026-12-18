@@ -8,9 +8,9 @@ describe("page scroll helpers", () => {
   ) => ({
     altKey: false,
     clientHeight: 200,
+    composerEmpty: false,
     ctrlKey: false,
     defaultPrevented: false,
-    editorEmpty: true,
     isComposing: false,
     key: "PageDown",
     keyCode: 34,
@@ -21,6 +21,19 @@ describe("page scroll helpers", () => {
     ...overrides,
   });
 
+  test.each(["Home", "End"])("leaves %s in the composer unless the draft is empty", (key) => {
+    expect(getTimelinePageScrollKey(composerPageScrollEvent({ key }))).toBeNull();
+    const empty = { key, composerEmpty: true };
+    expect(getTimelinePageScrollKey(composerPageScrollEvent(empty))).toBe(key);
+    expect(
+      getTimelinePageScrollKey(
+        composerPageScrollEvent({ ...empty, scrollHeight: 600, scrollTop: 200 }),
+      ),
+    ).toBeNull();
+    expect(
+      getTimelinePageScrollKey(composerPageScrollEvent({ ...empty, shiftKey: true })),
+    ).toBeNull();
+  });
   test("leaves page keys to an overflowing composer until it reaches the boundary", () => {
     expect(
       getTimelinePageScrollKey(composerPageScrollEvent({ scrollHeight: 600, scrollTop: 0 })),
@@ -52,20 +65,24 @@ describe("page scroll helpers", () => {
   });
 
   test("only forwards Home and End to timeline scroll when the composer is empty", () => {
-    expect(getTimelinePageScrollKey(composerPageScrollEvent({ key: "Home", keyCode: 36 }))).toBe(
-      "Home",
-    );
-    expect(getTimelinePageScrollKey(composerPageScrollEvent({ key: "End", keyCode: 35 }))).toBe(
-      "End",
-    );
     expect(
       getTimelinePageScrollKey(
-        composerPageScrollEvent({ key: "Home", keyCode: 36, editorEmpty: false }),
+        composerPageScrollEvent({ key: "Home", keyCode: 36, composerEmpty: true }),
+      ),
+    ).toBe("Home");
+    expect(
+      getTimelinePageScrollKey(
+        composerPageScrollEvent({ key: "End", keyCode: 35, composerEmpty: true }),
+      ),
+    ).toBe("End");
+    expect(
+      getTimelinePageScrollKey(
+        composerPageScrollEvent({ key: "Home", keyCode: 36, composerEmpty: false }),
       ),
     ).toBeNull();
     expect(
       getTimelinePageScrollKey(
-        composerPageScrollEvent({ key: "End", keyCode: 35, editorEmpty: false }),
+        composerPageScrollEvent({ key: "End", keyCode: 35, composerEmpty: false }),
       ),
     ).toBeNull();
   });
