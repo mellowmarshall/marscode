@@ -14,6 +14,7 @@
 #                                 75 the base moved, 76 transient
 #   ship-steps.sh post-merge      sync touched MarsCode CLIs, guards, and
 #                                 MarsCode-main.AppImage via marscode-sync.ts
+#   ship-steps.sh deploy          run optional release-socials hook if installed
 set -u
 
 ensure_vp_path() {
@@ -123,6 +124,21 @@ post_merge() {
   exec node "$script_dir/marscode-sync.ts" "$@"
 }
 
+deploy() {
+  [ "${SHIP_QUEUE_JOB:-}" = deploy ] ||
+    { echo "Publication is managed by the queue: ship-queue deploy marscode"; return 1; }
+  local branch="${SHIP_QUEUE_BASE_REF:-origin/main}" tip
+  branch="${branch#*/}"
+  tip=$(git ls-remote origin "refs/heads/$branch" 2>/dev/null | cut -f1)
+  [ -n "$tip" ] && [ "$(git rev-parse HEAD)" = "$tip" ] ||
+    { echo "Not published: this checkout is not at the tip of origin/$branch (${tip:-unknown})"; return 1; }
+  if command -v mars-social-deploy >/dev/null 2>&1; then
+    mars-social-deploy run
+  else
+    echo "mars-social-deploy not installed on PATH; skipping optional release-socials hook"
+  fi
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
     body) body "${2:-}" ;;
@@ -130,6 +146,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     ci) ci ;;
     merge) merge "${2:-}" ;;
     post-merge) shift; post_merge "$@" ;;
+    deploy) deploy ;;
     *) sed -n '2,/^[^#]/{/^#/p;}' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 fi
