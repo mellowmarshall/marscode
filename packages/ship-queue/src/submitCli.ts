@@ -63,6 +63,17 @@ export async function runSubmitCli(input: {
     io.stderr(`ship-queue: refused: ${bodyWhy}\n`);
     return 1;
   }
+  const resolvedReviewFile = parsed.flags.review.file
+    ? NodePath.resolve(io.cwd, parsed.flags.review.file)
+    : undefined;
+  if (resolvedReviewFile) {
+    try {
+      NodeFS.accessSync(resolvedReviewFile, NodeFS.constants.R_OK);
+    } catch {
+      io.stderr(`ship-queue: refused: review file not readable: ${parsed.flags.review.file}\n`);
+      return 1;
+    }
+  }
   if (parsed.flags.commitMessage) {
     const committed = await stageAndCommitWorktree(
       deps.run,
@@ -81,7 +92,7 @@ export async function runSubmitCli(input: {
   }
   const thread = await identifyThread();
   const reviewInput = {
-    file: parsed.flags.review.file ? NodePath.resolve(io.cwd, parsed.flags.review.file) : undefined,
+    file: resolvedReviewFile,
     thread: parsed.flags.review.thread,
     bodyPath: resolvedBodyPath,
     t3Home: io.env.T3CODE_HOME,

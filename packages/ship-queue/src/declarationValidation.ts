@@ -118,6 +118,7 @@ export function validateShipDeclaration(
   const commandFields: ReadonlyArray<readonly [string, string]> = [
     ["ship_body_check", decl.bodyCheck],
     ["ship_install", decl.install],
+    ["ship_preflight", decl.preflight],
     ["ship_secret_scan", decl.secretScan],
     ["ship_ci", decl.ci === "pre-push" ? "" : decl.ci],
     ["ship_ci_needs", decl.ciNeeds],

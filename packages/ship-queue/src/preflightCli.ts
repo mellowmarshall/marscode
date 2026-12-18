@@ -9,7 +9,7 @@ import {
   runLocalPreflightGates,
   stageAndCommitWorktree,
 } from "./preflightChecks.ts";
-import { checkSubmission } from "./submit.ts";
+import { bodyProblem, checkSubmission } from "./submit.ts";
 import { findReviewLog } from "./submitReview.ts";
 import type { ShipQueueDeps } from "./types.ts";
 
@@ -61,6 +61,8 @@ export async function runPreflightSubcommand(
     } catch {
       return refuse(io, `body file not readable: ${body}`);
     }
+    const bodyWhy = bodyProblem(bodyText);
+    if (bodyWhy) return refuse(io, bodyWhy);
   }
   const reviewFile = parsed.flags.review.file ? resolve(parsed.flags.review.file) : undefined;
   if (reviewFile) {

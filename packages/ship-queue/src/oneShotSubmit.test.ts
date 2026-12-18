@@ -4,6 +4,10 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runShipQueueCli } from "./cli.ts";
+import { parseShipDeclaration } from "./declaration.ts";
+import { declarationKeyProblems } from "./declarationKeys.ts";
+import { runPlanSubcommand } from "./declarationPlanCli.ts";
+import { validateShipDeclaration } from "./declarationValidation.ts";
 import { listJobIds, readJob } from "./jobStore.ts";
 import { parseSubmitAndPreflightFlags } from "./preflightChecks.ts";
 import { runPreflightSubcommand } from "./preflightCli.ts";
@@ -544,5 +548,50 @@ describe("playbook output filtering and owner-approval deferral", () => {
     expect(isOwnerApprovablePlaybookFailure("FAIL ratchet: loosened\nFAIL size: too big\n")).toBe(
       false,
     );
+  });
+
+  it("recognizes ship_preflight in HANDLED_KEYS, declaration validation, and ship-queue plan", async () => {
+    const conf = "ship_repo=sample\nship_preflight=scripts/ship/preflight.sh\n";
+    expect(declarationKeyProblems(conf)).toEqual([]);
+    const decl = parseShipDeclaration(conf);
+    expect(decl.preflight).toBe("scripts/ship/preflight.sh");
+    expect(
+      validateShipDeclaration(decl, { existingFiles: new Set(["scripts/ship/preflight.sh"]) })
+        .errors,
+    ).toEqual([]);
+    expect(validateShipDeclaration(decl, { existingFiles: new Set() }).errors).toEqual([
+      "ship_preflight script 'scripts/ship/preflight.sh' is not committed at the base SHA",
+    ]);
+    const badDecl = parseShipDeclaration("ship_repo=sample\nship_preflight=../escape.sh\n");
+    expect(validateShipDeclaration(badDecl, {}).errors).toEqual([
+      "ship_preflight script '../escape.sh' must be repo-relative without '..'",
+    ]);
+
+    const fx = makeFixture({ declaration: "ship_preflight=scripts/ship/preflight.sh\n" });
+    NodeFS.writeFileSync(
+      NodePath.join(fx.primary, "scripts", "ship", "preflight.sh"),
+      "#!/usr/bin/env bash\nexit 0\n",
+      { mode: 0o755 },
+    );
+    sh(fx.primary, ["add", "-A"]);
+    sh(fx.primary, ["commit", "-q", "-m", "preflight step"]);
+    sh(fx.primary, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+
+    const out: string[] = [];
+    const err: string[] = [];
+    expect(
+      await runPlanSubcommand(
+        [fx.primary],
+        {
+          stdout: (t: string) => out.push(t),
+          stderr: (t: string) => err.push(t),
+          env: { ...process.env },
+          cwd: fx.tmp,
+        },
+        fx.deps,
+      ),
+    ).toBe(0);
+    expect(out.join("")).toContain("ship_preflight");
+    expect(out.join("")).not.toContain("UNHANDLED");
   });
 });

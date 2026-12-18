@@ -102,7 +102,6 @@ async function runDeclaredPreflightEmitter(
   tip: string,
   scratch: string,
   queueRoot: string,
-  bodyPath: string,
   quietOnPass: boolean,
 ): Promise<boolean> {
   const stepTree = NodePath.join(scratch, "base");
@@ -135,7 +134,6 @@ async function runDeclaredPreflightEmitter(
       stepTree,
       dataRoot: io.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "",
       worktreeRoot: decl.worktreeRoot || undefined,
-      ...(bodyPath ? { bodyFile: bodyPath } : {}),
     },
     cmdline: decl.preflight.trim(),
     baseEnv: io.env,
@@ -148,6 +146,8 @@ async function runDeclaredPreflightEmitter(
           ? `${combined.slice(0, MAX_FAILURE_OUTPUT_CHARS)}\n...(truncated)`
           : combined;
       io.stdout(`${clipped}\n`);
+    } else {
+      io.stderr(`ship-queue: ship_preflight exited ${res.exitCode}\n`);
     }
     return false;
   }
@@ -193,7 +193,6 @@ export async function runPlaybookPreflightGate(input: {
         tip,
         scratch,
         queueRoot,
-        bodyPath,
         quietOnPass,
       );
       if (!emitted) return { ok: false, exitCode: 1 };
@@ -219,7 +218,10 @@ export async function runPlaybookPreflightGate(input: {
     const args = ["-C", worktree, "check", ...selected, "--ship"];
     if (bodyPath) args.push("--pr-body", bodyPath);
     const env: Record<string, string> = { SHIP_QUEUE_ONTO: baseSha };
-    if (evidenceDir) env.PLAYBOOK_EVIDENCE_DIR = evidenceDir;
+    if (evidenceDir) {
+      env.PLAYBOOK_EVIDENCE_DIR = evidenceDir;
+      env.PLAYBOOK_EVIDENCE_JOB = "preflight";
+    }
 
     let res;
     try {

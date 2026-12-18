@@ -10,6 +10,7 @@ export const HANDLED_KEYS: Readonly<Record<string, string>> = {
   ship_worktree_root: "submit: where the lanes' worktrees live",
   ship_body_check: "steps: ship_body_check before install",
   ship_install: "steps: before CI and the merge gate, on the CI host",
+  ship_preflight: "preflight: fast static contract checks before submit",
   ship_ci: "steps: the CI, on the routed host",
   ship_ci_needs: "routing: this job's CI settings",
   ship_ci_setting: "routing: the tools of a CI setting",
