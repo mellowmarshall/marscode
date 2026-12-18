@@ -21,6 +21,7 @@ import type { ProcFsReader, ProcStatMeta } from "./procFs.ts";
 import { resolveCallerIdentity } from "./procIdentity.ts";
 import {
   isQueueWorkerInAncestry,
+  isRecordedQueueWorker,
   isTrustedShipQueueProcess,
   isTrustedT3ServerProcess,
   resolveT3ServerPid,
@@ -886,6 +887,137 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
     expect(isTrustedShipQueueProcess(703, queueRoot, spoofedProcFs)).toBe(true);
     expect(isTrustedShipQueueProcess(704, queueRoot, spoofedProcFs)).toBe(true);
     expect(isQueueWorkerInAncestry(queueRoot, 901, spoofedProcFs)).toBe(true);
+  });
+
+  it("trusts staged workers in ~/.local/share/ship-queue/versions and installed daemons recorded in daemon.json while rejecting mismatches", () => {
+    const customQueueRoot = "/srv/ship-queue";
+    const stagedBin = "/home/testuser/.local/share/ship-queue/versions/v-staged/bin.mjs";
+    const daemonBin = "/home/testuser/.local/lib/marscode-tools/ship-queue/dist/bin.mjs";
+    const procFs = makeFakeProcFs({
+      selfPid: 950,
+      canonicalHome: "/home/testuser",
+      files: {
+        [`${customQueueRoot}/worker.json`]: JSON.stringify({ pid: 801, startTicks: "11111" }),
+        [`${customQueueRoot}/daemon.json`]: JSON.stringify({ pid: 802, startTicks: "22222" }),
+        [`${customQueueRoot}/workers/bad-sub.json`]: JSON.stringify({
+          pid: 803,
+          startTicks: "33333",
+        }),
+        [`${customQueueRoot}-mismatched/daemon.json`]: JSON.stringify({
+          pid: 806,
+          startTicks: "66666",
+        }),
+        [`${customQueueRoot}-submit-daemon/daemon.json`]: JSON.stringify({
+          pid: 807,
+          startTicks: "77777",
+        }),
+      },
+      procs: {
+        1: { ppid: 0, comm: "systemd", exe: "/sbin/init", argv: ["init"] },
+        // Staged worker under ~/.local/share/ship-queue/versions when config.queueRoot differs.
+        801: {
+          ppid: 1,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", stagedBin, "work"],
+          starttime: "11111",
+          cgroup: "0::/user.slice/user-1000.slice/app.slice/run-r2000.scope\n",
+        },
+        // Live installed ship-queue daemon under daemon.service recorded in daemon.json.
+        802: {
+          ppid: 1,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", daemonBin, "daemon"],
+          starttime: "22222",
+          cgroup:
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ship-queue-daemon.service\n",
+        },
+        // Attack: `daemon` PID trying to masquerade via workers/bad-sub.json (`subcommand: "work"`).
+        803: {
+          ppid: 1,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", daemonBin, "daemon"],
+          starttime: "33333",
+          cgroup: "0::/user.slice/user-1000.slice/app.slice/ship-queue-daemon.service\n",
+        },
+        // Attack: daemon in agent cgroup or with NODE_OPTIONS even if recorded.
+        804: {
+          ppid: 1,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", daemonBin, "daemon"],
+          starttime: "44444",
+          cgroup: "0::/user.slice/user-1000.slice/app-t3code-agents-1.slice/t3code-codex-1.scope\n",
+        },
+        805: {
+          ppid: 1,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", daemonBin, "daemon"],
+          starttime: "55555",
+          env: { NODE_OPTIONS: "--require=/tmp/evil.js" },
+          cgroup: "0::/user.slice/user-1000.slice/app.slice/ship-queue-daemon.service\n",
+        },
+        950: {
+          ppid: 801,
+          comm: "git",
+          exe: "/usr/bin/git",
+          argv: ["git", "rebase", "origin/main"],
+        },
+        951: {
+          ppid: 802,
+          comm: "git",
+          exe: "/usr/bin/git",
+          argv: ["git", "fetch", "-q", "origin"],
+        },
+        952: { ppid: 803, comm: "git", exe: "/usr/bin/git", argv: ["git", "push"] },
+        // Attack: `work` or `submit` PID recorded inside `daemon.json` (`subcommand: "daemon"`).
+        806: {
+          ppid: 1,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", daemonBin, "work"],
+          starttime: "66666",
+          cgroup: "0::/user.slice/user-1000.slice/app.slice/ship-queue-daemon.service\n",
+        },
+        807: {
+          ppid: 1,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", daemonBin, "submit"],
+          starttime: "77777",
+          cgroup: "0::/user.slice/user-1000.slice/app.slice/ship-queue-daemon.service\n",
+        },
+        953: { ppid: 806, comm: "git", exe: "/usr/bin/git", argv: ["git", "push"] },
+        954: { ppid: 807, comm: "git", exe: "/usr/bin/git", argv: ["git", "push"] },
+      },
+    });
+
+    expect(isQueueWorkerInAncestry(customQueueRoot, 950, procFs)).toBe(true);
+    expect(isRecordedQueueWorker(customQueueRoot, 801, procFs)).toBe(true);
+    expect(isQueueWorkerInAncestry(customQueueRoot, 951, procFs)).toBe(true);
+    expect(isRecordedQueueWorker(customQueueRoot, 802, procFs)).toBe(true);
+
+    // Default subcommand set (`work`) still refuses bare `daemon` unless lock explicitly binds `"daemon"`.
+    expect(isTrustedShipQueueProcess(802, customQueueRoot, procFs)).toBe(false);
+    expect(
+      isTrustedShipQueueProcess(804, customQueueRoot, procFs, {
+        allowedSubcommands: new Set(["daemon"]),
+      }),
+    ).toBe(false);
+    expect(
+      isTrustedShipQueueProcess(805, customQueueRoot, procFs, {
+        allowedSubcommands: new Set(["daemon"]),
+      }),
+    ).toBe(false);
+    expect(isQueueWorkerInAncestry(customQueueRoot, 952, procFs)).toBe(false);
+    expect(isRecordedQueueWorker(customQueueRoot, 803, procFs)).toBe(false);
+    expect(isQueueWorkerInAncestry(`${customQueueRoot}-mismatched`, 953, procFs)).toBe(false);
+    expect(isRecordedQueueWorker(`${customQueueRoot}-mismatched`, 806, procFs)).toBe(false);
+    expect(isQueueWorkerInAncestry(`${customQueueRoot}-submit-daemon`, 954, procFs)).toBe(false);
+    expect(isRecordedQueueWorker(`${customQueueRoot}-submit-daemon`, 807, procFs)).toBe(false);
   });
 
   it("allows detached threadless agents to request blocking one-time approval via broker socket", async () => {

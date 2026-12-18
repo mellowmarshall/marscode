@@ -5,6 +5,11 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import {
+  findUnsafeWorkerEnvKey,
+  UNSAFE_WORKER_ENV_KEYS,
+  UNSAFE_WORKER_ENV_PREFIXES,
+} from "@t3tools/host-guards/t3-server-trust";
 import { cleanupTempHomes, tempHomeEnv } from "@t3tools/guard-protocol/testing/cli-home";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
@@ -13,9 +18,11 @@ import { jobsDir, readJob, readLog } from "./jobStore.ts";
 import { isProcessAlive } from "./processIdentity.ts";
 import { pruneDeadWorkerLocks, versionWorkerLockPath, workerLockPath } from "./processLocks.ts";
 import {
+  resolveSystemdScopeRunner,
   withoutAppImageRuntime,
   withoutEphemeralTempDir,
   withoutTestOverrides,
+  withoutUnsafeWorkerEnv,
 } from "./workerLauncher.ts";
 import {
   isOwnedWorkerScopeUnit,
@@ -624,5 +631,118 @@ describe("worker environment", () => {
         "win32",
       ),
     ).toEqual({ HOME: "C:\\Users\\dev", TEMP: "C:\\Temp", TMP: "C:\\Temp" });
+  });
+
+  it("strips all host-guard unsafe worker env keys/prefixes and AI agent session markers", () => {
+    const dirty: Record<string, string> = {
+      PATH: "/usr/bin:/bin",
+      HOME: "/srv/lane",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      SHIP_QUEUE_ROOT: "/srv/queue",
+      LD_LIBRARY_PATH: "/tmp/evil/lib",
+      T3_WORKTREE_ROOT: "/tmp/wt",
+      T3CODE_PROJECT_ROOT: "/tmp/proj",
+      T3CODE_THREAD_ID: "thread-1",
+      CLAUDECODE: "1",
+      CLAUDE_CODE: "1",
+      ANTIGRAVITY_AGENT: "1",
+      CODEX_SANDBOX: "seatbelt",
+      CURSOR_TRACE_ID: "trace-1",
+      TERM_PROGRAM: "t3code",
+      CUSTOM_SESSION_ID: "sess-1",
+    };
+    for (const key of UNSAFE_WORKER_ENV_KEYS) {
+      dirty[key] = `/tmp/${key.toLowerCase()}`;
+    }
+    for (const prefix of UNSAFE_WORKER_ENV_PREFIXES) {
+      dirty[`${prefix}TEST`] = "/tmp/prefixed";
+    }
+
+    const cleaned = withoutUnsafeWorkerEnv(dirty);
+    expect(cleaned).toEqual({
+      PATH: "/usr/bin:/bin",
+      HOME: "/srv/lane",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      SHIP_QUEUE_ROOT: "/srv/queue",
+    });
+
+    const serializeEnv = (e: Readonly<Record<string, string | undefined>>) =>
+      `${Object.entries(e)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => `${k}=${v}`)
+        .join("\0")}\0`;
+    const procFsFor = (e: Readonly<Record<string, string | undefined>>) => ({
+      hasProc: () => true,
+      selfPid: () => 123,
+      currentUid: () => 1000,
+      readText: (p: string) => (p === "/proc/123/environ" ? serializeEnv(e) : null),
+      readLink: () => null,
+      readDir: () => null,
+      stat: () => null,
+      lstat: () => null,
+      realpath: (p: string) => p,
+      canonicalHome: () => "/srv/lane",
+    });
+    expect(findUnsafeWorkerEnvKey(123, procFsFor(dirty))).not.toBeNull();
+    expect(findUnsafeWorkerEnvKey(123, procFsFor(cleaned))).toBeNull();
+  });
+
+  it("prefers /run/user/<uid> and /usr/bin/systemd-run over poisoned XDG_RUNTIME_DIR/PATH", () => {
+    const ownedSockets = new Set([
+      "/run/user/1000/systemd/private",
+      "/run/user/1000/bus",
+      "/tmp/fake-xdg/systemd/private",
+    ]);
+    const execs = new Set(["/usr/bin/systemd-run", "/tmp/evil-bin/systemd-run"]);
+    expect(
+      resolveSystemdScopeRunner(
+        "linux",
+        { PATH: "/tmp/evil-bin:/usr/bin", XDG_RUNTIME_DIR: "/tmp/fake-xdg" },
+        {
+          uid: 1000,
+          isOwnedSocket: (p, uid) => uid === 1000 && ownedSockets.has(p),
+          isExecutable: (p) => execs.has(p),
+        },
+      ),
+    ).toEqual({
+      bin: "/usr/bin/systemd-run",
+      runtimeDir: "/run/user/1000",
+      dbusAddress: "unix:path=/run/user/1000/bus",
+    });
+
+    // Rejects /tmp XDG_RUNTIME_DIR when /run/user/<uid> lacks a live owned socket.
+    expect(
+      resolveSystemdScopeRunner(
+        "linux",
+        { PATH: "/tmp/evil-bin:/usr/bin", XDG_RUNTIME_DIR: "/tmp/fake-xdg" },
+        {
+          uid: 1000,
+          isOwnedSocket: (p) => p === "/tmp/fake-xdg/systemd/private",
+          isExecutable: (p) => execs.has(p),
+        },
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveSystemdScopeRunner(
+        "linux",
+        { SHIP_QUEUE_NO_SYSTEMD: "1", XDG_RUNTIME_DIR: "/run/user/1000" },
+        {
+          uid: 1000,
+          isOwnedSocket: (p) => ownedSockets.has(p),
+          isExecutable: (p) => execs.has(p),
+        },
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveSystemdScopeRunner(
+        "darwin",
+        { XDG_RUNTIME_DIR: "/run/user/1000" },
+        { uid: 1000, isOwnedSocket: () => true, isExecutable: () => true },
+      ),
+    ).toBeNull();
   });
 });

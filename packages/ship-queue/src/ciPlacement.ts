@@ -37,6 +37,7 @@ export type CiPlacer = (input: {
   /** The services the job starts (the base's and the branch's): the host needs docker for them. */
   readonly services?: ReadonlyArray<string> | undefined;
   readonly activeLeases: ReadonlyArray<ActiveRouteLease>;
+  readonly excludeHosts?: ReadonlyArray<string> | undefined;
 }) => Promise<CiPlacement>;
 
 /** Default local placement when remote routing is disabled or unconfigured. */
@@ -102,7 +103,7 @@ export function manifestCiPlacer(options: {
   readonly telemetry?: FleetTelemetryProvider | undefined;
   readonly deps?: HostExecDeps | undefined;
 }): CiPlacer {
-  return async ({ decl, services, activeLeases }) => {
+  return async ({ decl, services, activeLeases, excludeHosts }) => {
     const loaded = loadCiHostsManifest({ overridePath: options.manifestPath });
     const fallbackRoot = process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "";
     if (!loaded.ok || !loaded.manifest) {
@@ -114,7 +115,10 @@ export function manifestCiPlacer(options: {
       };
     }
     const manifest = loaded.manifest;
-    const hosts = decl.ciLocalOnly ? manifest.hosts.filter((h) => h.ssh === null) : manifest.hosts;
+    const excluded = excludeHosts?.length ? new Set(excludeHosts) : null;
+    const hosts = (
+      decl.ciLocalOnly ? manifest.hosts.filter((h) => h.ssh === null) : manifest.hosts
+    ).filter((h) => !excluded?.has(h.name));
     const probesByHost: Record<string, Readonly<Record<string, string>> | null> = {};
     await Promise.all(
       hosts.map(async (host) => {
@@ -128,8 +132,9 @@ export function manifestCiPlacer(options: {
       }),
     );
     const requiredTools = serviceToolSpecs(decl.ciTools, services ?? decl.ciServices);
-    // An exact pin no host has fails here, named, before any host is weighed.
-    const pins = unmatchedExactPins(requiredTools, manifest, probesByHost);
+    // Exact pins are validated against the full manifest on initial placement; skip during failover
+    // so excluding an unreachable host does not falsely fail the job.
+    const pins = excluded ? [] : unmatchedExactPins(requiredTools, manifest, probesByHost);
     if (pins.length > 0) return { kind: "fail", reason: pins.join("; ") };
     const telemetry = options.telemetry ?? (await sampleHostTelemetry(hosts, options.deps));
     const routed = routeCiJob({
@@ -142,6 +147,7 @@ export function manifestCiPlacer(options: {
       activeLeases,
       nowEpochSec: Math.floor(Date.now() / 1000),
       localOnly: decl.ciLocalOnly,
+      excludeHosts,
     });
     if (routed.kind === "unqualified") return { kind: "fail", reason: routed.reason };
     if (routed.kind !== "routed") return { kind: "wait", reason: routed.reason };

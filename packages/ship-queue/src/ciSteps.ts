@@ -7,7 +7,8 @@ import { tryAcquireLocalCiTargetSlot } from "./ciSlot.ts";
 import type { ActiveRouteLease } from "./ciRouter.ts";
 import { localFallbackPlacement, type CiPlacement } from "./ciPlacement.ts";
 import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.ts";
-import { runRemoteCi, type RemoteStep } from "./ciRemote.ts";
+import type { RemoteStep } from "./ciRemote.ts";
+import { runRemoteCiWithFailover } from "./ciRemoteFailover.ts";
 import { planCiServices, plannedServiceNames, type CiServicePlan } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
 import {
@@ -16,7 +17,6 @@ import {
   judgedStepNames,
   judgeStepOutput,
   judgeThisRun,
-  prepareRemoteHostBeforeCi,
   resolveJobDynamicCiTools,
   secretAuthorizedDecl,
   serviceAuthorizedDecl,
@@ -33,7 +33,7 @@ import {
   readJob,
   updateJob,
 } from "./jobStore.ts";
-import { remotePassProbeScriptFor, type RemotePassProof } from "./remotePassProof.ts";
+import type { RemotePassProof } from "./remotePassProof.ts";
 import { runLocalStep, type StepHook, type StepJobContext } from "./stepRunner.ts";
 import type { JobRecord, ProcessResult, ShipQueueDeps, StepTiming } from "./types.ts";
 
@@ -246,25 +246,19 @@ export async function runCiSteps(input: {
   };
   if (placement.note) log(placement.note);
   const host = placement.kind === "remote" ? placement.host.name : placement.host;
-  const pathsFor = (remote: boolean) =>
+  const checkLocalPaths = () =>
     ensureCiDataPaths({
       decl,
-      host: {
-        name: remote ? host : "local",
-        entry: remote && placement.kind === "remote" ? placement.host : undefined,
-      },
+      host: { name: "local" },
       localDataRoot: ctx.dataRoot,
       run: deps.run,
       runRemote: deps.runRemote,
       log,
     });
-  const pathsMissing = await pathsFor(placement.kind === "remote");
-  if (pathsMissing && (pathsMissing.kind === "admin" || placement.kind !== "remote")) {
-    return { kind: "fail", reason: pathsMissing.reason };
+  if (placement.kind === "local") {
+    const pathsMissing = await checkLocalPaths();
+    if (pathsMissing) return { kind: "fail", reason: pathsMissing.reason };
   }
-  // A remote host that gave no verdict on its paths is down for this run: CI runs here.
-  if (pathsMissing)
-    log(`CI host ${host} unavailable (${pathsMissing.reason}); CI runs on this host`);
   // The step the CI rules judge runs stamped, when the base has adopted them (PLAYBOOK §14).
   const judgedNames = judgedStepNames(decl, input.steps);
   const judgeBase = ctx.ontoSha ?? ctx.baseSha;
@@ -320,77 +314,57 @@ export async function runCiSteps(input: {
     );
     let ranRemote = false;
     let remotePassProof: RemotePassProof | undefined;
-    if (
-      placement.kind === "remote" &&
-      placement.host.ssh &&
-      !pathsMissing &&
-      !steps.some((s) => s.hook)
-    ) {
-      const remoteHost = placement.host.name;
-      const remoteEntry = { ...placement.host, ssh: placement.host.ssh };
-      const prepped = await prepareRemoteHostBeforeCi({ deps, host: remoteEntry, log });
-      if (prepped.kind === "fail") return prepped;
-      const remote =
-        prepped.kind === "infra"
-          ? prepped
-          : await runRemoteCi({
-              host: remoteEntry,
-              decl,
-              ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
-              body: input.withholdBody ? "" : NodeFS.readFileSync(ciBodyFile, "utf8"),
-              steps,
-              secrets,
-              services,
-              onServiceTiming: serviceTiming(remoteHost),
-              passProbeScript: remotePassProbeScriptFor(decl, {
-                manifestPath: input.manifestPath,
-                env: process.env,
-                includeResubmitCi: steps.some((s) => s.name === "ship_ci"),
-              }),
-              run: deps.run,
-              runRemote: deps.runRemote,
-              log,
-              isCancelled: cancelled,
-              nowMs: () => Date.now(),
-              onStep: (step, res, ms) => record(step.name, remoteHost, res, ms) && !cancelled(),
-            });
-      if (remote.kind === "refused") {
-        log(`${CI_SERVICES_HEADER}\n  ${remote.detail}; the CI did not run`);
-        return { kind: "fail", reason: `ci_services ${remote.detail}` };
+    if (placement.kind === "remote") {
+      const failover = await runRemoteCiWithFailover({
+        deps,
+        job,
+        decl,
+        effectiveDecl,
+        initialHost: placement.host,
+        ctx,
+        steps,
+        secrets,
+        services,
+        serviceNames,
+        body: input.withholdBody ? "" : NodeFS.readFileSync(ciBodyFile, "utf8"),
+        manifestPath: input.manifestPath,
+        log,
+        cancelled,
+        record,
+        serviceTiming,
+        activeLeases: () => activeLeases(deps.root, job.id),
+        updateLease: (hostName) =>
+          updateJob(deps.root, job.id, {
+            ci_lease: { host: hostName, routed_at: new Date().toISOString() },
+          }),
+        ciServicesHeader: CI_SERVICES_HEADER,
+      });
+      if (failover.kind === "cancelled") return { kind: "cancelled" };
+      if (failover.kind === "fail") return { kind: "fail", reason: failover.reason };
+      if (failover.kind === "wait") {
+        return waitForCiHost(deps, job, failover.reason, input.ctx.tipSha, prevWaitSince, log);
       }
-      if (remote.kind === "infra") {
-        log(`CI host ${remoteHost} unavailable (${remote.detail}); CI runs on this host`);
-      } else {
+      if (failover.kind === "ran") {
         ranRemote = true;
-        remotePassProof = remote.passProof;
-      }
-    }
-    if (!ranRemote && placement.kind === "remote") {
-      if (deps.ciPlacer) {
-        const localCheck = await deps.ciPlacer({
-          jobId: job.id,
-          decl: { ...effectiveDecl, ciLocalOnly: true },
-          services: services ? plannedServiceNames(services) : [],
-          activeLeases: activeLeases(deps.root, job.id),
-        });
-        if (localCheck.kind === "fail") {
-          log(`local fallback refused: ${localCheck.reason}`);
-          return { kind: "fail", reason: localCheck.reason };
-        }
-        if (localCheck.kind === "wait") {
-          log(`local fallback unavailable: ${localCheck.reason}`);
-          return waitForCiHost(deps, job, localCheck.reason, input.ctx.tipSha, prevWaitSince, log);
-        }
-        if (localCheck.kind === "local") {
+        remotePassProof = failover.passProof;
+      } else {
+        const localPlacement = failover.placement;
+        if (localPlacement) {
           ctx = {
             ...ctx,
-            ...(localCheck.dataRoot ? { dataRoot: localCheck.dataRoot } : {}),
-            hostIpcFactor: localCheck.ipcFactor,
+            ...(localPlacement.dataRoot ? { dataRoot: localPlacement.dataRoot } : {}),
+            hostIpcFactor: localPlacement.ipcFactor,
           };
         }
+        updateJob(deps.root, job.id, {
+          ci_lease: {
+            host: localPlacement?.host ?? "local",
+            routed_at: new Date().toISOString(),
+          },
+        });
+        const missing = await checkLocalPaths();
+        if (missing) return { kind: "fail", reason: missing.reason };
       }
-      const missing = await pathsFor(false);
-      if (missing) return { kind: "fail", reason: missing.reason };
     }
     if (!ranRemote) {
       const localRepoKey = (decl.ghRepo || ctx.ghRepo || ctx.repo || "repo").replace(
@@ -492,7 +466,11 @@ export async function runCiSteps(input: {
     };
   } finally {
     clearCiLiveLog(deps.root, job.id);
-    await revokeJobDopplerTokens({ deps: doppler, root: deps.root, jobId: job.id, log });
+    try {
+      await revokeJobDopplerTokens({ deps: doppler, root: deps.root, jobId: job.id, log });
+    } catch (err: unknown) {
+      log(`doppler token revoke failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     if (readJob(deps.root, job.id)?.ci_lease) updateJob(deps.root, job.id, { ci_lease: undefined });
   }
 }

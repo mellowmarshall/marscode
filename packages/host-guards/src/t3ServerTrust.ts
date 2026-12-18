@@ -12,6 +12,8 @@ import {
   readProcCgroup,
   readProcEnvVar,
   readProcStat,
+  UNIVERSAL_UNSAFE_ENV_KEYS,
+  UNIVERSAL_UNSAFE_ENV_PREFIXES,
   verifyServerOwnsSocket,
   type ProcFsReader,
 } from "./procFs.ts";
@@ -31,6 +33,15 @@ const WORKER_EXTRA_UNSAFE_ENV_KEYS = new Set([
   "BASHOPTS",
 ]);
 const WORKER_EXTRA_UNSAFE_ENV_PREFIXES: ReadonlyArray<string> = ["BASH_FUNC_"];
+
+export const UNSAFE_WORKER_ENV_KEYS: ReadonlySet<string> = new Set([
+  ...UNIVERSAL_UNSAFE_ENV_KEYS,
+  ...WORKER_EXTRA_UNSAFE_ENV_KEYS,
+]);
+export const UNSAFE_WORKER_ENV_PREFIXES: ReadonlyArray<string> = [
+  ...UNIVERSAL_UNSAFE_ENV_PREFIXES,
+  ...WORKER_EXTRA_UNSAFE_ENV_PREFIXES,
+];
 
 const T3_CODEX_SCOPE_RE =
   /\/app-t3code-agents(?:-[0-9a-f]+)?\.slice\/t3code-codex-[A-Za-z0-9_.-]+\.scope(?:\s|$)/;
@@ -252,6 +263,7 @@ function buildTrustedQueueRoots(queueRoot: string, procFs: ProcFsReader): Readon
       NodePath.join(canonHome, ".local", "lib", "marscode"),
       NodePath.join(canonHome, ".local", "lib", "marscode-tools", "ship-queue"),
       NodePath.join(canonHome, ".local", "bin"),
+      NodePath.join(canonHome, ".local", "share", "ship-queue", "versions"),
     );
   }
   const realQueue = procFs.realpath(queueRoot);
@@ -311,6 +323,7 @@ export function isTrustedShipQueueProcess(
   pid: number,
   queueRoot: string,
   procFs: ProcFsReader = defaultProcFs,
+  options?: { readonly allowedSubcommands?: ReadonlySet<string> | undefined },
 ): boolean {
   const procSt = procFs.stat(`/proc/${pid}`);
   if (!procSt || procSt.uid !== procFs.currentUid()) return false;
@@ -337,10 +350,11 @@ export function isTrustedShipQueueProcess(
   const argv = readProcArgv(pid, procFs);
   if (argv.length < 2) return false;
 
+  const allowedSubcommands = options?.allowedSubcommands ?? TRUSTED_QUEUE_SUBCOMMANDS;
   const exeBase = NodePath.basename(rawExe).toLowerCase();
   const trustedRoots = buildTrustedQueueRoots(queueRoot, procFs);
 
-  // MarsCode Node/Bun worker: exact `[<node|bun>, <trustedDir>/<bin.mjs|cli.mjs|ship-queue.mjs>, work]`.
+  // MarsCode Node/Bun worker: exact `[<node|bun>, <trustedDir>/<bin.mjs|cli.mjs|ship-queue.mjs>, <subcmd>]`.
   if (exeBase === "node" || exeBase === "bun") {
     const scriptArg = argv[1] ?? "";
     const subcmd = argv[2] ?? "";
@@ -348,7 +362,7 @@ export function isTrustedShipQueueProcess(
       argv.length !== 3 ||
       !scriptArg ||
       scriptArg.startsWith("-") ||
-      !TRUSTED_QUEUE_SUBCOMMANDS.has(subcmd)
+      !allowedSubcommands.has(subcmd)
     ) {
       return false;
     }
@@ -364,7 +378,7 @@ export function isTrustedShipQueueProcess(
     return (
       argv.length === 2 &&
       isUnderTrustedRoot(procFs.realpath(rawExe), trustedRoots) &&
-      TRUSTED_QUEUE_SUBCOMMANDS.has(argv[1] ?? "")
+      allowedSubcommands.has(argv[1] ?? "")
     );
   }
 
@@ -374,9 +388,13 @@ export function isTrustedShipQueueProcess(
 interface RecordedWorkerIdentity {
   readonly pid: number;
   readonly startTicks: string;
+  readonly subcommand: "work" | "daemon";
 }
 
-function parseWorkerLock(text: string | null): RecordedWorkerIdentity | null {
+function parseWorkerLock(
+  text: string | null,
+  subcommand: "work" | "daemon",
+): RecordedWorkerIdentity | null {
   if (!text) return null;
   try {
     const parsed = JSON.parse(text) as { pid?: unknown; startTicks?: unknown };
@@ -389,7 +407,7 @@ function parseWorkerLock(text: string | null): RecordedWorkerIdentity | null {
       typeof startTicks === "string" &&
       /^\d+$/.test(startTicks)
     ) {
-      return { pid, startTicks };
+      return { pid, startTicks, subcommand };
     }
   } catch {
     // Malformed lock JSON fails closed.
@@ -412,14 +430,16 @@ function collectRecordedQueueWorkers(
 
   const out: RecordedWorkerIdentity[] = [];
   for (const root of roots) {
-    const legacy = parseWorkerLock(procFs.readText(NodePath.join(root, "worker.json")));
+    const legacy = parseWorkerLock(procFs.readText(NodePath.join(root, "worker.json")), "work");
     if (legacy) out.push(legacy);
+    const daemon = parseWorkerLock(procFs.readText(NodePath.join(root, "daemon.json")), "daemon");
+    if (daemon) out.push(daemon);
     const workersDir = NodePath.join(root, "workers");
     const entries = procFs.readDir(workersDir);
     if (entries) {
       for (const name of entries) {
         if (!name.endsWith(".json")) continue;
-        const worker = parseWorkerLock(procFs.readText(NodePath.join(workersDir, name)));
+        const worker = parseWorkerLock(procFs.readText(NodePath.join(workersDir, name)), "work");
         if (worker) out.push(worker);
       }
     }
@@ -448,7 +468,9 @@ function isLiveTrustedWorker(
 ): boolean {
   const stat = readProcStat(worker.pid, procFs);
   if (!stat.starttime || stat.starttime !== worker.startTicks) return false;
-  return isTrustedShipQueueProcess(worker.pid, queueRoot, procFs);
+  return isTrustedShipQueueProcess(worker.pid, queueRoot, procFs, {
+    allowedSubcommands: new Set([worker.subcommand]),
+  });
 }
 
 /**

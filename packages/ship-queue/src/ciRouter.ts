@@ -1,8 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- CI capability/arch routing, room rules, battery skip, settle window, route leases, and host-off parking.
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { normalizeArch, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
+import { readLastAssigned, recordLastAssigned } from "./ciRouteLedger.ts";
 import { computeHostLacks } from "./ciToolVersion.ts";
 import { isHostOff, readProbeFile } from "./hostProbe.ts";
 
@@ -174,40 +174,6 @@ export function readInMemoryNodeLoads(input: {
   return out;
 }
 
-export function readLastAssigned(queueRoot: string): {
-  readonly seq: number;
-  readonly hosts: Readonly<Record<string, number>>;
-} {
-  const ledgerPath = NodePath.join(queueRoot, "last_assigned.json");
-  if (!NodeFS.existsSync(ledgerPath)) return { seq: 0, hosts: {} };
-  try {
-    const parsed = JSON.parse(NodeFS.readFileSync(ledgerPath, "utf8")) as Record<string, unknown>;
-    const seq = typeof parsed.seq === "number" && Number.isInteger(parsed.seq) ? parsed.seq : 0;
-    const rawHosts =
-      parsed.hosts && typeof parsed.hosts === "object" && !Array.isArray(parsed.hosts)
-        ? (parsed.hosts as Record<string, unknown>)
-        : {};
-    const hosts: Record<string, number> = {};
-    for (const [k, v] of Object.entries(rawHosts)) {
-      if (typeof v === "number" && Number.isInteger(v)) hosts[k] = v;
-    }
-    return { seq, hosts };
-  } catch {
-    return { seq: 0, hosts: {} };
-  }
-}
-
-export function recordLastAssigned(queueRoot: string, hostName: string): void {
-  NodeFS.mkdirSync(queueRoot, { recursive: true });
-  const prev = readLastAssigned(queueRoot);
-  const nextSeq = prev.seq + 1;
-  const nextHosts = { ...prev.hosts, [hostName]: nextSeq };
-  const ledgerPath = NodePath.join(queueRoot, "last_assigned.json");
-  const tmp = `${ledgerPath}.tmp.${process.pid}`;
-  NodeFS.writeFileSync(tmp, JSON.stringify({ seq: nextSeq, hosts: nextHosts }), "utf8");
-  NodeFS.renameSync(tmp, ledgerPath);
-}
-
 /** Counts CI runs on `hostName` that were routed after `cutoffEpochSec` (inside settle window) and are still running. */
 export function countYoungActiveRoutes(
   leases: ReadonlyArray<ActiveRouteLease>,
@@ -307,9 +273,13 @@ export function qualifyCiHosts(input: {
   readonly requiredArch?: ReadonlyArray<string> | undefined;
   readonly localOnly?: boolean | undefined;
   readonly ignoreOffState?: boolean | undefined;
+  readonly excludeHosts?: ReadonlyArray<string> | undefined;
 }): HostQualifyResult {
   const localHost = input.manifest.hosts.find((h) => h.ssh === null);
-  const candidates = input.localOnly && localHost ? [localHost] : [...input.manifest.hosts];
+  const excluded = input.excludeHosts?.length ? new Set(input.excludeHosts) : null;
+  const candidates = (
+    input.localOnly && localHost ? [localHost] : [...input.manifest.hosts]
+  ).filter((h) => !excluded?.has(h.name));
   const qualified: CiHostEntry[] = [];
   const offHosts: CiHostEntry[] = [];
   const lacksByHost: Record<string, ReadonlyArray<string>> = {};
@@ -403,6 +373,7 @@ export function routeCiJob(input: {
   readonly settleWindowS?: number | undefined;
   readonly localOnly?: boolean | undefined;
   readonly recordSelection?: boolean | undefined;
+  readonly excludeHosts?: ReadonlyArray<string> | undefined;
 }):
   | { readonly kind: "routed"; readonly target: SelectedRouteTarget }
   | { readonly kind: "park_off"; readonly hosts: ReadonlyArray<string>; readonly reason: string }
@@ -424,10 +395,18 @@ export function routeCiJob(input: {
     requiredTools: input.requiredTools,
     requiredArch: input.requiredArch,
     localOnly: input.localOnly,
+    excludeHosts: input.excludeHosts,
   });
   if (qual.qualified.length === 0) {
     if (qual.allOff) {
       return { kind: "park_off", hosts: qual.offCandidates, reason: qual.reason };
+    }
+    if (input.excludeHosts && input.excludeHosts.length > 0) {
+      return {
+        kind: "unreachable",
+        hosts: [...input.excludeHosts],
+        reason: `ci_host_unreachable hosts=${input.excludeHosts.join(",")}`,
+      };
     }
     return { kind: "unqualified", reason: qual.reason, lacksByHost: qual.lacksByHost };
   }
