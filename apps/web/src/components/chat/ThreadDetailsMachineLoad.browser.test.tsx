@@ -55,13 +55,14 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
 });
 
 const GiB = 1024 ** 3;
-const sample = (cpuUtilization: number) =>
+const sample = (cpuUtilization: number, overrides?: Partial<HostResourcesSnapshot>) =>
   ({
     sampledAt: 1,
     cpuUtilization,
     cpuCount: 8,
     totalMemoryBytes: 16 * GiB,
     availableMemoryBytes: 8 * GiB,
+    ...overrides,
   }) as HostResourcesSnapshot;
 
 describe("ThreadDetailsMachineLoad", () => {
@@ -70,6 +71,7 @@ describe("ThreadDetailsMachineLoad", () => {
     state.sample = sample(0.42);
     await using screen = await render(<ThreadDetailsMachineLoad environmentId={environmentId} />);
     expect(screen.container.textContent).toContain("42%");
+    expect(screen.container.textContent).not.toContain("GPU");
 
     state.phase = "backoff";
     await screen.rerender(<ThreadDetailsMachineLoad environmentId={environmentId} />);
@@ -83,5 +85,38 @@ describe("ThreadDetailsMachineLoad", () => {
     state.sample = sample(0.17);
     await screen.rerender(<ThreadDetailsMachineLoad environmentId={environmentId} />);
     expect(screen.container.textContent).toContain("17%");
+  });
+
+  it("shows GPU utilization when present and hides it when unavailable", async () => {
+    state.phase = "connected";
+    state.sample = sample(0.15, {
+      gpu: {
+        utilization: 0.37,
+        vramUsedBytes: 4 * GiB,
+        vramTotalBytes: 16 * GiB,
+        name: "Radeon RX",
+      },
+    });
+    await using screen = await render(<ThreadDetailsMachineLoad environmentId={environmentId} />);
+    const text = screen.container.textContent ?? "";
+    expect(text).toContain("GPU");
+    expect(text).toContain("37%");
+    expect(text.indexOf("CPU")).toBeLessThan(text.indexOf("GPU"));
+    expect(text.indexOf("GPU")).toBeLessThan(text.indexOf("Memory"));
+    const gpuRow = screen.container.querySelector('[aria-label^="GPU: 37%"]');
+    expect(gpuRow).not.toBeNull();
+    expect(gpuRow?.getAttribute("aria-label")).toContain("Radeon RX");
+    expect(gpuRow?.getAttribute("aria-label")).toContain("VRAM:");
+    expect(gpuRow?.getAttribute("aria-label")).toContain("25%");
+
+    state.sample = sample(0.15, {
+      gpu: {
+        utilization: null,
+        vramUsedBytes: 4 * GiB,
+        vramTotalBytes: 16 * GiB,
+      },
+    });
+    await screen.rerender(<ThreadDetailsMachineLoad environmentId={environmentId} />);
+    expect(screen.container.textContent).not.toContain("GPU");
   });
 });

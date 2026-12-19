@@ -4,7 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { HostPowerSnapshot, HostResourcesSnapshot } from "@t3tools/contracts";
+import type { HostGpuSnapshot, HostPowerSnapshot, HostResourcesSnapshot } from "@t3tools/contracts";
 
 import {
   NODE_HIST_LEN,
@@ -33,6 +33,7 @@ export interface NativeHostSamplerDeps {
   readonly powerSupplyRoot?: string | undefined;
   readonly mounts?: ReadonlyArray<MountSpec> | undefined;
   readonly readHostResources?: (() => Promise<HostResourcesSnapshot | null>) | undefined;
+  readonly readGpu?: (() => Promise<HostGpuSnapshot | null>) | undefined;
   readonly readDesktopPower?: (() => Promise<HostPowerSnapshot | null>) | undefined;
   readonly execNvidiaSmi?: (() => Promise<string | null>) | undefined;
 }
@@ -254,6 +255,7 @@ export class NativeHostSampler {
   private readonly powerSupplyRoot: string;
   private readonly mounts: ReadonlyArray<MountSpec>;
   private readonly readHostResources: (() => Promise<HostResourcesSnapshot | null>) | undefined;
+  private readonly readSharedGpu: (() => Promise<HostGpuSnapshot | null>) | undefined;
   private readonly readDesktopPower: (() => Promise<HostPowerSnapshot | null>) | undefined;
   private readonly execNvidiaSmi: () => Promise<string | null>;
 
@@ -282,6 +284,7 @@ export class NativeHostSampler {
             { path: "/data", label: "/data" },
           ]);
     this.readHostResources = deps.readHostResources;
+    this.readSharedGpu = deps.readGpu;
     this.readDesktopPower = deps.readDesktopPower;
     this.execNvidiaSmi = deps.execNvidiaSmi ?? defaultExecNvidiaSmi;
   }
@@ -297,6 +300,23 @@ export class NativeHostSampler {
   }
 
   private async readGpu(): Promise<FleetGpuInfo | null> {
+    if (this.readSharedGpu) {
+      try {
+        const shared = await this.readSharedGpu();
+        if (!shared) return null;
+        const busyPct = shared.utilization !== null ? round1(shared.utilization * 100) : undefined;
+        const vramUsed = shared.vramUsedBytes ?? 0;
+        const vramTotal = shared.vramTotalBytes ?? 0;
+        if (busyPct === undefined && vramTotal === 0) return null;
+        return {
+          ...(busyPct !== undefined ? { busy_pct: busyPct } : {}),
+          vram_used: vramUsed,
+          vram_total: vramTotal,
+        };
+      } catch {
+        return null;
+      }
+    }
     if (this.platform !== "linux") return null;
     const sysfsGpu = await readSysfsGpu(this.drmRoot);
     if (sysfsGpu) return sysfsGpu;

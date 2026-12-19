@@ -2,7 +2,7 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { HostPowerSnapshot, HostResourcesSnapshot } from "@t3tools/contracts";
+import type { HostGpuSnapshot, HostPowerSnapshot, HostResourcesSnapshot } from "@t3tools/contracts";
 
 import { FleetActionTracker } from "./FleetActionTracker.ts";
 import { buildFleetAlertsPanel, defaultGitHubAuditPath } from "./FleetAlerts.ts";
@@ -45,6 +45,7 @@ export interface NativeFleetServiceDeps {
     | undefined;
   readonly enableBackgroundPolling?: boolean | undefined;
   readonly readHostResources?: (() => Promise<HostResourcesSnapshot | null>) | undefined;
+  readonly readGpu?: (() => Promise<HostGpuSnapshot | null>) | undefined;
   readonly readDesktopPower?: (() => Promise<HostPowerSnapshot | null>) | undefined;
   readonly listPeerLinks?: (() => Promise<ReadonlyArray<PeerLinkCandidate>>) | undefined;
   readonly githubAuditPath?: string | undefined;
@@ -99,6 +100,7 @@ export class NativeFleetService {
       hostname: this.hostname,
       platform,
       readHostResources: deps.readHostResources,
+      readGpu: deps.readGpu,
       readDesktopPower: deps.readDesktopPower,
     });
     this.serversScanner = new NativeServersScanner(platform, undefined, {

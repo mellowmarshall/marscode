@@ -9,8 +9,10 @@ import { environmentHostPressureAtom, environmentPresentations } from "../../sta
 import { serverEnvironment } from "../../state/server";
 import { HiddenThreadContext } from "./backgroundThread";
 import {
+  type HostGpuSummary,
   type HostStorageSummary,
   percentOf,
+  summarizeHostGpu,
   summarizeHostStorage,
 } from "./ThreadDetailsMachineLoad.logic";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -139,7 +141,30 @@ function DiskTooltip({
   );
 }
 
-/** CPU, memory and disk on the machine the thread runs on, colored by whether work there stalls. */
+function GpuTooltip({
+  gpu,
+  vramText,
+}: {
+  readonly gpu: HostGpuSummary;
+  readonly vramText: string | null;
+}) {
+  const gt = useGT();
+  if (!gpu.name && !vramText) {
+    return (
+      <span className="text-foreground">{gt`GPU: ${{ percent: gpu.utilizationPercent }}%`}</span>
+    );
+  }
+  return (
+    <>
+      {gpu.name ? <span className="text-foreground">{gpu.name}</span> : null}
+      {vramText ? (
+        <span className={gpu.name ? "text-muted-foreground" : "text-foreground"}>{vramText}</span>
+      ) : null}
+    </>
+  );
+}
+
+/** CPU, GPU, memory and disk on the machine the thread runs on, colored by whether work there stalls. */
 export function ThreadDetailsMachineLoad({
   environmentId,
 }: {
@@ -173,6 +198,14 @@ export function ThreadDetailsMachineLoad({
   if (!connected || sample === null || sample === staleSample) return null;
   const snapshot = sample;
   const usedMemory = snapshot.totalMemoryBytes - snapshot.availableMemoryBytes;
+  const gpu = summarizeHostGpu(snapshot);
+  const gpuVramText =
+    gpu?.vram != null
+      ? gt`VRAM: ${{ used: formatBytes(gpu.vram.usedBytes) }} / ${{ total: formatBytes(gpu.vram.totalBytes) }} (${{ percent: gpu.vram.usedPercent }}%)`
+      : null;
+  const gpuDescription = gpu
+    ? [gpu.name, gpuVramText].filter((detail): detail is string => detail !== null)
+    : [];
   const storage = summarizeHostStorage(snapshot);
   const cpuTone = toneOf(pressure?.cpu);
   const ioTone = toneOf(pressure?.io);
@@ -209,6 +242,17 @@ export function ThreadDetailsMachineLoad({
             </span>
           }
         />
+        {gpu !== null ? (
+          <UsageRow
+            label={gt`GPU`}
+            fill={gpu.utilizationPercent}
+            tone={null}
+            muted
+            value={`${gpu.utilizationPercent}%`}
+            description={gpuDescription}
+            tooltip={<GpuTooltip gpu={gpu} vramText={gpuVramText} />}
+          />
+        ) : null}
         <UsageRow
           label={gt({ context: "machine load row label" })`Memory`}
           fill={

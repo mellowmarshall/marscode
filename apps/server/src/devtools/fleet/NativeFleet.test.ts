@@ -207,6 +207,35 @@ describe("NativeHostSampler parsers and sampling", () => {
     expect(second.host.cpu_hist).toEqual([20, 65]);
     expect(second.host.mem.used).toBe(24 * 1024 ** 3);
   });
+
+  it("reuses the shared HostResources GPU sampler without duplicate nvidia-smi queries", async () => {
+    const root = mkTempDir("t3-host-sampler-shared-gpu-");
+    let nvidiaCalls = 0;
+    const sampler = new NativeHostSampler({
+      hostname: "gpu-host",
+      platform: "linux",
+      drmRoot: NodePath.join(root, "missing-drm"),
+      mounts: [{ path: root, label: "tmp" }],
+      execNvidiaSmi: async () => {
+        nvidiaCalls += 1;
+        return "99, 1000, 8000\n";
+      },
+      readGpu: async () => ({
+        utilization: 0.42,
+        vramUsedBytes: 2 * 1024 ** 3,
+        vramTotalBytes: 16 * 1024 ** 3,
+      }),
+    });
+
+    const first = await sampler.sample({ preferFastLinux: true });
+    expect(nvidiaCalls).toBe(0);
+    expect(first.host.gpu).toEqual({
+      busy_pct: 42,
+      busy_hist: [42],
+      vram_used: 2 * 1024 ** 3,
+      vram_total: 16 * 1024 ** 3,
+    });
+  });
 });
 
 describe("NativeServersScanner and NativeSessionsScanner parsers & self-protection", () => {
