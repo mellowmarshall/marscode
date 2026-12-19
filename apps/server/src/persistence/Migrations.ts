@@ -500,7 +500,7 @@ const migrationEntries = [
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
-const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
+export const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 136, 139, 140, 144, 154, 158,
   166, 168, 170,
 ]);

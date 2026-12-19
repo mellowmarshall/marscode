@@ -17,7 +17,13 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import {
+  AUTH_SCHEMA_MIGRATION_ID,
+  BUILD_MIGRATION_HEAD,
+  LONG_MIGRATION_IDS,
+  migrationManifest,
+  runMigrations,
+} from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
 const newerMigrationId = BUILD_MIGRATION_HEAD + 1;
@@ -277,3 +283,43 @@ it.effect("registers every migration file", () =>
     );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+// Renumbering during an upstream merge must move these ids with their migrations.
+it("keeps id-keyed migration references on the migrations they name", () => {
+  const names = new Map<number, string>(migrationManifest);
+  const pinned: ReadonlyArray<readonly [number, string | undefined]> = [
+    [60, "ThreadSnapshotWindowIndexes"],
+    [62, "ThreadFailureLookupIndex"],
+    [64, "CanonicalizeThreadPullRequestLinks"],
+    [66, "RepairClientSettlementTimestamps"],
+    [68, "ShellStopRequestIndex"],
+    [69, "ThreadMessageSearch"],
+    [72, "WaitingLinkRequestIndex"],
+    [73, "ActiveTurnItemIndexes"],
+    [81, "ProjectionMessageSearchText"],
+    [82, "TurnItemConversationIndex"],
+    [85, "TurnItemCounts"],
+    [86, "QueuedTurnInputIndex"],
+    [88, "TurnItemTypeStatusIndex"],
+    [92, "QueuedTurnInputIndexJsonValid"],
+    [94, "TurnItemMessageOrdinalIndex"],
+    [95, "TurnItemInlineWorkOutput"],
+    [99, "BackgroundRecoveryIndexes"],
+    [136, "CleanMessageSearchIndex"],
+    [139, "StripStoredToolOutputImageBytes"],
+    [140, "RefreshLinkLabelSearchText"],
+    [144, "TurnItemFoldPlanningIndexes"],
+    [154, "HomeWidgetInlineWorkOutput"],
+    [158, "RunUpdatedEventIndex"],
+    [166, "TimelineHistoryReadIndexes"],
+    [168, "ThreadMessageCjkSearch"],
+    [170, "ProviderTurnUsageIndex"],
+  ];
+  assert.deepStrictEqual(
+    [...LONG_MIGRATION_IDS]
+      .toSorted((a, b) => a - b)
+      .map((id): readonly [number, string | undefined] => [id, names.get(id)]),
+    pinned,
+  );
+  assert.strictEqual(names.get(AUTH_SCHEMA_MIGRATION_ID), "AuthConnectDeniedRequests");
+});

@@ -284,6 +284,24 @@ describe("EnvironmentProviderSettings routing", () => {
     );
   });
 
+  it("shows usage access on for an instance that never chose it", async () => {
+    await setup();
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [customId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          displayName: "Work",
+        },
+      },
+    };
+    await setProviders([{ ...provider(), instanceId: customId }]);
+    await using _screen = await render(panel({ targetInstanceId: customId }));
+
+    await expect.element(page.getByRole("switch", { name: "Usage access for Work" })).toBeChecked();
+  });
+
   it("routes explicit ACP browser authentication consent to the selected environment", async () => {
     await setup();
     const instanceId = ProviderInstanceId.make("acpRegistry_antigravity");

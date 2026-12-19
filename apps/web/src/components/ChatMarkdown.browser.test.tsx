@@ -677,6 +677,25 @@ describe("ChatMarkdown code block language", () => {
   });
 });
 
+describe("ChatMarkdown terminal output", () => {
+  it("renders an ansi fence as terminal output and tags semantic inline code", async () => {
+    setup();
+    await using screen = await renderText(
+      "Retry with `--force` now.\n\n```ansi\n\u001b[31merror\u001b[0m: build failed\n```",
+      { outputHighlightingMode: "semantic" },
+    );
+
+    const terminal = screen.container.querySelector<HTMLElement>(
+      "pre .tui-term-output[data-tui-highlighting='semantic']",
+    );
+    expect(terminal?.textContent).toContain("error: build failed");
+    expect(terminal?.textContent).not.toContain("\u001b");
+    await expect
+      .element(screen.getByText("--force", { exact: true }))
+      .toHaveAttribute("data-tui-role", "flag");
+  });
+});
+
 describe("ChatMarkdown favicon privacy", () => {
   it("suppresses private link images while preserving public links across updates", async () => {
     setup();
