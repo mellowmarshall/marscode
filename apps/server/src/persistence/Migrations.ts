@@ -505,6 +505,8 @@ export const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   166, 168, 170,
 ]);
 
+export const PREFETCH_MIGRATION_IDS: ReadonlySet<number> = new Set([144, 154, 158]);
+
 // SQLite skips overflow pages during index builds, defeating filesystem read-ahead.
 // Closing another descriptor here would drop SQLite's POSIX locks. Only a child opens the file.
 const migrationPrefetch = Effect.fn("migrationPrefetch")(
@@ -711,7 +713,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
     const prefetch =
-      latestRecordedId > 0 && pending.some(([id]) => id === 144 || id === 154 || id === 158)
+      latestRecordedId > 0 && pending.some(([id]) => PREFETCH_MIGRATION_IDS.has(id))
         ? yield* migrationPrefetch()
         : undefined;
     for (const [index, [id, name]] of pending.entries()) {

@@ -21,6 +21,7 @@ import {
   AUTH_SCHEMA_MIGRATION_ID,
   BUILD_MIGRATION_HEAD,
   LONG_MIGRATION_IDS,
+  PREFETCH_MIGRATION_IDS,
   migrationManifest,
   runMigrations,
 } from "./Migrations.ts";
@@ -320,6 +321,16 @@ it("keeps id-keyed migration references on the migrations they name", () => {
       .toSorted((a, b) => a - b)
       .map((id): readonly [number, string | undefined] => [id, names.get(id)]),
     pinned,
+  );
+  assert.deepStrictEqual(
+    [...PREFETCH_MIGRATION_IDS]
+      .toSorted((a, b) => a - b)
+      .map((id): readonly [number, string | undefined] => [id, names.get(id)]),
+    [
+      [144, "TurnItemFoldPlanningIndexes"],
+      [154, "HomeWidgetInlineWorkOutput"],
+      [158, "RunUpdatedEventIndex"],
+    ],
   );
   assert.strictEqual(names.get(AUTH_SCHEMA_MIGRATION_ID), "AuthConnectDeniedRequests");
 });

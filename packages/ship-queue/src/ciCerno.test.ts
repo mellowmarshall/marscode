@@ -196,6 +196,7 @@ describe("runSupervisedSpawn", () => {
         command: "bash",
         args: ["-c", "exit 42"],
         cwd: root,
+        env: { CERNO_EXEC_ACTIVE: "1", _CERNO_WRAP_DEPTH: "1:1:nested:1" },
         timeoutMs: 20_000,
         supervise: {
           liveLogPath: liveLog,

@@ -83,7 +83,9 @@ const out = (line: string) => process.stdout.write(`${line}\n`);
 const err = (line: string) => process.stderr.write(`${line}\n`);
 
 const deletedBetween = (from: string, to: string): ReadonlyArray<string> =>
-  git("diff", "--name-only", "--diff-filter=D", from, to).split("\n").filter(Boolean);
+  git("diff", "--no-renames", "--name-only", "--diff-filter=D", from, to)
+    .split("\n")
+    .filter(Boolean);
 
 const deltaCheck = (commit: string): number => {
   const parents = git("rev-list", "--parents", "-n", "1", commit).split(" ").slice(1);
@@ -114,6 +116,10 @@ const main = (argv: ReadonlyArray<string>): number => {
   }
   const groupIndex = argv.indexOf("--group");
   const only = groupIndex === -1 ? undefined : argv[groupIndex + 1];
+  if (groupIndex !== -1 && only !== "static" && only !== "packages" && only !== "seams") {
+    err(`test:marscode: unknown --group "${only ?? ""}" (expected static, packages, or seams).`);
+    return 2;
+  }
   const selected = steps().filter(
     (step) =>
       (only === undefined || step.group === only) &&

@@ -213,6 +213,8 @@ function buildCernoSpawnArgs(input: SupervisedSpawnInput): {
   const baseEnv: NodeJS.ProcessEnv = input.replaceEnv
     ? { ...input.env }
     : { ...process.env, ...input.env };
+  delete baseEnv.CERNO_EXEC_ACTIVE;
+  delete baseEnv._CERNO_WRAP_DEPTH;
   const needsXdgUnset = Boolean(input.replaceEnv && hostXdg && !baseEnv.XDG_RUNTIME_DIR);
   const spawnEnv: NodeJS.ProcessEnv = needsXdgUnset
     ? { ...baseEnv, XDG_RUNTIME_DIR: hostXdg }
