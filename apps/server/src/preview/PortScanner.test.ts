@@ -1004,7 +1004,7 @@ effectIt.effect.each(["linux", "darwin"] as const)(
             run: (input) =>
               Effect.succeed(
                 processOutput(
-                  input.command === "lsof"
+                  isLsofProbe(input)
                     ? `p4242\ncnode\nn127.0.0.1:${appPort}\np6000\ncchrome\nn127.0.0.1:${devToolsPort}\n`
                     : `  4242 1 4242 node server.js PATH=/usr/bin ${ProcIdentity.AGENT_THREAD_ENV}=thread-agent\n` +
                         `  6000 1 6000 /opt/google/chrome/chrome --remote-debugging-port=0 about:blank PATH=/usr/bin ${ProcIdentity.AGENT_THREAD_ENV}=thread-agent\n`,

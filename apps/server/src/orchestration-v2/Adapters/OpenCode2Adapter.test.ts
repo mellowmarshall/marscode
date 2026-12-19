@@ -789,7 +789,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         rule("*", "*", "allow"),
         rule("edit", "*", "deny"),
         ...planPaths,
-        ...mcpRules,
+        ...mcpRulesFor("deny"),
       ];
       const planAgents = {
         ...agentList,

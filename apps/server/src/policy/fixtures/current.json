@@ -5,6 +5,8 @@
   "settings": {
     "addProjectBaseDirectory": { "value": "", "locked": true },
     "agentFeedback": { "value": { "mode": "off" }, "locked": true },
+    "agentInstructions": { "value": "", "locked": true },
+    "autoProvisionedProviderInstanceIds": { "value": [], "locked": true },
     "autoResumeLimitedThreads": { "value": false, "locked": true },
     "autoUpdateProviders": { "value": false, "locked": true },
     "automaticGitFetchInterval": { "value": 30000, "locked": true },
@@ -40,6 +42,10 @@
     },
     "deviceOnboardingCompleted": { "value": false, "locked": true },
     "disabledAgentMcpServers": { "value": [], "locked": true },
+    "disabledAgentMcpServersByRole": {
+      "value": { "review": { "*": true }, "research": { "*": true } },
+      "locked": true
+    },
     "disabledSkills": { "value": [], "locked": true },
     "dismissedMcpSignIns": { "value": [], "locked": true },
     "easDeviceHosts": { "value": [], "locked": true },
@@ -64,6 +70,16 @@
     "mcpServers": { "value": {}, "locked": true },
     "newWorktreesStartFromOrigin": { "value": true, "locked": true },
     "offeredSourceControlProviders": { "value": {}, "locked": true },
+    "plugins": {
+      "value": {
+        "cerno": { "enabled": true },
+        "playbook": { "enabled": true },
+        "shipQueue": { "enabled": true },
+        "hostGuards": { "enabled": true },
+        "mrp": { "enabled": true, "runRoots": [], "pollIntervalMs": 1000 }
+      },
+      "locked": true
+    },
     "previousWorktreesDirectories": { "value": [], "locked": true },
     "projectSettingsFolded": { "value": false, "locked": true },
     "promptSuggestionsEnabled": { "value": true, "locked": true },

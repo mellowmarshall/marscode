@@ -40,6 +40,7 @@ import * as ServerConfig from "../config.ts";
 import { hostGpuEmulatorArgs, localX11Socket, readOnlyEmulatorArgs } from "./DeviceLeases.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
+import { ensureAgentDeviceStateDir } from "./agentDeviceStateDir.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { deviceHubNodeArgs } from "./deviceHubNodeArgs.ts";
@@ -484,6 +485,18 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       ),
     );
 
+  const prepareAgentDeviceStateDir = Effect.fnUntraced(function* () {
+    const stateDir = yield* ensureAgentDeviceStateDir({
+      fs,
+      path,
+      baseDir: config.baseDir,
+      stateDir: config.stateDir,
+      platform: hostPlatform,
+    });
+    yield* prepareDirectory(stateDir);
+    return stateDir;
+  });
+
   const spawnHub = Effect.fn("LocalDeviceHost.spawnHub")(function* (
     hubTool: DeviceToolPaths,
     nodePath: string,
@@ -491,7 +504,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   ): Effect.fn.Return<HubProcess, DeviceHost.DeviceHostError> {
     yield* reapStaleHub;
     const stamp = yield* emulatorStamp;
-    yield* prepareDirectory(agentDeviceStateDir(path, config.stateDir));
+    yield* prepareAgentDeviceStateDir();
     // The hub records its token in this folder, kept with the rest of the server's state.
     const hubStateDir = path.join(config.stateDir, "device", "hub");
     yield* prepareDirectory(hubStateDir);
@@ -664,8 +677,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     | DeviceHost.DeviceHostTimeoutError
     | DeviceHost.AgentDeviceStartError
   > {
-    const stateDir = agentDeviceStateDir(path, config.stateDir);
-    yield* prepareDirectory(stateDir);
+    const stateDir = yield* prepareAgentDeviceStateDir();
     const existing = yield* readDaemonFile().pipe(Effect.option);
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),

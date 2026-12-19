@@ -406,7 +406,6 @@ it.effect.each([
       const { fs, path, git, workspaceRoot, worktreePath, restore, thread } = yield* fixture;
       const hooks = path.join(workspaceRoot, ".git", "hooks");
       const hook = path.join(hooks, "post-checkout");
-      if (scenario !== "restart") yield* git(workspaceRoot, ["branch", thread.branch]);
       yield* fs.makeDirectory(hooks, { recursive: true });
       yield* fs.writeFileString(hook, "#!/bin/sh\nexit 1\n");
       yield* fs.chmod(hook, 0o755);

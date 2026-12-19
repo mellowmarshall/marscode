@@ -19,7 +19,7 @@ import { canonicalProtectedDiffSha256 } from "@t3tools/guard-protocol/digests";
 import { resolveGitRepoRoot, resolveSafeDirectoryScope } from "@t3tools/guard-protocol/task-grant";
 import { createJob, updateJob } from "@t3tools/ship-queue/jobStore";
 import { protectedDiffDigest } from "@t3tools/ship-queue/houseGate";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   extractFleetTargetsFromJson,
@@ -35,7 +35,11 @@ import {
 } from "./GuardTaskGrants.ts";
 
 const tmpDirs: string[] = [];
+beforeEach(() => {
+  vi.stubEnv("T3CODE_THREAD_ID", "");
+});
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   for (const dir of tmpDirs.splice(0).toReversed()) {
     NodeFS.rmSync(dir, { recursive: true, force: true });

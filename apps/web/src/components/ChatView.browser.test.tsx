@@ -6,7 +6,10 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   IssueTrackerKind,
+  NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  RuntimeRequestId,
+  SERVER_APPROVAL_PROVIDER_SESSION_ID,
   ThreadId,
   WS_METHODS,
   type IssueDetail,
@@ -17,6 +20,7 @@ import {
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
@@ -562,6 +566,55 @@ it("Enter on an empty prompt resumes an interrupted thread", async () => {
     expect(dispatchedCommands()).toContainEqual(
       expect.objectContaining({ manualContinuationOfRunId: interruptedRun.id }),
     ),
+  );
+});
+
+it("sends a prompt while only a server-owned approval is pending", async () => {
+  const history = threadWithHistory("server-approval", 1);
+  const thread = {
+    ...history,
+    runtimeRequests: [
+      {
+        id: RuntimeRequestId.make("server-approval:guard:req-1"),
+        nodeId: NodeId.make("server-approval-node"),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "command" as const,
+        status: "pending" as const,
+        responseCapability: {
+          type: "live" as const,
+          providerSessionId: SERVER_APPROVAL_PROVIDER_SESSION_ID,
+        },
+        createdAt: DateTime.makeUnsafe(Date.parse("2026-01-01T00:00:00.000Z")),
+        resolvedAt: null,
+      },
+    ],
+  };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("Ship the fix");
+  await userEvent.keyboard("{Enter}");
+
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({ type: "message.dispatch", text: "Ship the fix" }),
+    ),
+  );
+  expect(dispatchedCommands().map((command) => command.type)).not.toContain(
+    "runtime-request.respond",
   );
 });
 
