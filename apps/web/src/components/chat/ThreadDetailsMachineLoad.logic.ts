@@ -42,6 +42,41 @@ export interface HostStorageSummary {
   readonly allUsedPercent: number;
 }
 
+export interface HostGpuSummary {
+  readonly utilizationPercent: number;
+  readonly name: string | null;
+  readonly vram: {
+    readonly usedBytes: number;
+    readonly totalBytes: number;
+    readonly usedPercent: number;
+  } | null;
+}
+
+export function summarizeHostGpu(
+  snapshot: Pick<HostResourcesSnapshot, "gpu">,
+): HostGpuSummary | null {
+  const gpu = snapshot.gpu;
+  if (!gpu || gpu.utilization === null) return null;
+  const vramTotal = gpu.vramTotalBytes ?? null;
+  const vramUsed = gpu.vramUsedBytes ?? null;
+  const clampedUsed =
+    vramTotal !== null && vramUsed !== null ? Math.min(vramTotal, Math.max(0, vramUsed)) : null;
+  const vram =
+    vramTotal !== null && clampedUsed !== null && vramTotal > 0
+      ? {
+          usedBytes: clampedUsed,
+          totalBytes: vramTotal,
+          usedPercent: percentUsed(clampedUsed, vramTotal),
+        }
+      : null;
+  const trimmedName = gpu.name?.trim();
+  return {
+    utilizationPercent: percentOf(gpu.utilization),
+    name: trimmedName ? trimmedName : null,
+    vram,
+  };
+}
+
 export function summarizeHostStorage(
   snapshot: Pick<HostResourcesSnapshot, "diskFreeBytes" | "diskTotalBytes" | "disks">,
 ): HostStorageSummary | null {

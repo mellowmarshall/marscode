@@ -89,6 +89,13 @@ export const makeNativeFleetFromContext = Effect.fn("NativeFleet.makeFromContext
       readHostResources: Option.isSome(hostResourcesOpt)
         ? () => runWithServices(hostResourcesOpt.value.read.pipe(Effect.orElseSucceed(() => null)))
         : undefined,
+      readGpu:
+        Option.isSome(hostResourcesOpt) && hostResourcesOpt.value.readGpu
+          ? () =>
+              runWithServices(
+                hostResourcesOpt.value.readGpu!.pipe(Effect.orElseSucceed(() => null)),
+              )
+          : undefined,
       readDesktopPower: Option.isSome(hostPowerOpt)
         ? () => runWithServices(hostPowerOpt.value.snapshot.pipe(Effect.orElseSucceed(() => null)))
         : Option.isSome(desktopTelemetryOpt)

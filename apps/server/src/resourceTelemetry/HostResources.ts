@@ -2,6 +2,7 @@ import { HostSystemProbes, type HostCpuSample } from "./HostSystemProbes.ts";
 
 export { HostSystemProbes };
 import type {
+  HostGpuSnapshot,
   HostPressure,
   HostPressureAgent,
   HostPressureSevereSince,
@@ -47,6 +48,7 @@ import {
 } from "./HostPressureClassify.ts";
 import { unescapeMountField } from "./HostDiskDiscovery.ts";
 import { makeHostDiskSampler } from "./HostDiskSampler.ts";
+import { makeHostGpuSampler } from "./HostGpuSampler.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
@@ -54,6 +56,7 @@ export class HostResources extends Context.Service<
   HostResources,
   {
     readonly read: Effect.Effect<HostResourcesSnapshot>;
+    readonly readGpu?: Effect.Effect<HostGpuSnapshot | null>;
     /** Changes only; samples while someone listens. */
     readonly pressure: Stream.Stream<HostPressure>;
     /** The latest pressure, sampling once when nobody listens. */
@@ -180,6 +183,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   });
 
   const { diskSpace, sampleDisks } = yield* makeHostDiskSampler({ levels, readFile });
+  const { sampleGpu } = yield* makeHostGpuSampler({ readFile });
 
   // File scans can fill memory.high with reclaimable cache. Only discount mild stalls
   // when both the host and the agents' working set have room.
@@ -487,7 +491,9 @@ const make = Effect.fn("makeHostResources")(function* () {
         memoryMax - (memoryCurrent - reclaimable),
       );
     }
-    const { disk, disks } = yield* sampleDisks;
+    const [{ disk, disks }, gpu] = yield* Effect.all([sampleDisks, sampleGpu], {
+      concurrency: 2,
+    });
     return {
       sampledAt: DateTime.toEpochMillis(yield* DateTime.now),
       cpuUtilization,
@@ -497,6 +503,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       diskFreeBytes: disk?.free ?? null,
       diskTotalBytes: disk?.total ?? null,
       ...(disks.length > 0 ? { disks } : {}),
+      ...(gpu !== null ? { gpu } : {}),
     };
   });
 
@@ -515,7 +522,12 @@ const make = Effect.fn("makeHostResources")(function* () {
   const readPressure = Stream.runHead(pressure).pipe(
     Effect.map((latest) => (latest._tag === "Some" ? latest.value : CALM_HOST_PRESSURE)),
   );
-  return HostResources.of({ read: Cache.get(cache, "host"), pressure, readPressure });
+  return HostResources.of({
+    read: Cache.get(cache, "host"),
+    readGpu: sampleGpu,
+    pressure,
+    readPressure,
+  });
 });
 
 export const layer = Layer.effect(HostResources, make());
