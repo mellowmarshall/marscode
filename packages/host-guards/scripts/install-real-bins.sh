@@ -19,9 +19,16 @@ is_guard_shim() {
   fi
   { IFS= read -r line1 && IFS= read -r line2; } <"$1" 2>/dev/null || return 1
   if [ "$line1" = "#!/usr/bin/env bash" ]; then
-    case "$line2" in "# managed by devtools/host-guards: "*) ;; *) return 1 ;; esac
-    line3="$(sed -n 3p "$1" 2>/dev/null)"
-    case "$line3" in "exec /usr/bin/python3 -IB "*exp-cli-guard.py*) return 0 ;; *) return 1 ;; esac
+    case "$line2" in
+      "# managed by devtools/host-guards: "*)
+        line3="$(sed -n 3p "$1" 2>/dev/null)"
+        case "$line3" in "exec /usr/bin/python3 -IB "*exp-cli-guard.py*) return 0 ;; *) return 1 ;; esac
+        ;;
+      "# gh — agent-identity shim for GitHub CLI. Managed by devtools/gh-id."*)
+        return 0
+        ;;
+      *) return 1 ;;
+    esac
   fi
   [ "$line1" = "#!/bin/bash -p" ] || return 1
   case "$line2" in "# MarsCode host "*shim* | "# Host "*shim*) ;; *) return 1 ;; esac

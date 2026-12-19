@@ -902,7 +902,7 @@ exit ${REFUSED_EXIT_CODE}
     const stub = NodePath.join(root, "stub");
     for (const dir of [bin, guards, realDir, realBin, stub])
       NodeFS.mkdirSync(dir, { recursive: true });
-    for (const name of ["fly", "pnpm", "npm"]) {
+    for (const name of ["fly", "pnpm", "npm", "gh"]) {
       NodeFS.writeFileSync(NodePath.join(realBin, name), `#!/bin/sh\necho real-${name}\n`, {
         mode: 0o755,
       });
@@ -919,6 +919,9 @@ exit ${REFUSED_EXIT_CODE}
     // An earlier faulty run kept the same guards in real/: the cleanup drops them.
     NodeFS.writeFileSync(NodePath.join(realDir, "fly"), cliGuard, { mode: 0o755 });
     NodeFS.symlinkSync(pyGuard, NodePath.join(realDir, "pnpm"));
+    const legacyGhId =
+      '#!/usr/bin/env bash\n# gh — agent-identity shim for GitHub CLI. Managed by devtools/gh-id.\nexec gh "$@"\n';
+    NodeFS.writeFileSync(NodePath.join(realDir, "gh"), legacyGhId, { mode: 0o755 });
     // A link to a directory where the npm shim goes.
     const userDir = NodePath.join(root, "user-dir");
     NodeFS.mkdirSync(userDir);
@@ -958,6 +961,10 @@ exit ${REFUSED_EXIT_CODE}
     );
     expect(NodeFS.existsSync(NodePath.join(realDir, "fly"))).toBe(false);
     expect(NodeFS.existsSync(NodePath.join(realDir, "pnpm"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(realDir, "gh"))).toBe(false);
+    expect(NodeFS.readFileSync(NodePath.join(bin, "gh"), "utf8")).toContain(
+      `REAL_GH='${realBin}/gh'`,
+    );
     // The npm shim replaced the link (it was not written into the directory), which is kept aside.
     expect(NodeFS.lstatSync(NodePath.join(bin, "npm")).isSymbolicLink()).toBe(false);
     expect(NodeFS.readFileSync(NodePath.join(bin, "npm"), "utf8")).toContain(
