@@ -576,7 +576,7 @@ export default defineConfig({
       },
       {
         // The clients have no Effect platform layer to supply these.
-        files: ["apps/web/**", "apps/mobile/**"],
+        files: ["apps/web/**", "apps/mobile/**", "packages/terminal-ghostty/**"],
         rules: {
           "effecttsgo/global-console": "off",
           "effecttsgo/global-date": "off",

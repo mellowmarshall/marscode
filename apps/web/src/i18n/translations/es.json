@@ -10037,7 +10037,6 @@
   "1b701d046029f013": "No se puede abrir el archivo en el navegador",
   "e302f2ff8b95e12b": "No se pudo copiar la ruta relativa",
   "62464c2e857ca14f": "No se pudo copiar la ruta completa",
-  "b0f0eb1ac68d5dc8": "La API del portapapeles no está disponible.",
   "c0da2587fc795ced": "Vista previa del contenido",
   "ca22903258f8a238": "Abrir en el navegador integrado",
   "46377bad527326ed": "Descargar",
@@ -19027,7 +19026,6 @@
     " para gestionar sus proveedores de secretos."
   ],
   "13d4f258e93f1dc1": "Conecta un entorno para gestionar los proveedores de secretos de los que leen sus variables de proveedor.",
-  "88466f5a03be2419": "Ajuste de todo el entorno. Selecciona un entorno para cambiarlo.",
   "086f5a6d6476d383": [
     "¿Quitar ",
     {
@@ -21201,7 +21199,6 @@
   "e84e6c201ab89df1": "Restablecer al valor heredado",
   "ee3a7b625ec7399d": "Esta conexión no tiene permiso para cambiar los ajustes del entorno principal.",
   "68449937bfdab97c": "Vuelve a conectar el entorno seleccionado para cambiar este ajuste.",
-  "2e31de228d8d4aa6": "Ajuste de todo el entorno. Selecciona un entorno para cambiarlo.",
   "ef28651b439c7ef2": "Guardado en este dispositivo. Selecciona Todos los proyectos para cambiarlo.",
   "4bec371d2bc40155": "Varía entre los entornos seleccionados",
   "3e5dfaef8d5cc08a": "Anulado para este proyecto",
@@ -25019,5 +25016,58 @@
   "ff5623c54141db20": "All playbook sections disabled",
   "ff758aa3234381cc": "Looking for training runs…",
   "ffd830890ae34cae": ["Enforce public hygiene for ", ["repo"]],
-  "ffe1a6f953b7cb8a": "Recent steps"
+  "ffe1a6f953b7cb8a": "Recent steps",
+  "b4761d662bed1fc9": "No se puede bifurcar desde la última respuesta.",
+  "2f138fe15b316411": "Cargando totales",
+  "055d31a92a3431ab": [["projects"], " · ", ["environments"]],
+  "18617c48ad63b6fb": "Bifurcar desde la última respuesta",
+  "fd0322cdd77dacec": "Preparando la descarga del archivo…",
+  "04251538afa1eaf4": "Propietario",
+  "7baeba88b961ec4c": "Ajuste de todo el entorno. Selecciona Todos los proyectos para cambiarlo.",
+  "613ad09677b05c45": "Ajuste de todo el entorno. Selecciona Todos los proyectos para cambiarlo.",
+  "6595ad358d877e28": "Filtrar entornos",
+  "ecc1823f3b7b99dc": ["Cuenta de ", ["label"], " para ", ["owner"], " en ", ["host"]],
+  "371d90deafc56de4": ["Cuenta de ", ["label"], " para ", ["repository"], " en ", ["host"]],
+  "54603e12d94d2b7d": ["Cuenta de ", ["label"], " · ", ["environment"]],
+  "d9d03bb9f1e156ab": ["Cuenta de ", ["label"]],
+  "639231705b9eebf8": "El inicio de sesión elegido ya no está activo, así que se usa la cuenta predeterminada.",
+  "cdea84304882e4b6": [
+    "El inicio de sesión con el que se leen y escriben las pull requests de ",
+    ["repository"],
+    ". Predeterminado sigue al propietario ",
+    ["owner"],
+    " en la configuración de Control de versiones."
+  ],
+  "a21254b9f28477f8": ["Cuenta de ", ["label"], " para ", ["repository"]],
+  "ee6b90e6f14ca6b5": [
+    "Predeterminada (",
+    {
+      "t": "RedactedLogin",
+      "i": 1
+    },
+    ")"
+  ],
+  "affaa9baf4210546": "Predeterminada",
+  "9074ac3bf0bf490a": [
+    "Este inicio de sesión ya no está activo, así que ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " usa la cuenta predeterminada."
+  ],
+  "4e1b110c75783939": "Quitar anulación",
+  "8c55d525001ecbb6": "Propietarios de repositorios",
+  "4e15e440ba9dc3f5": "Repositorios",
+  "3835b3c7433ed636": [
+    ["variable"],
+    " está definido en el servidor, así que anula esta elección hasta que se quite."
+  ],
+  "aaa9c9ba42349d8f": ["Quitar anulación de ", ["name"]],
+  "a53fb5c2c4ea1862": "Cuenta predeterminada",
+  "db7510b9fd01d062": "Anulaciones",
+  "4b0d04596075e4c8": "Todos los repositorios usan la cuenta predeterminada. Añade una anulación para usar otro inicio de sesión en un propietario o repositorio.",
+  "1c62629150f90c20": "Todos los repositorios de este propietario",
+  "d474542c17ada902": "Añadir anulación",
+  "8077d6efcae6cf94": "Cargando issues"
 }

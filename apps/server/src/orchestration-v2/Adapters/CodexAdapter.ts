@@ -161,6 +161,7 @@ import {
   codexHomeLaunchArgs,
   materializeCodexShadowHome,
   resolveCodexHomeLayout,
+  withCodexSqliteHome,
 } from "../../provider/Drivers/CodexHomeLayout.ts";
 import {
   boundProviderEventForLogging,
@@ -1892,12 +1893,6 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
-      ...Object.fromEntries(
-        Object.entries(input.worktreeEnv ?? {}).map(([k, v]) => [
-          `shell_environment_policy.set.${k}`,
-          v,
-        ]),
-      ),
       ...(!input.backgroundCompaction
         ? {}
         : input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
@@ -1906,6 +1901,21 @@ function codexThreadRuntimeParams(input: {
       ...(input.reasoningEffort === undefined
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
+      // The workspace's own variables, such as the GitHub login for its repository. Protocol
+      // logging redacts keys that end in a secret's name, as `GH_TOKEN` does.
+      ...(input.threadId === null
+        ? {}
+        : Object.fromEntries(
+            Object.entries(ProviderAdapter.runtimePolicyEnvironment(input.runtimePolicy)).map(
+              ([name, value]) => [`shell_environment_policy.set.${name}`, value],
+            ),
+          )),
+      ...Object.fromEntries(
+        Object.entries(input.worktreeEnv ?? {}).map(([k, v]) => [
+          `shell_environment_policy.set.${k}`,
+          v,
+        ]),
+      ),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
@@ -2347,7 +2357,10 @@ export const createCodexAdapter = Effect.fn("CodexAdapter.createCodexAdapter")(f
     launchArgs: codexHomeLaunchArgs(yield* Path.Path, homeLayout, config.launchArgs),
   } satisfies CodexSettings;
 
-  const mergedEnvironment = yield* mergeProviderInstanceEnvironment(environment, hostEnvironment);
+  const mergedEnvironment = withCodexSqliteHome(
+    homeLayout,
+    yield* mergeProviderInstanceEnvironment(environment, hostEnvironment),
+  );
   return yield* makeCodexAdapter({
     instanceId,
     settings,
@@ -9990,7 +10003,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               }
             }),
           resumeTurn: (input) => runtime.startTurn(ProviderAdapter.resumeTurnInput(input)),
-          prefersDelegatedTaskReferences: true,
+          prefersMessageReferences: true,
           supportsRestartSteerReceipts: () => supportsRestartSteerReceipts,
           startTurn: (turnInput) => {
             const continuation =

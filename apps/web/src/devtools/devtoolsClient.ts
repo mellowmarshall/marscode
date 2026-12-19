@@ -189,7 +189,9 @@ async function resolveHttpRequestAuth(
     Effect.flatMap((context) =>
       Effect.gen(function* () {
         let activeAuth: Extract<PreparedHttpAuthorization, { readonly _tag: "Dpop" }> = dpopAuth;
-        const remoteOpt = yield* Effect.serviceOption(RemoteEnvironmentAuthorization);
+        const remoteOpt = yield* Effect.serviceOption(
+          RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+        );
         if (Option.isSome(remoteOpt)) {
           if (dpopAuth.directConnection !== undefined) {
             activeAuth = yield* remoteOpt.value.authorizeDirectDpopHttp(

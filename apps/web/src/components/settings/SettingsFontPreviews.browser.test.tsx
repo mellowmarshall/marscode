@@ -3,7 +3,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { GhosttyTerminalSurface } from "~/terminal/ghostty/surface";
+import { GhosttyTerminalSurface } from "@t3tools/terminal-ghostty/surface";
 import { TerminalFontPreview } from "./SettingsFontPreviews";
 
 it("scrolls Settings when wheeling over the initialized terminal preview", async () => {
