@@ -81,6 +81,8 @@ export const SEAM_GROUPS: ReadonlyArray<SeamGroup> = [
       "src/devtools/DevtoolsHttp.test.ts",
       "src/devtools/DevtoolsContractParity.test.ts",
       "src/devtools/fleet/FleetAlerts.test.ts",
+      "src/resourceTelemetry/HostGpuProbe.test.ts",
+      "src/resourceTelemetry/HostGpuGuard.test.ts",
       "src/devtools/reaper/ReaperCargo.test.ts",
       "src/devtools/reaper/ReaperSweep.test.ts",
       "src/plugins/PluginGate.test.ts",
