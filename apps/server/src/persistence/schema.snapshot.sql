@@ -304,7 +304,7 @@ CREATE TABLE orchestration_v2_projection_messages (
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       payload_json TEXT NOT NULL
-    , search_text TEXT);
+    , search_text TEXT, cjk_bigrams TEXT);
 
 -- @statement
 CREATE TABLE orchestration_v2_projection_plans (
@@ -888,6 +888,14 @@ CREATE VIRTUAL TABLE orchestration_v2_message_search USING fts5(
     );
 
 -- @statement
+CREATE VIRTUAL TABLE orchestration_v2_message_cjk_search USING fts5(
+      text,
+      content = '',
+      contentless_delete = 1,
+      tokenize = 'unicode61'
+    );
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (1, '1970-01-01 00:00:00', 'OrchestrationEvents');
 
 -- @statement
@@ -1113,7 +1121,19 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (166, '1970-01-01 00:00:00', 'TimelineHistoryReadIndexes');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (167, '1970-01-01 00:00:00', 'LegacyCommandReceiptsIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (168, '1970-01-01 00:00:00', 'ThreadMessageCjkSearch');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (169, '1970-01-01 00:00:00', 'ProviderThreadNativeIdIndex');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (17, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAt');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (170, '1970-01-01 00:00:00', 'ProviderTurnUsageIndex');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (18, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAtIndex');
@@ -2212,6 +2232,40 @@ CREATE INDEX orchestration_v2_projection_run_attempts_root_latest_idx
     );
 
 -- @statement
+CREATE INDEX orchestration_command_receipts_legacy_thread_idx
+    ON orchestration_command_receipts(command_type)
+    WHERE command_type = 'legacy'
+      AND aggregate_kind = 'thread';
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_provider_threads_native_id_idx
+    ON orchestration_v2_projection_provider_threads(
+      driver,
+      provider_instance_id,
+      CASE
+        WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId')
+      END,
+      thread_id
+    )
+    WHERE (
+      CASE
+        WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId')
+      END
+    ) IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_provider_turns_usage_idx
+    ON orchestration_v2_projection_provider_turns(
+      provider_thread_id,
+      (CASE
+        WHEN lower(json_extract(payload_json, '$.tokenUsage.updatedAt')) = 'now' THEN NULL
+        ELSE julianday(json_extract(payload_json, '$.tokenUsage.updatedAt'))
+      END) DESC,
+      ordinal
+    )
+    WHERE json_extract(payload_json, '$.tokenUsage') IS NOT NULL;
+
+-- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert
     AFTER INSERT ON orchestration_v2_projection_turn_items
     BEGIN
@@ -2613,3 +2667,245 @@ CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_delete
       DELETE FROM orchestration_v2_projection_turn_item_ordinal_buckets
       WHERE thread_id = old.thread_id AND level = 2 AND bucket = old.ordinal >> 10 AND item_count <= 0;
     END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_message_cjk_search_insert
+      AFTER INSERT ON orchestration_v2_projection_messages
+      WHEN new.cjk_bigrams IS NOT NULL AND 
+  
+  new.streaming = 0
+  AND json_valid(new.payload_json)
+  AND (
+    new.role = 'assistant'
+    OR (
+      new.role = 'user'
+      AND COALESCE(json_extract(new.payload_json, '$.createdBy'), 'user') = 'user'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_threads AS excluded_threads
+    WHERE excluded_threads.thread_id = new.thread_id
+      AND (
+  excluded_threads.deleted_at IS NOT NULL
+  OR excluded_threads.archived_at IS NOT NULL
+  OR (
+    json_valid(excluded_threads.payload_json) IS 1
+    AND (
+      json_extract(excluded_threads.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(excluded_threads.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(excluded_threads.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(excluded_threads.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(excluded_threads.payload_json, '$.handoff.state') IS 'departed'
+    )
+  )
+)
+  )
+
+  AND 
+  CASE
+    WHEN NOT json_valid(new.payload_json) THEN NULL
+    WHEN substr(json_extract(new.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
+      THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '	
+                  　﻿')
+    ELSE json_extract(new.payload_json, '$.text')
+  END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
+
+
+      BEGIN
+        INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
+        VALUES (new.rowid, new.cjk_bigrams);
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_message_cjk_search_update
+      AFTER UPDATE ON orchestration_v2_projection_messages
+      WHEN (old.cjk_bigrams IS NOT NULL OR new.cjk_bigrams IS NOT NULL)
+        AND (
+          old.cjk_bigrams IS NOT new.cjk_bigrams
+          OR old.streaming IS NOT new.streaming
+          OR old.role IS NOT new.role
+          OR NOT (json_valid(old.payload_json) AND json_valid(new.payload_json))
+          OR json_extract(old.payload_json, '$.createdBy')
+            IS NOT json_extract(new.payload_json, '$.createdBy')
+        )
+      BEGIN
+        DELETE FROM orchestration_v2_message_cjk_search
+        WHERE rowid = old.rowid AND old.cjk_bigrams IS NOT NULL;
+        INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
+        SELECT new.rowid, new.cjk_bigrams
+        WHERE new.cjk_bigrams IS NOT NULL AND 
+  
+  new.streaming = 0
+  AND json_valid(new.payload_json)
+  AND (
+    new.role = 'assistant'
+    OR (
+      new.role = 'user'
+      AND COALESCE(json_extract(new.payload_json, '$.createdBy'), 'user') = 'user'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_threads AS excluded_threads
+    WHERE excluded_threads.thread_id = new.thread_id
+      AND (
+  excluded_threads.deleted_at IS NOT NULL
+  OR excluded_threads.archived_at IS NOT NULL
+  OR (
+    json_valid(excluded_threads.payload_json) IS 1
+    AND (
+      json_extract(excluded_threads.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(excluded_threads.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(excluded_threads.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(excluded_threads.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(excluded_threads.payload_json, '$.handoff.state') IS 'departed'
+    )
+  )
+)
+  )
+
+  AND 
+  CASE
+    WHEN NOT json_valid(new.payload_json) THEN NULL
+    WHEN substr(json_extract(new.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
+      THEN ltrim(substr(json_extract(new.payload_json, '$.text'), 12), '	
+                  　﻿')
+    ELSE json_extract(new.payload_json, '$.text')
+  END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
+
+;
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_message_cjk_search_delete
+      AFTER DELETE ON orchestration_v2_projection_messages
+      WHEN old.cjk_bigrams IS NOT NULL
+      BEGIN
+        DELETE FROM orchestration_v2_message_cjk_search WHERE rowid = old.rowid;
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_message_cjk_search_thread_exclude
+      AFTER UPDATE ON orchestration_v2_projection_threads
+      WHEN NOT (
+  old.deleted_at IS NOT NULL
+  OR old.archived_at IS NOT NULL
+  OR (
+    json_valid(old.payload_json) IS 1
+    AND (
+      json_extract(old.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(old.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(old.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(old.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(old.payload_json, '$.handoff.state') IS 'departed'
+    )
+  )
+)
+        AND (
+  new.deleted_at IS NOT NULL
+  OR new.archived_at IS NOT NULL
+  OR (
+    json_valid(new.payload_json) IS 1
+    AND (
+      json_extract(new.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(new.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(new.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(new.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(new.payload_json, '$.handoff.state') IS 'departed'
+    )
+  )
+)
+      BEGIN
+        DELETE FROM orchestration_v2_message_cjk_search
+        WHERE rowid IN (
+          SELECT messages.rowid
+          FROM orchestration_v2_projection_messages AS messages
+          WHERE messages.thread_id = new.thread_id
+            AND messages.cjk_bigrams IS NOT NULL
+        );
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_message_cjk_search_thread_include
+      AFTER UPDATE ON orchestration_v2_projection_threads
+      WHEN (
+  old.deleted_at IS NOT NULL
+  OR old.archived_at IS NOT NULL
+  OR (
+    json_valid(old.payload_json) IS 1
+    AND (
+      json_extract(old.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(old.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(old.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(old.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(old.payload_json, '$.handoff.state') IS 'departed'
+    )
+  )
+)
+        AND NOT (
+  new.deleted_at IS NOT NULL
+  OR new.archived_at IS NOT NULL
+  OR (
+    json_valid(new.payload_json) IS 1
+    AND (
+      json_extract(new.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(new.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(new.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(new.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(new.payload_json, '$.handoff.state') IS 'departed'
+    )
+  )
+)
+      BEGIN
+        DELETE FROM orchestration_v2_message_cjk_search
+        WHERE rowid IN (
+          SELECT messages.rowid
+          FROM orchestration_v2_projection_messages AS messages
+          WHERE messages.thread_id = new.thread_id
+            AND messages.cjk_bigrams IS NOT NULL
+        );
+        INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
+        SELECT messages.rowid, messages.cjk_bigrams
+        FROM orchestration_v2_projection_messages AS messages
+        WHERE messages.thread_id = new.thread_id
+          AND messages.cjk_bigrams IS NOT NULL
+          AND 
+  
+  messages.streaming = 0
+  AND json_valid(messages.payload_json)
+  AND (
+    messages.role = 'assistant'
+    OR (
+      messages.role = 'user'
+      AND COALESCE(json_extract(messages.payload_json, '$.createdBy'), 'user') = 'user'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_threads AS excluded_threads
+    WHERE excluded_threads.thread_id = messages.thread_id
+      AND (
+  excluded_threads.deleted_at IS NOT NULL
+  OR excluded_threads.archived_at IS NOT NULL
+  OR (
+    json_valid(excluded_threads.payload_json) IS 1
+    AND (
+      json_extract(excluded_threads.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(excluded_threads.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(excluded_threads.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(excluded_threads.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(excluded_threads.payload_json, '$.handoff.state') IS 'departed'
+    )
+  )
+)
+  )
+
+  AND 
+  CASE
+    WHEN NOT json_valid(messages.payload_json) THEN NULL
+    WHEN substr(json_extract(messages.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
+      THEN ltrim(substr(json_extract(messages.payload_json, '$.text'), 12), '	
+                  　﻿')
+    ELSE json_extract(messages.payload_json, '$.text')
+  END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
+
+;
+      END;
