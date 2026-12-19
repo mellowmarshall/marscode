@@ -28,6 +28,7 @@ import {
 } from "../plugins/PluginGate.ts";
 import { startPluginCliSync } from "../plugins/PluginCliSync.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import { startHostGpuGuard } from "../resourceTelemetry/HostGpuGuard.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { discoverTools } from "./CliProcessExec.ts";
@@ -355,6 +356,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
           reconcileMergedShipQueueGrants(broker),
         );
         yield* startPluginCliSync(serverConfig);
+        yield* startHostGpuGuard();
         yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
       }
 
