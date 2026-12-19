@@ -17,9 +17,11 @@ import {
   GraphQLResolver,
 } from "effect/graphql";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as RequestResolver from "effect/RequestResolver";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Base64 from "effect/encoding/Base64";
 import {
   SourceControlProviderError,
   TrimmedNonEmptyString,
@@ -1337,6 +1339,26 @@ export const make = Effect.gen(function* () {
             }),
           ),
         ),
+    ),
+    getCloneGitConfigEntries: Effect.fn("GitHubSourceControlProvider.getCloneGitConfigEntries")(
+      function* (input) {
+        if (!/^https:\/\//i.test(input.remoteUrl) || !URL.canParse(input.remoteUrl)) return null;
+        const parsed = new URL(input.remoteUrl);
+        if (parsed.username.length > 0 || parsed.password.length > 0) return null;
+        const host = parsed.hostname.toLowerCase();
+        const segments = parsed.pathname
+          .replace(/^\/+/, "")
+          .replace(/\.git$/i, "")
+          .split("/");
+        const repository =
+          input.repository ?? (segments.length >= 2 ? segments.slice(0, 2).join("/") : undefined);
+        const credential = yield* api
+          .credential(host, repository ? { repository } : undefined)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (credential === null) return null;
+        const authorization = `AUTHORIZATION: basic ${Base64.encode(`x-access-token:${Redacted.value(credential.token)}`)}`;
+        return [[`http.${parsed.origin}.extraheader`, authorization]] as const;
+      },
     ),
     getRepositoryVisibility: Effect.fn("GitHubSourceControlProvider.getRepositoryVisibility")(
       function* (input) {

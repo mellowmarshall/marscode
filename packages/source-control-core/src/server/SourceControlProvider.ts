@@ -243,6 +243,10 @@ export class SourceControlProvider extends Context.Service<
       /** The host the repository is on. Without it, the checkout's host. */
       readonly host?: string;
     }) => Effect.Effect<SourceControlRepositoryCloneUrls, SourceControlProviderError>;
+    readonly getCloneGitConfigEntries?: (input: {
+      readonly remoteUrl: string;
+      readonly repository?: string;
+    }) => Effect.Effect<ReadonlyArray<readonly [key: string, value: string]> | null>;
     /**
      * Who can read the repository; GitHub `internal` reads as `private`. Absent where the host
      * cannot say, which callers treat as public.

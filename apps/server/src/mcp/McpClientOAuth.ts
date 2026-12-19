@@ -822,11 +822,17 @@ const make = Effect.gen(function* () {
     return (yield* freshToken(server, refused))?.accessToken;
   });
 
-  /** Whether T3 holds a sign-in for this server at its current URL; reads only the store. */
+  /** Whether T3 holds a sign-in for this server at its current URL; reads the store and ensures background renewal is scheduled. */
   const holdsToken = Effect.fn("McpClientOAuth.holdsToken")(function* (server: ResolvedMcpServer) {
     const stored = yield* readStored(server);
     if (Option.isNone(stored)) return false;
     const { expiresAt, refreshToken } = stored.value;
+    if (refreshToken !== undefined && expiresAt !== undefined) {
+      const key = yield* keyOf(server);
+      if (!backgroundGrants.has(key)) {
+        yield* keepFresh(key, server, stored.value);
+      }
+    }
     return (
       refreshToken !== undefined ||
       expiresAt === undefined ||

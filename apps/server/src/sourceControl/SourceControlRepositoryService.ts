@@ -35,6 +35,7 @@ import {
   type GitCloneProgressLine,
 } from "../project/gitCloneProgress.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { gitConfigEnv } from "../vcs/VcsProcess.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
@@ -450,58 +451,93 @@ export const make = Effect.gen(function* () {
     const normalizedCloneUrl = cloneUrl.replace(/^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)\?/i, "$1/?");
     const provider = input.provider ?? SourceControlProviderKind.make("unknown");
     const timeoutMs = options?.timeoutMs === undefined ? CLONE_TIMEOUT_MS : options.timeoutMs;
-    const clone = git
-      .execute({
-        operation: "SourceControlRepositoryService.cloneRepository",
-        cwd: path.dirname(destinationPath),
-        args: ["clone", "--progress", "--", normalizedCloneUrl, path.basename(destinationPath)],
-        // The deadline is applied below so a timeout is reported as one, not as git's last line.
-        timeoutMs: null,
-        // Buffered output is unused and progress can be huge; cap it while retaining line callbacks.
-        maxOutputBytes: 256 * 1024,
-        appendTruncationMarker: true,
-        keepLineCallbacksAfterTruncation: true,
-        env,
-        progress: { onStderrLine },
-      })
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new SourceControlRepositoryError({
-              operation: "cloneRepository",
-              provider,
-              detail:
-                stderrTail.length > 0
-                  ? stderrTail.join(" ")
-                  : "The repository could not be cloned.",
-              cause,
-            }),
+    const executeClone = (commandEnv: NodeJS.ProcessEnv) => {
+      const clone = git
+        .execute({
+          operation: "SourceControlRepositoryService.cloneRepository",
+          cwd: path.dirname(destinationPath),
+          args: ["clone", "--progress", "--", normalizedCloneUrl, path.basename(destinationPath)],
+          // The deadline is applied below so a timeout is reported as one, not as git's last line.
+          timeoutMs: null,
+          // Buffered output is unused and progress can be huge; cap it while retaining line callbacks.
+          maxOutputBytes: 256 * 1024,
+          appendTruncationMarker: true,
+          keepLineCallbacksAfterTruncation: true,
+          env: commandEnv,
+          progress: { onStderrLine },
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SourceControlRepositoryError({
+                operation: "cloneRepository",
+                provider,
+                detail:
+                  stderrTail.length > 0
+                    ? stderrTail.join(" ")
+                    : "The repository could not be cloned.",
+                cause,
+              }),
+          ),
+        );
+      const watchedClone = onProgress
+        ? clone.pipe(
+            Effect.raceFirst(
+              watchLfsDownload(destinationPath, (partialBytes) =>
+                onProgress(gitLfsDownloadProgressLine(partialBytes, filterPercent)),
+              ),
+            ),
+          )
+        : clone;
+      if (timeoutMs === null) return watchedClone;
+      // Interrupting the clone closes the scope that owns git, which kills it.
+      return watchedClone.pipe(
+        Effect.timeoutOrElse({
+          duration: timeoutMs,
+          orElse: () =>
+            Effect.fail(
+              new SourceControlRepositoryError({
+                operation: "cloneRepository",
+                provider,
+                detail: `The clone timed out after ${Duration.format(Duration.millis(timeoutMs))}.`,
+              }),
+            ),
+        }),
+      );
+    };
+    const recognizedKind =
+      provider !== "unknown" ? provider : sourceControlDefinitions.recognizeRemote(cloneUrl)?.kind;
+    const authEntries =
+      /^https:\/\//i.test(cloneUrl) && recognizedKind !== undefined
+        ? yield* providers.get(recognizedKind).pipe(
+            Effect.flatMap((service) =>
+              service.getCloneGitConfigEntries
+                ? service.getCloneGitConfigEntries({
+                    remoteUrl: cloneUrl,
+                    ...(input.repository !== undefined ? { repository: input.repository } : {}),
+                  })
+                : Effect.succeed(null),
+            ),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+    if (authEntries !== null && authEntries.length > 0) {
+      const platform = yield* HostProcess.Platform;
+      const authedEnv = authEntries.reduce<NodeJS.ProcessEnv>(
+        (acc, [key, value]) => gitConfigEnv(acc, key, value, platform),
+        { ...process.env, ...env },
+      );
+      return yield* executeClone(authedEnv).pipe(
+        Effect.catchIf(
+          (error) => isGitCommandError(error.cause),
+          () => {
+            stderrTail.length = 0;
+            return executeClone(env);
+          },
         ),
       );
-    const watchedClone = onProgress
-      ? clone.pipe(
-          Effect.raceFirst(
-            watchLfsDownload(destinationPath, (partialBytes) =>
-              onProgress(gitLfsDownloadProgressLine(partialBytes, filterPercent)),
-            ),
-          ),
-        )
-      : clone;
-    if (timeoutMs === null) return yield* watchedClone;
-    // Interrupting the clone closes the scope that owns git, which kills it.
-    return yield* watchedClone.pipe(
-      Effect.timeoutOrElse({
-        duration: timeoutMs,
-        orElse: () =>
-          Effect.fail(
-            new SourceControlRepositoryError({
-              operation: "cloneRepository",
-              provider,
-              detail: `The clone timed out after ${Duration.format(Duration.millis(timeoutMs))}.`,
-            }),
-          ),
-      }),
-    );
+    }
+    return yield* executeClone(env);
   });
 
   const cloneRepository = Effect.fn("SourceControlRepositoryService.cloneRepository")(function* (
