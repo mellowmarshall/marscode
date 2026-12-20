@@ -7,13 +7,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type LimitRecoveryTarget,
-  providerAuthWebviewPartition,
-} from "@t3tools/shared/usageLimitsHealth";
+import type { LimitRecoveryTarget } from "@t3tools/shared/usageLimitsHealth";
 import { CopyIcon, ExternalLinkIcon, GlobeIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { createElement, lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { isWebUrl } from "../../browser/webUrl";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
@@ -23,63 +20,12 @@ import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
+import { UsageLimitsAuthResponse } from "./UsageLimitsAuthResponse";
+import { EmbeddedAuthWebview } from "./UsageLimitsAuthWebview";
 
 const ProviderAuthTerminal = lazy(() => import("../settings/ProviderAuthTerminal"));
 
 const COMMAND_OPTIONS = { reportFailure: false, reportDefect: false } as const;
-
-interface AuthWebviewElement extends HTMLElement {
-  addEventListener: HTMLElement["addEventListener"];
-  removeEventListener: HTMLElement["removeEventListener"];
-}
-
-function EmbeddedAuthWebview({
-  initialUrl,
-  flowId,
-  onOpenOsBrowser,
-}: {
-  readonly initialUrl: string;
-  readonly flowId: string;
-  readonly onOpenOsBrowser: () => void;
-}) {
-  const [currentUrl, setCurrentUrl] = useState(initialUrl);
-  const webviewRef = useRef<AuthWebviewElement | null>(null);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Electron webview navigation events to reflect the live URL
-  useEffect(() => {
-    const el = webviewRef.current;
-    if (!el) return;
-    const onNavigate = (event: Event) => {
-      const nextUrl = (event as Event & { readonly url?: unknown }).url;
-      if (typeof nextUrl === "string" && nextUrl.length > 0) setCurrentUrl(nextUrl);
-    };
-    el.addEventListener("did-navigate", onNavigate);
-    el.addEventListener("did-navigate-in-page", onNavigate);
-    return () => {
-      el.removeEventListener("did-navigate", onNavigate);
-      el.removeEventListener("did-navigate-in-page", onNavigate);
-    };
-  }, []);
-
-  return (
-    <div className="overflow-hidden rounded-md border border-border bg-card">
-      <div className="flex items-center gap-2 border-b border-border px-2.5 py-1.5 text-2xs text-muted-foreground">
-        <GlobeIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate font-mono">{currentUrl}</span>
-        <Button size="xs" variant="ghost-muted" onClick={onOpenOsBrowser}>
-          <T>OS browser</T>
-          <ExternalLinkIcon className="size-3" aria-hidden />
-        </Button>
-      </div>
-      {createElement("webview", {
-        ref: webviewRef,
-        src: initialUrl,
-        partition: providerAuthWebviewPartition(flowId),
-        className: "block h-[420px] w-full bg-background",
-      })}
-    </div>
-  );
-}
 
 export function UsageLimitsAuthFlow({
   target,
@@ -323,6 +269,22 @@ export function UsageLimitsAuthFlow({
     terminalSending.current = false;
   };
 
+  async function submitCallback(callbackUrl: string): Promise<boolean> {
+    if (!auth?.flowId) return false;
+    setError(null);
+    const result = await complete({
+      environmentId: target.environmentId,
+      input: { instanceId: target.instanceId, flowId: auth.flowId, callbackUrl },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        failure instanceof Error ? failure.message : gt`Could not complete sign-in. Try again.`,
+      );
+    }
+    return result._tag === "Success";
+  }
+
   const ownedSucceeded =
     auth?.phase === "succeeded" && ownedFlowId !== null && auth.flowId === ownedFlowId;
 
@@ -420,6 +382,14 @@ export function UsageLimitsAuthFlow({
           onOpenOsBrowser={() => void openInOsBrowser()}
         />
       ) : null}
+
+      <UsageLimitsAuthResponse
+        interaction={interaction ?? null}
+        hasUrl={Boolean(url)}
+        disabled={!canManage}
+        onCredentials={(values) => sendInteraction({ type: "credentials", values })}
+        onCallback={submitCallback}
+      />
 
       {interaction?.type === "terminal" && auth?.flowId ? (
         <Suspense fallback={<span className="text-muted-foreground">{gt`Loading terminal…`}</span>}>
