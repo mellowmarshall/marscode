@@ -207,7 +207,7 @@ CREATE TABLE orchestration_v2_projection_runs (
       requested_at TEXT NOT NULL,
       completed_at TEXT,
       payload_json TEXT NOT NULL
-    , provider_instance_id TEXT);
+    , provider_instance_id TEXT, model_anchor INTEGER NOT NULL DEFAULT 0);
 
 -- @statement
 CREATE TABLE orchestration_v2_projection_run_attempts (
@@ -620,7 +620,7 @@ CREATE TABLE task_folders (
       project_is_worktree INTEGER NOT NULL,
       repositories_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL
-    );
+    , base_branch TEXT);
 
 -- @statement
 CREATE TABLE agent_feedback (
@@ -1134,6 +1134,21 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (170, '1970-01-01 00:00:00', 'ProviderTurnUsageIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (171, '1970-01-01 00:00:00', 'PendingMergeBackTransferIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (172, '1970-01-01 00:00:00', 'RemoteDelegatedTaskIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (173, '1970-01-01 00:00:00', 'TurnPlanningIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (174, '1970-01-01 00:00:00', 'LiveWindowReadIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (175, '1970-01-01 00:00:00', 'TaskFolderBaseBranch');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (18, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAtIndex');
@@ -2266,6 +2281,81 @@ CREATE INDEX orchestration_v2_projection_provider_turns_usage_idx
     WHERE json_extract(payload_json, '$.tokenUsage') IS NOT NULL;
 
 -- @statement
+CREATE INDEX orchestration_v2_projection_context_transfers_pending_merge_back_idx
+    ON orchestration_v2_projection_context_transfers(source_thread_id, target_thread_id)
+    WHERE type = 'merge_back' AND status = 'pending';
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_subagents_remote_idx
+    ON orchestration_v2_projection_subagents((
+  json_type(payload_json, '$.result') = 'null'
+  OR (
+    json_extract(payload_json, '$.status') IN ('cancelled', 'interrupted')
+    AND json_type(payload_json, '$.remoteChild.stoppedThere') IS NOT 'true'
+  )
+  OR json_type(payload_json, '$.remoteChild.stoppedThere') = 'false'
+), thread_id)
+    WHERE origin = 'app_owned' AND child_thread_id IS NULL
+  AND json_valid(payload_json) AND json_type(payload_json, '$.remoteChild') = 'object';
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_runs_model_anchor_idx
+    ON orchestration_v2_projection_runs(thread_id, (completed_at IS NULL), completed_at, ordinal)
+    WHERE status = 'completed' AND model_anchor = 1;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_runs_started_idx
+    ON orchestration_v2_projection_runs(thread_id, json_extract(payload_json, '$.startedAt'), ordinal)
+    WHERE status = 'completed' AND json_valid(payload_json);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_runs_turn_start_idx
+    ON orchestration_v2_projection_runs(thread_id, ordinal)
+    WHERE status <> 'completed' OR (json_valid(payload_json) AND (
+      json_extract(payload_json, '$.freshContext') = 1
+      OR json_extract(payload_json, '$.restartCancelledBackgroundWork') IS NOT NULL
+      OR json_extract(payload_json, '$.delegatedCompletion.disposition') = 'stopped'
+      OR json_extract(payload_json, '$.delegatedCompletion.reopenedAfterStop') = 1
+    ));
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_run_attempts_live_idx
+    ON orchestration_v2_projection_run_attempts(thread_id, root_node_id)
+    WHERE status IN ('pending','starting','running','waiting');
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_provider_turns_live_idx
+    ON orchestration_v2_projection_provider_turns(thread_id, node_id)
+    WHERE status IN ('starting','running','waiting');
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_provider_turns_node_idx
+    ON orchestration_v2_projection_provider_turns(node_id);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_checkpoints_live_idx
+    ON orchestration_v2_projection_checkpoints(thread_id)
+    WHERE status IN ('pending','capturing');
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_checkpoints_baseline_idx
+    ON orchestration_v2_projection_checkpoints(thread_id)
+    WHERE run_id IS NULL AND ordinal_within_scope = 0 AND status = 'ready';
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_checkpoints_latest_ready_idx
+    ON orchestration_v2_projection_checkpoints(thread_id, app_run_ordinal)
+    WHERE status = 'ready' AND app_run_ordinal IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_checkpoints_run_idx
+    ON orchestration_v2_projection_checkpoints(run_id);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_checkpoints_node_idx
+    ON orchestration_v2_projection_checkpoints(node_id);
+
+-- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert
     AFTER INSERT ON orchestration_v2_projection_turn_items
     BEGIN
@@ -2908,4 +2998,110 @@ CREATE TRIGGER orchestration_v2_message_cjk_search_thread_include
   END COLLATE BINARY <> '[User attached one or more files without additional text. Respond using the conversation context and the attached files.]'
 
 ;
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_run_anchor_insert
+      AFTER INSERT ON orchestration_v2_projection_runs WHEN NEW.status = 'completed'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END WHERE run_id = NEW.run_id;
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_run_anchor_update
+      AFTER UPDATE OF status, payload_json ON orchestration_v2_projection_runs WHEN NEW.status = 'completed'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END WHERE run_id = NEW.run_id;
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_prompt_anchor_insert
+      AFTER INSERT ON orchestration_v2_projection_turn_items
+      WHEN NEW.type = 'user_message'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END
+        WHERE run_id IN (NEW.run_id) AND status = 'completed';
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_prompt_anchor_update
+      AFTER UPDATE ON orchestration_v2_projection_turn_items
+      WHEN OLD.type = 'user_message' OR NEW.type = 'user_message'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END
+        WHERE run_id IN (OLD.run_id, NEW.run_id) AND status = 'completed';
+      END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_prompt_anchor_delete
+      AFTER DELETE ON orchestration_v2_projection_turn_items
+      WHEN OLD.type = 'user_message'
+      BEGIN
+        UPDATE orchestration_v2_projection_runs SET model_anchor = CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.contextHandoffId') IS NOT NULL OR EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+      WHERE item.thread_id = orchestration_v2_projection_runs.thread_id
+        AND item.type IN ('user_message', 'assistant_message') AND json_valid(item.payload_json)
+        AND json_extract(item.payload_json, '$.messageId') = json_extract(orchestration_v2_projection_runs.payload_json, '$.userMessageId')
+        AND item.type = 'user_message'
+        AND NOT (json_extract(item.payload_json, '$.inputIntent') IS 'queued_turn' AND item.status = 'pending')
+        AND json_extract(item.payload_json, '$.messageId') NOT GLOB 'async-answer:*'
+        AND (lower(trim(json_extract(item.payload_json, '$.text'), ' 	
+                 　﻿')) <> '/compact'
+          OR json_array_length(item.payload_json, '$.attachments') > 0)
+    ) ELSE 0 END
+        WHERE run_id IN (OLD.run_id) AND status = 'completed';
       END;

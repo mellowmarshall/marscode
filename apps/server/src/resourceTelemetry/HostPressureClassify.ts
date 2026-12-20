@@ -11,11 +11,11 @@ export function psiAverage(
 }
 
 export interface PressureSample {
-  /** Linux PSI avg10 percentages for memory. */
+  /** Linux PSI avg10 percentages for memory: the host's, or the server cgroup's without the slice. */
   readonly memorySome: number | null;
   readonly memoryFull: number | null;
   readonly agentsMemoryFull: number | null;
-  /** Linux MemAvailable over MemTotal. */
+  /** Linux MemAvailable over MemTotal, read where the memory PSI is the whole host's. */
   readonly memoryAvailableShare: number | null;
   /** macOS `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical. */
   readonly darwinMemoryLevel: number | null;
@@ -103,8 +103,8 @@ export function diskLevel(
 
 /**
  * `full` means every task waited. The agents slice is throttled first, so it gets looser
- * thresholds. Host PSI also rises for a cgroup outside T3 stalled at its own limit, so beside
- * the slice it counts only while memory is short. An unreadable kind keeps its level.
+ * thresholds. Host PSI also rises for a cgroup outside T3 stalled at its own limit, so it counts
+ * only while memory is short. An unreadable kind keeps its level.
  */
 export function nextPressureLevels(
   previous: PressureLevels,
@@ -115,11 +115,9 @@ export function nextPressureLevels(
     sample.memoryFull !== null ||
     sample.agentsMemoryFull !== null ||
     sample.darwinMemoryLevel !== null;
-  // No hysteresis: the memory level also follows the agents slice, so it cannot hold this gate open.
+  // No hysteresis: a raised memory level must not hold this gate open.
   const hostMemoryCounts =
-    sample.agentsMemoryFull === null ||
-    sample.memoryAvailableShare === null ||
-    sample.memoryAvailableShare < SHORT_MEMORY_SHARE;
+    sample.memoryAvailableShare === null || sample.memoryAvailableShare < SHORT_MEMORY_SHARE;
   const memory = memoryRead
     ? worst([
         hostMemoryCounts

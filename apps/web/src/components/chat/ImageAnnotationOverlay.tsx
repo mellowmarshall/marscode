@@ -19,6 +19,7 @@ import {
   LABEL_FONT_FAMILY,
   LABEL_FONT_WEIGHT,
   labelColors,
+  labelDirection,
   labelOutlineWidth,
   positionLabel,
   PRIMARY_COLOR,
@@ -32,6 +33,7 @@ import {
 } from "./imageAnnotationCanvas";
 import { ImageAnnotationToolbar, type AnnotationTool } from "./ImageAnnotationToolbar";
 import { isPressMove } from "~/lib/pressPointer";
+import { textDirection } from "~/textDirection";
 
 const TOOL_SHORTCUTS: Record<string, AnnotationTool> = {
   d: "draw",
@@ -58,6 +60,7 @@ const STROKE_SCREEN_WIDTH = 4;
 const LABEL_SCREEN_SIZE = 20;
 
 function ImageTextLabel({ label }: { readonly label: TextLabel }) {
+  const direction = labelDirection(label.text);
   return (
     <text
       x={label.x}
@@ -68,7 +71,8 @@ function ImageTextLabel({ label }: { readonly label: TextLabel }) {
       fontFamily={LABEL_FONT_FAMILY}
       fontWeight={LABEL_FONT_WEIGHT}
       fontSize={label.size}
-      direction="ltr"
+      direction={direction}
+      textAnchor={direction === "rtl" ? "end" : "start"}
       className="whitespace-pre [paint-order:stroke]"
     >
       {label.text}
@@ -398,6 +402,7 @@ export function ImageAnnotationOverlay({
             size="compact"
             aria-label={gt`Text label`}
             placeholder={gt`Text label`}
+            dir={textDirection(labelDraft.input)}
             value={labelDraft.input}
             onChange={(event) => {
               const input = event.target.value;

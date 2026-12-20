@@ -135,7 +135,7 @@ export const ANTIGRAVITY_MODEL_IDS: Record<number, string> = {
 
 export const antigravityRateModel = (model: string) => {
   const base =
-    model.startsWith("gemini-") && model.endsWith("-h")
+    model.startsWith("gemini-") && /-[bh]$/.test(model)
       ? model.slice(0, -2)
       : model.replace(
           /-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r)$/,

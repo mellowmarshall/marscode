@@ -51,8 +51,19 @@ export const collectAffectedTests = Effect.fn("checkChanged.collectAffectedTests
     const path = yield* Path.Path;
     const tests = new Set(options.code.filter((file) => TEST.test(file)));
     const listings = new Map<string, ReadonlyArray<string>>();
-    for (const file of options.code) {
+    const presentCode = new Set(options.code);
+    const deletedSources = options.files.filter(
+      (file) => CODE.test(file) && !TEST.test(file) && !presentCode.has(file),
+    );
+    for (const file of [...options.code, ...deletedSources]) {
       const dir = path.dirname(file);
+      if (!presentCode.has(file) && !listings.has(dir)) {
+        // A removed source can have a surviving sibling test, but the parent
+        // may have been deleted or replaced by a non-directory in the same diff.
+        const absoluteDir = path.join(options.root, dir);
+        if (!(yield* fs.exists(absoluteDir))) continue;
+        if ((yield* fs.stat(absoluteDir)).type !== "Directory") continue;
+      }
       const prefix = `${path.basename(file).replace(CODE, "")}.`;
       const entries = listings.get(dir) ?? (yield* fs.readDirectory(path.join(options.root, dir)));
       listings.set(dir, entries);

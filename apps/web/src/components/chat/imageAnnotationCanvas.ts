@@ -2,6 +2,7 @@ import type { PreviewAnnotationPoint, PreviewAnnotationRect } from "@t3tools/con
 
 import { createCanvas, readImageColorSpace } from "../../lib/imageCanvas";
 import { encodeCanvas } from "../../lib/imageCompression";
+import { textDirection } from "~/textDirection";
 
 /** The stored result of an edit: the new bytes and a URL that shows them. */
 export interface EditedImage {
@@ -112,6 +113,11 @@ function labelFont(size: number) {
   return `${LABEL_FONT_WEIGHT} ${size}px ${LABEL_FONT_FAMILY}`;
 }
 
+// Labels stay left-aligned at `x`; only the bidi order follows the text.
+export function labelDirection(text: string) {
+  return textDirection(text) ?? "ltr";
+}
+
 export function labelOutlineWidth(size: number) {
   return size / 7;
 }
@@ -128,7 +134,7 @@ export function positionLabel(
   if (!surface) return null;
   const { context } = surface;
   context.font = labelFont(draft.size);
-  context.direction = "ltr";
+  context.direction = labelDirection(text);
   context.textAlign = "left";
   const unscaled = context.measureText(text);
   const width = unscaled.actualBoundingBoxLeft + unscaled.actualBoundingBoxRight;
@@ -180,7 +186,7 @@ export async function flattenAnnotatedImage(
     for (const mark of marks) {
       if (mark.kind === "text") {
         context.font = labelFont(mark.size);
-        context.direction = "ltr";
+        context.direction = labelDirection(mark.text);
         context.textAlign = "left";
         context.lineWidth = labelOutlineWidth(mark.size);
         context.strokeStyle = mark.outline;

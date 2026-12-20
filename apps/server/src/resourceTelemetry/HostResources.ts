@@ -225,7 +225,12 @@ const make = Effect.fn("makeHostResources")(function* () {
       : "";
     const agentsPsi =
       agents === undefined ? "" : yield* readFile(`${root}${agents.slice}/memory.pressure`);
-    const meminfo = agents === undefined ? "" : yield* readFile("/proc/meminfo");
+    // The real root cgroup (WSL2 without systemd) has no memory.max; a container's own root does.
+    const hostMemoryPsi =
+      linux &&
+      (serverMemoryPsi === "" ||
+        (serverCgroupPath === root && (yield* readFile(`${root}/memory.max`)) === ""));
+    const meminfo = hostMemoryPsi ? yield* readFile("/proc/meminfo") : "";
     const memoryAvailable = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     const memoryTotal = /^MemTotal:\s+(\d+)\s+kB$/m.exec(meminfo)?.[1];
     // The running sidecar reads it: under pressure a newly spawned `sysctl` may never start.
