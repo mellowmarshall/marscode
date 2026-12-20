@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { classifyModel } from "./modelClassify.ts";
-import { normalizeEffort, normalizeModelIdentity } from "./modelIdentity.ts";
+import {
+  canonicalUsageModelAlias,
+  normalizeEffort,
+  normalizeModelIdentity,
+} from "./modelIdentity.ts";
 import { parseJsonlRecords, parseStructuredReviewText } from "./statsParse.ts";
 import { aggregateReviewStats } from "./statsAggregate.ts";
 
@@ -74,13 +78,13 @@ describe("model identity normalization", () => {
     expect(normalizeEffort(undefined)).toBe("");
   });
 
-  it("lets a structured effort win and keeps the name whole when one exists", () => {
+  it("lets a structured effort win and still strips trailing effort suffixes", () => {
     expect(classifyModel("model-a", "provider-a", "High")).toMatchObject({
       model: "model-a",
       effort: "high",
     });
     expect(classifyModel("model-a-xhigh", "provider-a", "high")).toMatchObject({
-      model: "model-a-xhigh",
+      model: "model-a",
       effort: "high",
     });
     expect(classifyModel("model-a (xhigh)", "provider-a", "high")).toMatchObject({
@@ -91,6 +95,69 @@ describe("model identity normalization", () => {
       model: "model-a",
       effort: "xhigh",
     });
+    expect(classifyModel("gemini-4-neon-high", "antigravity", "high")).toMatchObject({
+      model: "gemini-4-neon",
+      effort: "high",
+    });
+    expect(classifyModel("gemini-4-neon-xhigh", "antigravity", "xhigh")).toMatchObject({
+      model: "gemini-4-neon",
+      effort: "xhigh",
+    });
+    expect(classifyModel("gemini-4-hydrogen-tiered-high", "antigravity", "high")).toMatchObject({
+      model: "gemini-4-hydrogen",
+      effort: "high",
+    });
+    expect(classifyModel("gemini-4-helium", "antigravity", "xhigh")).toMatchObject({
+      model: "gemini-helium",
+      effort: "xhigh",
+    });
+    expect(classifyModel("orchestrator-neon", "antigravity")).toMatchObject({
+      model: "gemini-4-neon",
+      effort: "high",
+    });
+    expect(classifyModel("gemini-pro-orchestrator-neon", "antigravity")).toMatchObject({
+      model: "gemini-4-neon",
+      effort: "high",
+    });
+    expect(classifyModel("gemini-pro-orchestrator-neon", "antigravity", "xhigh")).toMatchObject({
+      model: "gemini-4-neon",
+      effort: "xhigh",
+    });
+    expect(classifyModel("orchestrator-carbon", "antigravity")).toMatchObject({
+      model: "gemini-4-carbon",
+      effort: "high",
+    });
+    expect(classifyModel("gemini-pro-orchestrator", "antigravity")).toMatchObject({
+      model: "gemini-4-carbon",
+      effort: "high",
+    });
+    expect(classifyModel("gemini-pro-orchestrator-argon", "antigravity")).toMatchObject({
+      model: "gemini-4-argon",
+      effort: "high",
+    });
+    expect(classifyModel("gemini-pro-orchestrator-g1-pro", "antigravity")).toMatchObject({
+      model: "gemini-4-argon",
+      effort: "high",
+    });
+    expect(classifyModel("gemini-4-hydrogen-orchestrator", "antigravity")).toMatchObject({
+      model: "gemini-4-hydrogen",
+      effort: "",
+    });
+    expect(classifyModel("gemini-4-hydrogen-control", "antigravity")).toMatchObject({
+      model: "gemini-4-hydrogen",
+      effort: "",
+    });
+    expect(canonicalUsageModelAlias("gemini-4-neon-high")).toBe("gemini-4-neon");
+    expect(canonicalUsageModelAlias("gemini-pro-orchestrator-neon")).toBe("gemini-4-neon");
+    expect(canonicalUsageModelAlias("orchestrator-neon")).toBe("gemini-4-neon");
+    expect(canonicalUsageModelAlias("gemini-4-hydrogen-orchestrator")).toBe("gemini-4-hydrogen");
+    expect(canonicalUsageModelAlias("gemini-4-hydrogen-tiered-high")).toBe("gemini-4-hydrogen");
+    expect(canonicalUsageModelAlias("gemini-4-hydrogen-control")).toBe("gemini-4-hydrogen");
+    expect(canonicalUsageModelAlias("gemini-4-helium")).toBe("gemini-helium");
+    expect(canonicalUsageModelAlias("claude-opus-5-5-medium")).toBe("claude-opus-5-5");
+    expect(canonicalUsageModelAlias("gemini-4-neon")).toBeUndefined();
+    expect(canonicalUsageModelAlias("gpt-5.1-codex-max")).toBeUndefined();
+    expect(canonicalUsageModelAlias("team\u0000variant")).toBeUndefined();
     expect(classifyModel("", "", "high")).toMatchObject({ model: "unknown", effort: "" });
   });
 

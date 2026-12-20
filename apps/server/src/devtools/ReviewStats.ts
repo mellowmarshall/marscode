@@ -24,6 +24,7 @@ import {
   deriveRepoNameFromWorktree,
   type DelegatedReviewSubagentRow,
   type SubmitterProjectionRow,
+  type ThreadSubmitterInfo,
   type ThreadSubmitterLookup,
 } from "./ReviewStatsThreads.ts";
 
@@ -49,13 +50,39 @@ export function tryRecordCompletedDelegatedReview(
   }
 }
 
+const MIN_UNIQUE_THREAD_PREFIX_LEN = 120;
+
+function lookupThreadInfo(
+  id: string,
+  lookup: ThreadSubmitterLookup,
+  prefixCache: Map<string, ThreadSubmitterInfo | null>,
+): ThreadSubmitterInfo | undefined {
+  if (!id) return undefined;
+  const exact = lookup.byThreadId.get(id);
+  if (exact) return exact;
+  if (id.length < MIN_UNIQUE_THREAD_PREFIX_LEN) return undefined;
+  if (prefixCache.has(id)) return prefixCache.get(id) ?? undefined;
+  let match: ThreadSubmitterInfo | null = null;
+  for (const [key, info] of lookup.byThreadId) {
+    if (!key.startsWith(id)) continue;
+    if (match !== null) {
+      match = null;
+      break;
+    }
+    match = info;
+  }
+  prefixCache.set(id, match);
+  return match ?? undefined;
+}
+
 function enrichActors(
   rec: ReviewStatRecord,
   lookup: ThreadSubmitterLookup | undefined,
+  prefixCache: Map<string, ThreadSubmitterInfo | null>,
 ): ReviewStatRecord {
   if (!lookup) return rec;
   let next = rec;
-  const parentById = rec.threadId ? lookup.byThreadId.get(rec.threadId) : undefined;
+  const parentById = lookupThreadInfo(rec.threadId, lookup, prefixCache);
   if (rec.submitter.model === "unknown") {
     const info =
       parentById ??
@@ -73,7 +100,7 @@ function enrichActors(
     }
   }
   if (rec.reviewThreadId) {
-    const revInfo = lookup.byThreadId.get(rec.reviewThreadId);
+    const revInfo = lookupThreadInfo(rec.reviewThreadId, lookup, prefixCache);
     if (revInfo) next = { ...next, reviewer: classifyFromThreadInfo(revInfo) };
   }
   return next;
@@ -90,8 +117,9 @@ export function loadReviewRecords(
     const rec = buildRecordFromDelegatedReview(row, lookup, nowIso);
     return rec ? [rec] : [];
   });
+  const prefixCache = new Map<string, ThreadSubmitterInfo | null>();
   return sortRecordsNewestFirst(
-    collectReviewRecords(paths, live).map((rec) => enrichActors(rec, lookup)),
+    collectReviewRecords(paths, live).map((rec) => enrichActors(rec, lookup, prefixCache)),
   );
 }
 

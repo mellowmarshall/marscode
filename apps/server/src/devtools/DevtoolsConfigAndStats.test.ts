@@ -865,6 +865,79 @@ describe("ReviewStats aggregation (reviewer + submitter sides)", () => {
     expect(merged[0]?.submitter.model).toBe("gemini-4-neon");
     expect(merged[0]?.durationS).toBe(90);
   });
+
+  it("matches unique truncated thread_id prefixes and rejects ambiguous or short prefixes", () => {
+    const dir = makeTempDir("devtools-prefix-");
+    const pbRepoDir = NodePath.join(dir, "playbook", "demo");
+    NodeFS.mkdirSync(pbRepoDir, { recursive: true });
+    const base = `thread:delegated-task:command%3Amcp%3A${"a".repeat(86)}%3A`;
+    const uniqueFull = `${base}u9`;
+    const uniqueTrunc = uniqueFull.slice(0, -1);
+    const ambigPrefix = `thread:delegated-task:command%3Amcp%3A${"b".repeat(86)}%3A`;
+    const ambigA = `${ambigPrefix}x1`;
+    const ambigB = `${ambigPrefix}x2`;
+    const shortFull = "thread:delegated-task:short-1234";
+    const shortTrunc = shortFull.slice(0, -1);
+    const revFull = `thread:delegated-task:command%3Amcp%3A${"c".repeat(86)}%3Ar9`;
+    const revTrunc = revFull.slice(0, -1);
+
+    const writeChallenge = (name: string, threadId: string, reviewThreadId = "") => {
+      NodeFS.writeFileSync(
+        NodePath.join(pbRepoDir, `${name}.1.challenge.json`),
+        JSON.stringify({
+          acceptable: true,
+          repo: "demo",
+          branch: name,
+          commit: "deadbeef1234",
+          reviewer: "unknown",
+          thread_id: threadId,
+          review_thread_id: reviewThreadId,
+          timestamp: "2026-12-01T12:00:00Z",
+          defects: [],
+        }),
+      );
+    };
+    writeChallenge("unique-match", uniqueTrunc, revTrunc);
+    writeChallenge("ambig-match", ambigPrefix);
+    writeChallenge("short-match", shortTrunc);
+
+    const mkRow = (threadId: string, model: string, effort: string) => ({
+      thread_id: threadId,
+      payload_json: JSON.stringify({
+        modelSelection: {
+          instanceId: "claudeAgent",
+          model,
+          options: [{ id: "effort", value: effort }],
+        },
+      }),
+    });
+    const lookup = buildSubmitterLookupFromRows([
+      mkRow(uniqueFull, "claude-opus-5-5", "medium"),
+      mkRow(ambigA, "claude-opus-5-5", "medium"),
+      mkRow(ambigB, "claude-fable-5-2", "high"),
+      mkRow(shortFull, "claude-opus-5-5", "medium"),
+      mkRow(revFull, "claude-fable-5-2", "high"),
+    ]);
+    const records = loadReviewRecords(
+      {
+        playbookStateDir: NodePath.join(dir, "playbook"),
+        shipJobsDir: NodePath.join(dir, "jobs-none"),
+        jsonlPath: NodePath.join(dir, "missing.jsonl"),
+      },
+      lookup,
+    );
+    const byBranch = new Map(records.map((r) => [r.branch, r]));
+    expect(byBranch.get("unique-match")?.submitter).toMatchObject({
+      model: "claude-opus-5-5",
+      effort: "medium",
+    });
+    expect(byBranch.get("unique-match")?.reviewer).toMatchObject({
+      model: "claude-fable-5-2",
+      effort: "high",
+    });
+    expect(byBranch.get("ambig-match")?.submitter.model).toBe("unknown");
+    expect(byBranch.get("short-match")?.submitter.model).toBe("unknown");
+  });
 });
 
 describe("DevtoolsFleetConfig SSH discovery and sync", () => {

@@ -199,6 +199,30 @@ describe("UsageAggregator", () => {
     expect(result.buckets[0]?.unpricedRecords).toBe(0);
   });
 
+  it("folds canonical variants as a fallback while explicit aliases win", () => {
+    const aggregator = new UsageAggregator({
+      timeZone: "UTC",
+      sinceDay: "2026-08-01",
+      untilDay: "2026-08-31",
+      rates,
+      modelAliases: resolveModelAliases({ "gemini-4-neon-medium": "claude-fable-5" }),
+      canonicalModel: (model) =>
+        model === "gemini-4-neon-high" || model === "gemini-pro-orchestrator-neon"
+          ? "gemini-4-neon"
+          : undefined,
+    });
+    aggregator.add(record({ model: "gemini-4-neon" }));
+    aggregator.add(record({ model: "gemini-4-neon-high" }));
+    aggregator.add(record({ model: "gemini-pro-orchestrator-neon" }));
+    aggregator.add(record({ model: "gemini-4-neon-medium" }));
+    aggregator.add(record({ model: "team\u0000variant" }));
+    const result = aggregator.finish();
+    const byModel = new Map(result.buckets.map((b) => [b.model, b.records]));
+    expect(byModel.get("gemini-4-neon")).toBe(3);
+    expect(byModel.get("claude-fable-5")).toBe(1);
+    expect(byModel.get("team\u0000variant")).toBe(1);
+  });
+
   it("preserves the bucket source when a model alias contains a NUL", () => {
     const model = "team\u0000variant";
     const sourcePath = "/fixtures/claude/projects";

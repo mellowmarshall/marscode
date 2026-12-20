@@ -66,6 +66,10 @@
       "types": "./src/modelClassify.ts",
       "import": "./src/modelClassify.ts"
     },
+    "./modelIdentity": {
+      "types": "./src/modelIdentity.ts",
+      "import": "./src/modelIdentity.ts"
+    },
     "./primitivesIndex": {
       "types": "./src/primitivesIndex.ts",
       "import": "./src/primitivesIndex.ts"

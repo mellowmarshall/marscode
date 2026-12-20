@@ -76,6 +76,7 @@ export interface AggregateOptions {
   readonly rates: RateTable;
   readonly priceOverrides?: RateTable;
   readonly modelAliases?: ReadonlyMap<string, string>;
+  readonly canonicalModel?: (model: string) => string | undefined;
   readonly rateModel?: (provider: UsageRecord["provider"], model: string) => string | undefined;
   readonly modelFilter?: UsageModelFilter;
   readonly resolution?: UsageResolution;
@@ -184,7 +185,13 @@ export interface PreAggregatedFileRollup {
 
 export type PreAggregateOptions = Pick<
   AggregateOptions,
-  "timeZone" | "rates" | "priceOverrides" | "modelAliases" | "rateModel" | "modelFilter"
+  | "timeZone"
+  | "rates"
+  | "priceOverrides"
+  | "modelAliases"
+  | "canonicalModel"
+  | "rateModel"
+  | "modelFilter"
 >;
 
 /**
@@ -212,9 +219,10 @@ export function preAggregateFileRecords(
     if (day === null) continue;
     rawDays.add(day);
     if (!keepsUsageRecord(options.modelFilter, input)) continue;
-    const aliasedModel = options.modelAliases?.get(input.model);
+    const aliasedModel =
+      options.modelAliases?.get(input.model) ?? options.canonicalModel?.(input.model);
     let record = input;
-    if (aliasedModel !== undefined) {
+    if (aliasedModel !== undefined && aliasedModel !== input.model) {
       const { rateModel: _rateModel, ...rest } = input;
       const rateModel =
         lookupRate(options.rates, aliasedModel) === null
@@ -549,8 +557,9 @@ export class UsageAggregator {
 
   // Aliases use the target's rate. Only an unpriced target goes through the provider's own rate naming.
   #mapModel(record: UsageRecord): UsageRecord {
-    const model = this.#options.modelAliases?.get(record.model);
-    if (model === undefined) return record;
+    const model =
+      this.#options.modelAliases?.get(record.model) ?? this.#options.canonicalModel?.(record.model);
+    if (model === undefined || model === record.model) return record;
     const { rateModel: _rateModel, ...rest } = record;
     const rateModel =
       lookupRate(this.#options.rates, model) === null
