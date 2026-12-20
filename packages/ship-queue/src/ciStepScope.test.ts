@@ -36,6 +36,8 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+const userSystemdAvailable = hasWorkingUserSystemd();
+
 describe("ciStepScope", () => {
   it("keeps numeric job IDs exact and hashes non-plain IDs to prevent prefix collisions", () => {
     expect(remoteStepScopePrefix("40")).toBe("sq-ci-40-");
@@ -59,135 +61,141 @@ describe("ciStepScope", () => {
     expect(res.stdout).toContain("hello");
   });
 
-  it("stops a setsid background descendant when the remote step exits", () => {
-    if (!hasWorkingUserSystemd()) return;
-    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-scope-test-"));
-    const pidFile = NodePath.join(tmp, "child.pid");
-    let childPid = 0;
-    try {
-      const inner = `setsid sleep 120 </dev/null >/dev/null 2>&1 & echo $! > ${shellSingleQuote(pidFile)}; exit 9`;
-      const script = [
-        `sq_cmd=(bash -c ${shellSingleQuote(inner)})`,
-        buildRemoteStepScopeExecScript(`scope_${process.pid}`),
-      ].join("\n");
-      const res = NodeChildProcess.spawnSync("bash", ["-c", script], {
-        encoding: "utf8",
-      });
-      expect(res.status).toBe(9);
-      childPid = Number.parseInt(NodeFS.readFileSync(pidFile, "utf8").trim(), 10);
-      expect(childPid).toBeGreaterThan(1);
-      expect(isPidAlive(childPid)).toBe(false);
-    } finally {
-      if (childPid > 1 && isPidAlive(childPid)) {
-        try {
-          process.kill(childPid, "SIGKILL");
-        } catch {
-          // already exited
-        }
-      }
-      NodeFS.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it("stops only the matching job scope during drop and ignores other jobs", () => {
-    if (!hasWorkingUserSystemd()) return;
-    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-    const xdg = process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
-    const env = { ...process.env, XDG_RUNTIME_DIR: xdg };
-    const jobA = `${process.pid}01`;
-    const jobB = `${process.pid}010`;
-    const unitA = `${remoteStepScopePrefix(jobA)}1-1`;
-    const unitB = `${remoteStepScopePrefix(jobB)}1-1`;
-    const procA = NodeChildProcess.spawn(
-      "/usr/bin/systemd-run",
-      ["--user", "--scope", "--quiet", "--collect", `--unit=${unitA}`, "--", "sleep", "120"],
-      { env, stdio: "ignore" },
-    );
-    const procB = NodeChildProcess.spawn(
-      "/usr/bin/systemd-run",
-      ["--user", "--scope", "--quiet", "--collect", `--unit=${unitB}`, "--", "sleep", "120"],
-      { env, stdio: "ignore" },
-    );
-    try {
-      const waitUnit = (unit: string) => {
-        for (let i = 0; i < 40; i += 1) {
-          const check = NodeChildProcess.spawnSync(
-            "/usr/bin/systemctl",
-            ["--user", "is-active", "--quiet", `${unit}.scope`],
-            { env },
-          );
-          if (check.status === 0) return;
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-        }
-        throw new Error(`unit ${unit}.scope did not become active`);
-      };
-      waitUnit(unitA);
-      waitUnit(unitB);
-      const drop = NodeChildProcess.spawnSync(
-        "bash",
-        ["-c", buildRemoteDropJobScopesScript(jobA)],
-        {
-          env,
+  it.skipIf(!userSystemdAvailable)(
+    "stops a setsid background descendant when the remote step exits",
+    () => {
+      const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-scope-test-"));
+      const pidFile = NodePath.join(tmp, "child.pid");
+      let childPid = 0;
+      try {
+        const inner = `setsid sleep 120 </dev/null >/dev/null 2>&1 & echo $! > ${shellSingleQuote(pidFile)}; exit 9`;
+        const script = [
+          `sq_cmd=(bash -c ${shellSingleQuote(inner)})`,
+          buildRemoteStepScopeExecScript(`scope_${process.pid}`),
+        ].join("\n");
+        const res = NodeChildProcess.spawnSync("bash", ["-c", script], {
           encoding: "utf8",
-        },
-      );
-      expect(drop.status, drop.stderr).toBe(0);
-      const stateA = NodeChildProcess.spawnSync(
-        "/usr/bin/systemctl",
-        ["--user", "is-active", `${unitA}.scope`],
-        { env, encoding: "utf8" },
-      );
-      const stateB = NodeChildProcess.spawnSync(
-        "/usr/bin/systemctl",
-        ["--user", "is-active", `${unitB}.scope`],
-        { env, encoding: "utf8" },
-      );
-      expect(stateA.status).not.toBe(0);
-      expect(stateB.stdout.trim()).toBe("active");
-    } finally {
-      NodeChildProcess.spawnSync(
-        "/usr/bin/systemctl",
-        ["--user", "stop", `${unitA}.scope`, `${unitB}.scope`],
-        {
-          env,
-          stdio: "ignore",
-        },
-      );
-      procA.kill("SIGKILL");
-      procB.kill("SIGKILL");
-    }
-  });
-
-  it("uses bash UID under an empty PATH without XDG_RUNTIME_DIR", () => {
-    if (!hasWorkingUserSystemd()) return;
-    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-scope-uid-"));
-    const pidFile = NodePath.join(tmp, "child.pid");
-    let childPid = 0;
-    try {
-      const inner = `/usr/bin/setsid /bin/sleep 120 </dev/null >/dev/null 2>&1 & echo $! > ${shellSingleQuote(pidFile)}; exit 5`;
-      const script = [
-        `sq_cmd=(/bin/bash -c ${shellSingleQuote(inner)})`,
-        buildRemoteStepScopeExecScript(`uid_${process.pid}`),
-      ].join("\n");
-      const res = NodeChildProcess.spawnSync("/bin/bash", ["-c", script], {
-        encoding: "utf8",
-        env: { PATH: "" },
-      });
-      expect(res.status).toBe(5);
-      childPid = Number.parseInt(NodeFS.readFileSync(pidFile, "utf8").trim(), 10);
-      expect(childPid).toBeGreaterThan(1);
-      expect(isPidAlive(childPid)).toBe(false);
-    } finally {
-      if (childPid > 1 && isPidAlive(childPid)) {
-        try {
-          process.kill(childPid, "SIGKILL");
-        } catch {
-          // already exited
+        });
+        expect(res.status).toBe(9);
+        childPid = Number.parseInt(NodeFS.readFileSync(pidFile, "utf8").trim(), 10);
+        expect(childPid).toBeGreaterThan(1);
+        expect(isPidAlive(childPid)).toBe(false);
+      } finally {
+        if (childPid > 1 && isPidAlive(childPid)) {
+          try {
+            process.kill(childPid, "SIGKILL");
+          } catch {
+            // already exited
+          }
         }
+        NodeFS.rmSync(tmp, { recursive: true, force: true });
       }
-      NodeFS.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
+    },
+  );
+
+  it.skipIf(!userSystemdAvailable)(
+    "stops only the matching job scope during drop and ignores other jobs",
+    () => {
+      const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+      const xdg = process.env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
+      const env = { ...process.env, XDG_RUNTIME_DIR: xdg };
+      const jobA = `${process.pid}01`;
+      const jobB = `${process.pid}010`;
+      const unitA = `${remoteStepScopePrefix(jobA)}1-1`;
+      const unitB = `${remoteStepScopePrefix(jobB)}1-1`;
+      const procA = NodeChildProcess.spawn(
+        "/usr/bin/systemd-run",
+        ["--user", "--scope", "--quiet", "--collect", `--unit=${unitA}`, "--", "sleep", "120"],
+        { env, stdio: "ignore" },
+      );
+      const procB = NodeChildProcess.spawn(
+        "/usr/bin/systemd-run",
+        ["--user", "--scope", "--quiet", "--collect", `--unit=${unitB}`, "--", "sleep", "120"],
+        { env, stdio: "ignore" },
+      );
+      try {
+        const waitUnit = (unit: string) => {
+          for (let i = 0; i < 40; i += 1) {
+            const check = NodeChildProcess.spawnSync(
+              "/usr/bin/systemctl",
+              ["--user", "is-active", "--quiet", `${unit}.scope`],
+              { env },
+            );
+            if (check.status === 0) return;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          }
+          throw new Error(`unit ${unit}.scope did not become active`);
+        };
+        waitUnit(unitA);
+        waitUnit(unitB);
+        const drop = NodeChildProcess.spawnSync(
+          "bash",
+          ["-c", buildRemoteDropJobScopesScript(jobA)],
+          {
+            env,
+            encoding: "utf8",
+          },
+        );
+        expect(drop.status, drop.stderr).toBe(0);
+        const stateA = NodeChildProcess.spawnSync(
+          "/usr/bin/systemctl",
+          ["--user", "is-active", `${unitA}.scope`],
+          { env, encoding: "utf8" },
+        );
+        const stateB = NodeChildProcess.spawnSync(
+          "/usr/bin/systemctl",
+          ["--user", "is-active", `${unitB}.scope`],
+          { env, encoding: "utf8" },
+        );
+        expect(stateA.status).not.toBe(0);
+        expect(stateB.stdout.trim()).toBe("active");
+      } finally {
+        NodeChildProcess.spawnSync(
+          "/usr/bin/systemctl",
+          ["--user", "stop", `${unitA}.scope`, `${unitB}.scope`],
+          {
+            env,
+            stdio: "ignore",
+          },
+        );
+        procA.kill("SIGKILL");
+        procB.kill("SIGKILL");
+      }
+    },
+  );
+
+  it.skipIf(!userSystemdAvailable)(
+    "uses bash UID under an empty PATH without XDG_RUNTIME_DIR",
+    () => {
+      const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-scope-uid-"));
+      const pidFile = NodePath.join(tmp, "child.pid");
+      let childPid = 0;
+      try {
+        const inner = `/usr/bin/setsid /bin/sleep 120 </dev/null >/dev/null 2>&1 & echo $! > ${shellSingleQuote(pidFile)}; exit 5`;
+        const script = [
+          `sq_cmd=(/bin/bash -c ${shellSingleQuote(inner)})`,
+          buildRemoteStepScopeExecScript(`uid_${process.pid}`),
+        ].join("\n");
+        const res = NodeChildProcess.spawnSync("/bin/bash", ["-c", script], {
+          encoding: "utf8",
+          env: { PATH: "" },
+        });
+        expect(res.status).toBe(5);
+        childPid = Number.parseInt(NodeFS.readFileSync(pidFile, "utf8").trim(), 10);
+        expect(childPid).toBeGreaterThan(1);
+        expect(isPidAlive(childPid)).toBe(false);
+      } finally {
+        if (childPid > 1 && isPidAlive(childPid)) {
+          try {
+            process.kill(childPid, "SIGKILL");
+          } catch {
+            // already exited
+          }
+        }
+        NodeFS.rmSync(tmp, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("stops job scopes before releasing slot-0 lease or deleting ephemeral worktrees", () => {
     const slotDrop = buildRemoteSlotDropScript({
