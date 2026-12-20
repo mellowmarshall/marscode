@@ -10,7 +10,11 @@ import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import type { GuardRootProvisionSource } from "@t3tools/guard-protocol/root-provision-request";
 import * as DateTime from "effect/DateTime";
 
-type GuardDeployRequestSpec = NonNullable<PendingGuardRequest["deploy"]>;
+import {
+  mapDeployGuardDecision,
+  presentDeployRequest,
+} from "./ServerDeployApprovalPresentation.ts";
+
 type GuardRootProvisionRequestSpec = NonNullable<PendingGuardRequest["rootProvision"]>;
 
 const ROOT_PROVISION_SOURCE_LABELS: Readonly<Record<GuardRootProvisionSource, string>> = {
@@ -102,103 +106,6 @@ function parseUtcOptional(iso: string | undefined): DateTime.Utc | undefined {
   return DateTime.makeUnsafe(ms);
 }
 
-function shortSha(sha: string | undefined): string {
-  return sha ? sha.slice(0, 7) : "none";
-}
-
-function presentDeployRequest(
-  req: PendingGuardRequest,
-  deploy: GuardDeployRequestSpec,
-  attempt: number,
-): NativeApprovalSpec {
-  const repoLabel = sanitizeApprovalText(deploy.repo, 96);
-  const prSuffix = deploy.pr ? ` · PR #${deploy.pr}` : "";
-  const lines: string[] = [
-    `${repoLabel} @ ${shortSha(deploy.sha)} (${sanitizeApprovalText(deploy.baseRef, 80)})${prSuffix}`,
-  ];
-  if (deploy.title) lines.push(sanitizeApprovalText(deploy.title, 180));
-  if (deploy.postMergeSync?.ran) {
-    const exitCode = deploy.postMergeSync.exitCode;
-    lines.push(
-      exitCode === 0
-        ? "Post-merge sync succeeded (exit 0)."
-        : `Post-merge sync failed (exit ${exitCode ?? 1}).`,
-    );
-  }
-  if (deploy.targets.test || deploy.targets.prod || deploy.targets.postMergeTest) {
-    lines.push(`Test: ${shortSha(deploy.testSha)} · Prod: ${shortSha(deploy.prodSha)}`);
-  }
-
-  const prodBlocked = !deploy.prodGuard.allowed;
-  const reason = prodBlocked
-    ? `Prod unlocks once Test passes for ${shortSha(deploy.sha)}.`
-    : sanitizeApprovalText(req.proposedReason || req.refusal, 260) ||
-      "Choose which environment to deploy now, or skip.";
-
-  const options: ProviderApprovalOption[] = [
-    { decision: "decline", label: "Skip", tone: "muted", inlinePrimary: true },
-  ];
-  const { targets } = deploy;
-  const singleDefault = targets.default;
-  const singleTestOnly = !targets.default && targets.test && !targets.prod;
-  const testAlreadyMatchesSha =
-    Boolean(deploy.testSha) && deploy.testSha?.toLowerCase() === deploy.sha.toLowerCase();
-
-  if (singleDefault) {
-    options.push({ decision: "accept", label: "Deploy", tone: "success", inlinePrimary: true });
-    options.push({ decision: "acceptAlways", label: "Auto", tone: "info", inlinePrimary: true });
-  } else if (singleTestOnly) {
-    options.push({
-      decision: "accept",
-      label: "Deploy Test",
-      tone: "info",
-      inlinePrimary: true,
-    });
-    options.push({ decision: "acceptAlways", label: "Auto", tone: "info", inlinePrimary: true });
-  } else {
-    const showTest =
-      (targets.test && !(targets.prod && !prodBlocked && testAlreadyMatchesSha)) ||
-      (targets.postMergeTest && prodBlocked);
-    if (showTest) {
-      options.push({
-        decision: "acceptForSession",
-        label: targets.postMergeTest ? "Retry Test" : "Deploy Test",
-        tone: "info",
-        inlinePrimary: true,
-      });
-    }
-    if (showTest && targets.prod) {
-      options.push({
-        decision: "accept",
-        label: "Deploy Both (Test -> Prod)",
-        warning: "Deploys Test first, then Production if Test succeeds.",
-        tone: "warning",
-        inlinePrimary: true,
-      });
-    }
-    if (targets.prod && !prodBlocked) {
-      options.push({
-        decision: "acceptAlways",
-        label: "Deploy Prod",
-        warning: "Deploys directly to Production.",
-        tone: "warning",
-        inlinePrimary: true,
-      });
-    }
-  }
-
-  const expiresAt = parseUtcOptional(req.expiresAt);
-  return {
-    requestId: guardNativeRequestId(req.requestId, attempt),
-    requestKind: "command",
-    appName: `Post-merge deploy · ${repoLabel}`,
-    prompt: lines.join("\n"),
-    reason,
-    options,
-    ...(expiresAt ? { expiresAt } : {}),
-  };
-}
-
 function presentRootProvisionRequest(
   req: PendingGuardRequest,
   spec: GuardRootProvisionRequestSpec,
@@ -264,7 +171,13 @@ function presentRootProvisionRequest(
 }
 
 export function presentGuardRequest(req: PendingGuardRequest, attempt = 0): NativeApprovalSpec {
-  if (req.deploy) return presentDeployRequest(req, req.deploy, attempt);
+  if (req.deploy) {
+    return presentDeployRequest(req, req.deploy, {
+      requestId: guardNativeRequestId(req.requestId, attempt),
+      sanitizeApprovalText,
+      parseUtcOptional,
+    });
+  }
   if (req.rootProvision) return presentRootProvisionRequest(req, req.rootProvision, attempt);
 
   const expiresAt = parseUtcOptional(req.expiresAt);
@@ -440,33 +353,7 @@ export function mapNativeGuardDecision(
     };
   }
   if (req.deploy) {
-    const { targets } = req.deploy;
-    const singleDefault = targets.default;
-    const singleTestOnly = !targets.default && targets.test && !targets.prod;
-    if (singleDefault || singleTestOnly) {
-      const deployEnv: DeployApprovalEnv = singleDefault ? "default" : "test";
-      const setAuto = decision === "acceptAlways";
-      return {
-        decision: "approve",
-        deployEnv,
-        ...(setAuto ? { setAuto: true as const } : {}),
-        reason: setAuto
-          ? `Approved deploy (${deployEnv}) and enabled Auto via T3 approval`
-          : `Approved deploy (${deployEnv}) via T3 approval`,
-      };
-    }
-    const prodBlocked = !req.deploy.prodGuard.allowed;
-    const deployEnv: DeployApprovalEnv =
-      decision === "acceptForSession"
-        ? "test"
-        : decision === "acceptAlways" && !prodBlocked
-          ? "prod"
-          : "both";
-    return {
-      decision: "approve",
-      deployEnv,
-      reason: `Approved deploy (${deployEnv}) via T3 approval`,
-    };
+    return mapDeployGuardDecision(req.deploy, decision);
   }
 
   const scope: "once" | "bundle" | "task" =

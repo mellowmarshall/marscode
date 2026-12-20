@@ -2,42 +2,13 @@
 import * as NodePath from "node:path";
 
 import { normalizeArch } from "./ciHosts.ts";
+import { parsePlaybookCiBlock } from "./declarationPlaybookCi.ts";
 
 const PLAYBOOK_FILE = "playbook.json";
 const ARCHES = new Set(["x86_64", "aarch64", "riscv64"]);
 const PASS_STAGES = new Set(["ci", "merge", "deploy"]);
 const EVIDENCE_RE = /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 const CI_PATH_RE = /^[A-Za-z0-9._-][A-Za-z0-9._/-]*$/;
-const SETTING_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
-
-const PLAYBOOK_CI_KEYS: Readonly<Record<string, string>> = {
-  tools: "ship_ci_tool",
-  services: "ship_ci_service",
-  secrets: "ship_ci_secret",
-  paths: "ship_ci_path",
-  evidence: "ship_ci_evidence",
-  settings: "ship_ci_setting",
-  doppler: "ship_ci_doppler",
-  arch: "ship_ci_arch",
-};
-
-/** Playbook §14 CI standards keys validated by `@t3tools/playbook`, ignored by ship-queue host routing. */
-const PLAYBOOK_CI_STANDARDS_KEYS = new Set([
-  "none",
-  "parallel",
-  "select",
-  "full",
-  "always",
-  "adaptive",
-  "planner",
-  "probes",
-  "proofs",
-  "granularThresholdMs",
-  "maxTier1Ms",
-  "maxTier2Ms",
-  "maxTier3Ms",
-  "exceptions",
-]);
 
 const SCALAR_KEYS: Readonly<Record<string, keyof MutableDeclScalars>> = {
   base_ref: "baseRef",
@@ -59,6 +30,7 @@ const SCALAR_KEYS: Readonly<Record<string, keyof MutableDeclScalars>> = {
   ship_deploy: "deploy",
   ship_deploy_test: "deployTest",
   ship_deploy_prod: "deployProd",
+  ship_deploy_socials: "deploySocials",
   ship_deploy_gate: "deployGate",
 };
 
@@ -82,6 +54,7 @@ interface MutableDeclScalars {
   deploy: string;
   deployTest: string;
   deployProd: string;
+  deploySocials: string;
   deployGate: string;
 }
 
@@ -144,6 +117,7 @@ export function declaredStepPaths(decl: ShipDeclaration): ReadonlyArray<string> 
     decl.deploy,
     decl.deployTest,
     decl.deployProd,
+    decl.deploySocials,
     decl.deployGate,
     ...decl.preconditions,
     ...decl.resolvers.map((r) => r.trim().split(/\s+/).slice(1).join(" ")),
@@ -185,6 +159,7 @@ export function parseShipDeclaration(
     deploy: "",
     deployTest: "",
     deployProd: "",
+    deploySocials: "",
     deployGate: "",
   };
   let ciEnv = "";
@@ -419,63 +394,6 @@ export function parseShipDeclaration(
     ciArch,
     warnings: formatDeclWarnings(retired, declName),
   };
-}
-
-function parsePlaybookCiBlock(
-  ci: unknown,
-):
-  | { readonly ok: true; readonly entries: ReadonlyArray<readonly [string, string]> }
-  | { readonly ok: false; readonly warning: string } {
-  if (!ci || typeof ci !== "object" || Array.isArray(ci)) {
-    return { ok: false, warning: "playbook.json=ci is not an object" };
-  }
-  const obj = ci as Record<string, unknown>;
-  const extra = Object.keys(obj)
-    .filter((k) => !(k in PLAYBOOK_CI_KEYS) && !PLAYBOOK_CI_STANDARDS_KEYS.has(k))
-    .toSorted();
-  if (extra.length > 0) {
-    return {
-      ok: false,
-      warning: `playbook.json=ci has unknown key ${extra.join(", ")} (allowed: ${[...Object.keys(PLAYBOOK_CI_KEYS), ...PLAYBOOK_CI_STANDARDS_KEYS].join(", ")})`,
-    };
-  }
-  const entries: Array<readonly [string, string]> = [];
-  for (const [k, confKey] of Object.entries(PLAYBOOK_CI_KEYS)) {
-    const raw = obj[k];
-    if (raw === undefined) continue;
-    // A string ci.evidence points to a playbook-evidence/v1 receipt, not ship-queue failure artifact dirs.
-    if (k === "evidence" && typeof raw === "string") continue;
-    if (k === "settings") {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-        return { ok: false, warning: "playbook.json=ci.settings is not an object of tool lists" };
-      }
-      for (const [name, list] of Object.entries(raw as Record<string, unknown>)) {
-        if (
-          !SETTING_NAME_RE.test(name) ||
-          !Array.isArray(list) ||
-          list.length === 0 ||
-          !list.every((x) => typeof x === "string" && x.trim().length > 0 && !x.includes("\n"))
-        ) {
-          return {
-            ok: false,
-            warning: `playbook.json=ci.settings ${JSON.stringify(name)} is not NAME (a-z, 0-9 and -) with one tool or more`,
-          };
-        }
-        for (const spec of list as string[]) {
-          entries.push([confKey, `${name} ${spec.trim()}`]);
-        }
-      }
-      continue;
-    }
-    if (
-      !Array.isArray(raw) ||
-      !raw.every((x) => typeof x === "string" && x.trim().length > 0 && !x.includes("\n"))
-    ) {
-      return { ok: false, warning: `playbook.json=ci.${k} is not a list of strings` };
-    }
-    for (const item of raw as string[]) entries.push([confKey, item.trim()]);
-  }
-  return { ok: true, entries };
 }
 
 function formatDeclWarnings(

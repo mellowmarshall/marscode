@@ -6,7 +6,13 @@ import * as NodePath from "node:path";
 
 import { normalizeRepoSlug } from "./digests.ts";
 
-export type DeployApprovalEnv = "default" | "test" | "prod" | "both";
+export type DeployApprovalEnv =
+  | "default"
+  | "test"
+  | "prod"
+  | "both"
+  | "socials"
+  | "default_and_socials";
 export type AutoDeployEnv = "default" | "test";
 
 export const AUTO_DEPLOY_ENVS: ReadonlyArray<AutoDeployEnv> = ["default", "test"];
@@ -19,7 +25,14 @@ export const DEPLOY_APPROVAL_MAX_TTL_MS = 2 * 60 * 60 * 1000;
 export const DEPLOY_APPROVAL_SHA_RE = /^[0-9a-f]{40}$/i;
 
 const DEPLOY_APPROVAL_DOMAIN_PREFIX = "marscode-deploy-approval-v1\n";
-const VALID_DEPLOY_ENVS: ReadonlySet<string> = new Set(["default", "test", "prod", "both"]);
+const VALID_DEPLOY_ENVS: ReadonlySet<string> = new Set([
+  "default",
+  "test",
+  "prod",
+  "both",
+  "socials",
+  "default_and_socials",
+]);
 const MAX_CLOCK_SKEW_MS = 60_000;
 const MAX_APPROVAL_FILE_BYTES = 16 * 1024;
 
@@ -61,7 +74,11 @@ export function deployApprovalCoversEnv(
   requestedEnv: DeployApprovalEnv,
 ): boolean {
   if (approvedEnv === requestedEnv) return true;
-  return approvedEnv === "both" && (requestedEnv === "test" || requestedEnv === "prod");
+  if (approvedEnv === "both" && (requestedEnv === "test" || requestedEnv === "prod")) return true;
+  return (
+    approvedEnv === "default_and_socials" &&
+    (requestedEnv === "default" || requestedEnv === "socials")
+  );
 }
 
 function canonicalDeployApprovalBytes(payload: SignedDeployApprovalPayload): Buffer {

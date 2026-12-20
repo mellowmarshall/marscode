@@ -10,6 +10,7 @@ import type { ProcessRunner } from "@t3tools/ship-queue/types";
  * but zero test/sandbox Fly apps, preventing a `test` deploy grant from wildcard-matching prod.
  */
 export const NO_TEST_DEPLOY_TARGET_SENTINEL = "__no_test_fly_apps__";
+export const NO_SOCIALS_DEPLOY_TARGET_SENTINEL = "__socials_only_no_fly_apps__";
 
 const SANDBOX_ENVS = new Set(["sandbox", "staging", "stage", "test", "dev", "development"]);
 const SANDBOX_NAME_RE = /(?:^|[-_])(sbx|sandbox|staging|stage|test|dev)$/;
@@ -74,6 +75,9 @@ export function selectDeployGrantTargets(
   map: DeployEnvTargetMap | undefined,
   env: DeployApprovalEnv,
 ): ReadonlyArray<string> {
+  if (env === "socials") {
+    return [NO_SOCIALS_DEPLOY_TARGET_SENTINEL];
+  }
   if (!map || map.all.length === 0) return [];
   if (env === "test") {
     return map.test.length > 0 ? map.test : [NO_TEST_DEPLOY_TARGET_SENTINEL];

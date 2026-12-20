@@ -8,13 +8,20 @@ import type { ProcessIdentity } from "./processIdentity.ts";
 import { lockHolder, type IsAlive } from "./processLocks.ts";
 import type { ProcessRunner } from "./types.ts";
 
-export type DeployEnvTarget = "default" | "test" | "prod" | "both";
+export type DeployEnvTarget =
+  | "default"
+  | "test"
+  | "prod"
+  | "both"
+  | "socials"
+  | "default_and_socials";
 
 export interface RepoDeployTargets {
   readonly default: boolean;
   readonly test: boolean;
   readonly prod: boolean;
   readonly postMergeTest: boolean;
+  readonly socials?: boolean | undefined;
 }
 
 export interface PostMergeSyncSummary {
@@ -64,6 +71,8 @@ export interface RepoDeployState {
   readonly prodDeployedAt?: string | undefined;
   readonly defaultSha?: string | undefined;
   readonly defaultDeployedAt?: string | undefined;
+  readonly socialsSha?: string | undefined;
+  readonly socialsDeployedAt?: string | undefined;
   readonly lastRecordedJobId?: string | undefined;
   readonly lastDismissedSha?: string | undefined;
   readonly lastDismissedAt?: string | undefined;
@@ -94,9 +103,15 @@ export function declaredDeployTargets(decl: ShipDeclaration): RepoDeployTargets 
   const test = Boolean(decl.deployTest.trim());
   const prod = Boolean(decl.deployProd.trim());
   const defaultTarget = !test && !prod && Boolean(decl.deploy.trim());
-  // Only treat `ship_post_merge` as the automatic Test environment when no explicit `ship_deploy_test` exists.
   const postMergeTest = !test && Boolean(decl.postMerge.trim()) && prod;
-  return { default: defaultTarget, test, prod, postMergeTest };
+  const socials = Boolean(decl.deploySocials.trim());
+  return {
+    default: defaultTarget,
+    test,
+    prod,
+    postMergeTest,
+    ...(socials ? { socials: true } : {}),
+  };
 }
 
 export function declaredDeployCommands(decl: ShipDeclaration):
@@ -104,22 +119,25 @@ export function declaredDeployCommands(decl: ShipDeclaration):
       readonly default?: string | undefined;
       readonly test?: string | undefined;
       readonly prod?: string | undefined;
+      readonly socials?: string | undefined;
     }
   | undefined {
   const targets = declaredDeployTargets(decl);
   const cmdDefault = targets.default ? decl.deploy.trim() : "";
   const cmdTest = decl.deployTest.trim() || (targets.postMergeTest ? decl.postMerge.trim() : "");
   const cmdProd = decl.deployProd.trim();
-  if (!cmdDefault && !cmdTest && !cmdProd) return undefined;
+  const cmdSocials = decl.deploySocials.trim();
+  if (!cmdDefault && !cmdTest && !cmdProd && !cmdSocials) return undefined;
   return {
     ...(cmdDefault ? { default: cmdDefault } : {}),
     ...(cmdTest ? { test: cmdTest } : {}),
     ...(cmdProd ? { prod: cmdProd } : {}),
+    ...(cmdSocials ? { socials: cmdSocials } : {}),
   };
 }
 
 export function hasAnyDeployTarget(targets: RepoDeployTargets): boolean {
-  return targets.default || targets.test || targets.prod;
+  return targets.default || targets.test || targets.prod || targets.socials === true;
 }
 
 export function hasTestEnvironment(targets: RepoDeployTargets): boolean {
@@ -402,6 +420,8 @@ export function recordPostMergeDeployState(input: {
     ...(existing?.prodDeployedAt ? { prodDeployedAt: existing.prodDeployedAt } : {}),
     ...(existing?.defaultSha ? { defaultSha: existing.defaultSha } : {}),
     ...(existing?.defaultDeployedAt ? { defaultDeployedAt: existing.defaultDeployedAt } : {}),
+    ...(existing?.socialsSha ? { socialsSha: existing.socialsSha } : {}),
+    ...(existing?.socialsDeployedAt ? { socialsDeployedAt: existing.socialsDeployedAt } : {}),
     lastRecordedJobId: input.jobId,
     ...(existing?.lastDismissedSha ? { lastDismissedSha: existing.lastDismissedSha } : {}),
     ...(existing?.lastDismissedAt ? { lastDismissedAt: existing.lastDismissedAt } : {}),

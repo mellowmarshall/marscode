@@ -77,7 +77,7 @@ async function runDeployStepCommand(input: {
   readonly root: string;
   readonly deployTree: string;
   readonly cmdline: string;
-  readonly targetEnv: "default" | "test" | "prod";
+  readonly targetEnv: "default" | "test" | "prod" | "socials";
   readonly logFile?: string | undefined;
   readonly approvalFile?: string | undefined;
   readonly onDeployChildSpawned?:
@@ -349,13 +349,16 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
       };
     }
 
-    const gate = await runDeployGateIfDeclared({
-      root: input.root,
-      repo: loaded,
-      deployTree,
-      io: input.io,
-      deps: input.deps,
-    });
+    const gate =
+      resolved.env === "socials"
+        ? 0
+        : await runDeployGateIfDeclared({
+            root: input.root,
+            repo: loaded,
+            deployTree,
+            io: input.io,
+            deps: input.deps,
+          });
     if (gate !== 0) {
       const error = `the deploy gate of ${loaded.decl.repo || loaded.primary} failed; nothing was deployed`;
       input.io.stderr(`ship-queue: ${error}\n`);
@@ -383,7 +386,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
 
     const testCmd = loaded.decl.deployTest.trim() || loaded.decl.postMerge.trim();
     const phases: ReadonlyArray<{
-      readonly env: "default" | "test" | "prod";
+      readonly env: "default" | "test" | "prod" | "socials";
       readonly cmdline: string;
     }> =
       resolved.env === "both"
@@ -391,11 +394,18 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
             { env: "test", cmdline: testCmd },
             { env: "prod", cmdline: loaded.decl.deployProd.trim() },
           ]
-        : resolved.env === "test"
-          ? [{ env: "test", cmdline: testCmd }]
-          : resolved.env === "prod"
-            ? [{ env: "prod", cmdline: loaded.decl.deployProd.trim() }]
-            : [{ env: "default", cmdline: loaded.decl.deploy.trim() }];
+        : resolved.env === "default_and_socials"
+          ? [
+              { env: "default", cmdline: loaded.decl.deploy.trim() },
+              { env: "socials", cmdline: loaded.decl.deploySocials.trim() },
+            ]
+          : resolved.env === "test"
+            ? [{ env: "test", cmdline: testCmd }]
+            : resolved.env === "prod"
+              ? [{ env: "prod", cmdline: loaded.decl.deployProd.trim() }]
+              : resolved.env === "socials"
+                ? [{ env: "socials", cmdline: loaded.decl.deploySocials.trim() }]
+                : [{ env: "default", cmdline: loaded.decl.deploy.trim() }];
 
     for (const phase of phases) {
       appendLogText(
@@ -416,7 +426,13 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
         io: input.io,
       });
       if (exitCode !== 0) {
-        const error = `${phase.env} deploy exited ${exitCode}${resolved.env === "both" && phase.env === "test" ? " (prod skipped)" : ""}`;
+        const skippedSuffix =
+          resolved.env === "both" && phase.env === "test"
+            ? " (prod skipped)"
+            : resolved.env === "default_and_socials" && phase.env === "default"
+              ? " (socials skipped)"
+              : "";
+        const error = `${phase.env} deploy exited ${exitCode}${skippedSuffix}`;
         finalizeDeployState({
           root: input.root,
           repo: loaded,

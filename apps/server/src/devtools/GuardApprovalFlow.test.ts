@@ -1249,4 +1249,192 @@ describe("owner approval flows against a real broker", () => {
     expect(job4AfterMerge.res.kind).toBe("action");
     expect(broker.listPending()).toHaveLength(1);
   });
+
+  it("brokers ship_deploy_socials targets, blocks auto-deploy for socials, and returns sentinel Fly targets", async () => {
+    freezeDate();
+    const { NO_SOCIALS_DEPLOY_TARGET_SENTINEL, selectDeployGrantTargets } =
+      await import("./GuardDeployTargets.ts");
+    expect(selectDeployGrantTargets({ all: ["app-prod"], test: ["app-sbx"] }, "socials")).toEqual([
+      NO_SOCIALS_DEPLOY_TARGET_SENTINEL,
+    ]);
+    expect(selectDeployGrantTargets(undefined, "socials")).toEqual([
+      NO_SOCIALS_DEPLOY_TARGET_SENTINEL,
+    ]);
+    expect(
+      selectDeployGrantTargets({ all: ["app-prod"], test: ["app-sbx"] }, "default_and_socials"),
+    ).toEqual(["app-prod"]);
+
+    const dir = tempDir("guard-flow-socials-");
+    const queueRoot = NodePath.join(dir, "queue");
+    const worktree = NodePath.join(dir, "wt");
+    NodeFS.mkdirSync(worktree, { recursive: true });
+    git(worktree, ["init", "-q", "-b", "main"]);
+    const commitConf = (conf: string, msg: string): string => {
+      NodeFS.writeFileSync(NodePath.join(worktree, ".tree-guard.conf"), conf);
+      git(worktree, ["add", ".tree-guard.conf"]);
+      git(worktree, ["commit", "-q", "-m", msg]);
+      return NodeChildProcess.execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: worktree,
+        encoding: "utf8",
+      }).trim();
+    };
+    const bothSha = commitConf(
+      "ship_repo=example-repo\nship_deploy=scripts/ship/deploy.sh\nship_deploy_socials=scripts/ship/socials.sh\n",
+      "deploy and socials",
+    );
+    const socialsOnlySha = commitConf(
+      "ship_repo=example-repo\nship_deploy_socials=scripts/ship/socials.sh\n",
+      "socials only",
+    );
+
+    const authBoth = await resolveAuthoritativeDeploySpec(
+      queueRoot,
+      {
+        repo: "example-org/example-repo",
+        sha: bothSha,
+        baseRef: "origin/main",
+        targets: { default: true, test: false, prod: false, postMergeTest: false },
+        prodGuard: { allowed: true },
+      },
+      worktree,
+    );
+    expect(authBoth.ok).toBe(true);
+    if (!authBoth.ok) throw new Error(authBoth.error);
+    expect(authBoth.spec.targets).toEqual({
+      default: true,
+      test: false,
+      prod: false,
+      postMergeTest: false,
+      socials: true,
+    });
+    expect(authBoth.spec.commands).toEqual({
+      default: "scripts/ship/deploy.sh",
+      socials: "scripts/ship/socials.sh",
+    });
+
+    const authSocials = await resolveAuthoritativeDeploySpec(
+      queueRoot,
+      {
+        repo: "example-org/example-repo",
+        sha: socialsOnlySha,
+        baseRef: "origin/main",
+        targets: { default: false, test: false, prod: false, postMergeTest: false, socials: true },
+        prodGuard: { allowed: true },
+      },
+      worktree,
+    );
+    expect(authSocials.ok).toBe(true);
+    if (!authSocials.ok) throw new Error(authSocials.error);
+    expect(authSocials.spec.targets.socials).toBe(true);
+    expect(authSocials.spec.commands).toEqual({ socials: "scripts/ship/socials.sh" });
+
+    const socketPath = NodePath.join(dir, "guard.sock");
+    const peer = { threadId: "thread-socials", pid: 9800 };
+    const pendingWaiters: Array<(id: string) => void> = [];
+    const broker = new GuardGrantBroker({
+      socketPath,
+      signingStateDir: dir,
+      resolvePeerThreadId: async () => ({
+        verified: true,
+        threadId: peer.threadId,
+        peerPid: peer.pid,
+      }),
+      queueWorkerTrust: {
+        queueRoot,
+        isTrustedWorker: (pid) => pid === 9900,
+        isTrustedSubmitter: (pid) => pid === 9800,
+      },
+    });
+    broker.subscribe((ev) => {
+      if (ev.type === "pending_added") {
+        for (const w of pendingWaiters.splice(0)) w(ev.request.requestId);
+      }
+    });
+    await broker.start("linux");
+    cleanups.push(() => broker.close());
+
+    const { id: jobId } = createJob(
+      queueRoot,
+      {
+        repo: "example-org/example-repo",
+        primary: worktree,
+        worktree,
+        branch: "feat/socials-modal",
+        base_branch: "main",
+        remote: "origin",
+        title: "Socials modal test",
+        head_sha: bothSha,
+        thread_id: "thread-socials",
+      },
+      "body\n",
+      { now: () => new Date(FIXED_NOW).toISOString() },
+    );
+    await bindGuardJob({ jobId, worktree, branch: "feat/socials-modal", socketPath });
+    updateJob(queueRoot, jobId, { merge_exit: 0, pr: 101 });
+    peer.threadId = "";
+    peer.pid = 9900;
+    await notifyGuardJobMerged({ jobId, socketPath });
+
+    const nextReq = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+    const replyPromise = requestDeployApproval({
+      deploy: authBoth.spec,
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    const reqId = await nextReq;
+    const autoDenied = broker.resolveRequest(reqId, {
+      decision: "approve",
+      deployEnv: "default_and_socials",
+      setAuto: true,
+    });
+    expect(autoDenied.error).toContain("Auto-deploy is blocked");
+
+    expect(
+      broker.resolveRequest(reqId, {
+        decision: "approve",
+        deployEnv: "default_and_socials",
+        approvedVia: "test:owner",
+      }),
+    ).toMatchObject({ found: true, deployEnv: "default_and_socials" });
+    const reply = await replyPromise;
+    expect(reply.ok).toBe(true);
+    expect(reply.env).toBe("default_and_socials");
+    expect(
+      verifyDeployApproval(reply.approval, broker.publicKeyPem, {
+        repo: "example-org/example-repo",
+        env: "socials",
+        commitSha: bothSha,
+        nowMs: FIXED_NOW + 1_000,
+      }).ok,
+    ).toBe(true);
+
+    const nextReq2 = new Promise<string>((resolve) => pendingWaiters.push(resolve));
+    const socialsReplyPromise = requestDeployApproval({
+      deploy: authSocials.spec,
+      cwd: worktree,
+      jobId,
+      socketPath,
+      timeoutMs: 30_000,
+    });
+    const reqId2 = await nextReq2;
+    expect(
+      broker.resolveRequest(reqId2, {
+        decision: "approve",
+        deployEnv: "socials",
+        setAuto: true,
+      }).error,
+    ).toContain("Auto-deploy is blocked");
+    expect(
+      broker.resolveRequest(reqId2, {
+        decision: "approve",
+        deployEnv: "socials",
+        approvedVia: "test:owner",
+      }),
+    ).toMatchObject({ found: true, deployEnv: "socials" });
+    const socialsReply = await socialsReplyPromise;
+    expect(socialsReply.ok).toBe(true);
+    expect(socialsReply.env).toBe("socials");
+  });
 });

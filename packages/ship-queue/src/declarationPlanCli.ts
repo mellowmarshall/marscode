@@ -50,6 +50,7 @@ function declaredSteps(decl: ShipDeclaration): ReadonlyArray<readonly [string, s
     ["ship_post_merge", decl.postMerge],
     ["ship_idle", decl.idle],
     ["ship_deploy", decl.deploy],
+    ["ship_deploy_socials", decl.deploySocials],
     ["ship_deploy_gate", decl.deployGate],
     ...decl.preconditions.map((p) => ["ship_precondition", p] as const),
     ...decl.resolvers.map((r) => ["ship_resolver", r.slice(r.indexOf(" ") + 1)] as const),

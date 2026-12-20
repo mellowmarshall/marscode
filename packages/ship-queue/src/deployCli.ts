@@ -5,9 +5,16 @@ import type { ShipQueueDeps } from "./types.ts";
 
 export { loadDeployRepo, type DeployRepo };
 
-const VALID_ENVS: ReadonlySet<string> = new Set(["default", "test", "prod", "both"]);
+const VALID_ENVS: ReadonlySet<string> = new Set([
+  "default",
+  "test",
+  "prod",
+  "both",
+  "socials",
+  "default_and_socials",
+]);
 const USAGE =
-  "ship-queue: usage: deploy REPO|DIR [--env default|test|prod|both] [--sha SHA] [--run-id ID] [--log-file PATH] [--approval-file PATH] [--thread-id ID] [--actor ACTOR] [--json]\n";
+  "ship-queue: usage: deploy REPO|DIR [--env default|test|prod|both|socials|default_and_socials] [--sha SHA] [--run-id ID] [--log-file PATH] [--approval-file PATH] [--thread-id ID] [--actor ACTOR] [--json]\n";
 
 interface ParsedDeployArgs {
   readonly where: string;
@@ -53,7 +60,7 @@ function parseDeployArgs(args: ReadonlyArray<string>): ParsedDeployArgs | string
       const taken = takeValue(arg, i);
       if (typeof taken === "string") return taken;
       if (!VALID_ENVS.has(taken.val)) {
-        return `invalid --env '${taken.val}' (expected default, test, prod, or both)`;
+        return `invalid --env '${taken.val}' (expected default, test, prod, both, socials, or default_and_socials)`;
       }
       env = taken.val as DeployEnvTarget;
       i = taken.next;
