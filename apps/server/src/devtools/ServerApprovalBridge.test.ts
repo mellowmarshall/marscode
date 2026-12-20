@@ -34,7 +34,11 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { startServerApprovalBridge } from "./ServerApprovalBridge.ts";
-import { guardNativeRequestId, presentGuardRequest } from "./ServerApprovalPresentation.ts";
+import {
+  guardNativeRequestId,
+  mapNativeGuardDecision,
+  presentGuardRequest,
+} from "./ServerApprovalPresentation.ts";
 import { SYSTEM_APPROVALS_THREAD_ID } from "./ServerApprovalThreadTarget.ts";
 
 const tempDirs: string[] = [];
@@ -905,5 +909,89 @@ describe("ServerApprovalBridge native OrchestrationV2 flow", () => {
         });
         expect((yield* Effect.promise(() => wireSpoofPromise)).denied).toBe(true);
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "presents separate Deploy / Deploy + Socials / Auto buttons and Socials-only cards without Auto",
+    () =>
+      Effect.sync(() => {
+        const bothReq = {
+          requestId: "req_deploy_socials_both",
+          pid: 1234,
+          guard: "ship-queue-deploy",
+          command: ["ship-queue", "deploy", "example/repo", "--sha", "a".repeat(40)],
+          argvSha256: "abc",
+          cwd: "/wt",
+          threadId: "thread-1",
+          session: "thread-1",
+          proposedReason: "",
+          refusal: "Deploy example/repo at aaaaaaa?",
+          createdAt: "2026-12-19T00:00:00.000Z",
+          expiresAt: "2026-12-19T00:10:00.000Z",
+          bundleEligible: false,
+          deploy: {
+            repo: "example/repo",
+            sha: "a".repeat(40),
+            baseRef: "origin/main",
+            targets: {
+              default: true,
+              test: false,
+              prod: false,
+              postMergeTest: false,
+              socials: true,
+            },
+            prodGuard: { allowed: true },
+          },
+        };
+        const bothCard = presentGuardRequest(bothReq);
+        expect(bothCard.appName).toBe("Post-merge deploy · example/repo");
+        expect(bothCard.options.map((o) => [o.decision, o.label])).toEqual([
+          ["decline", "Skip"],
+          ["accept", "Deploy"],
+          ["acceptForSession", "Deploy + Socials"],
+          ["acceptAlways", "Auto"],
+        ]);
+        expect(bothCard.reason).toContain("Auto applies to deploy only.");
+        expect(mapNativeGuardDecision(bothReq, "accept")).toMatchObject({
+          decision: "approve",
+          deployEnv: "default",
+        });
+        expect(mapNativeGuardDecision(bothReq, "accept")).not.toHaveProperty("setAuto");
+        expect(mapNativeGuardDecision(bothReq, "acceptForSession")).toMatchObject({
+          decision: "approve",
+          deployEnv: "default_and_socials",
+        });
+        expect(mapNativeGuardDecision(bothReq, "acceptAlways")).toMatchObject({
+          decision: "approve",
+          deployEnv: "default",
+          setAuto: true,
+        });
+
+        const socialsOnlyReq = {
+          ...bothReq,
+          requestId: "req_deploy_socials_only",
+          refusal: "Run socials for example/repo at aaaaaaa?",
+          deploy: {
+            ...bothReq.deploy,
+            targets: {
+              default: false,
+              test: false,
+              prod: false,
+              postMergeTest: false,
+              socials: true,
+            },
+          },
+        };
+        const socialsCard = presentGuardRequest(socialsOnlyReq);
+        expect(socialsCard.appName).toBe("Post-merge socials · example/repo");
+        expect(socialsCard.options.map((o) => [o.decision, o.label])).toEqual([
+          ["decline", "Skip"],
+          ["accept", "Socials"],
+        ]);
+        expect(mapNativeGuardDecision(socialsOnlyReq, "accept")).toMatchObject({
+          decision: "approve",
+          deployEnv: "socials",
+        });
+      }),
   );
 });

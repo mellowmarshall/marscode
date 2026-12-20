@@ -47,6 +47,12 @@ describe("deployApproval", () => {
     expect(deployApprovalCoversEnv("prod", "test")).toBe(false);
     expect(deployApprovalCoversEnv("default", "default")).toBe(true);
     expect(deployApprovalCoversEnv("default", "prod")).toBe(false);
+    expect(deployApprovalCoversEnv("socials", "socials")).toBe(true);
+    expect(deployApprovalCoversEnv("socials", "default")).toBe(false);
+    expect(deployApprovalCoversEnv("default_and_socials", "default")).toBe(true);
+    expect(deployApprovalCoversEnv("default_and_socials", "socials")).toBe(true);
+    expect(deployApprovalCoversEnv("default_and_socials", "default_and_socials")).toBe(true);
+    expect(deployApprovalCoversEnv("default_and_socials", "prod")).toBe(false);
   });
 
   it("signs and verifies repo, env, commit SHA, expiry, and tampers offline", () => {
@@ -357,10 +363,12 @@ describe("deployApproval", () => {
     expect(isAutoDeployAllowedEnv("test")).toBe(true);
     expect(isAutoDeployAllowedEnv("prod")).toBe(false);
     expect(isAutoDeployAllowedEnv("both")).toBe(false);
+    expect(isAutoDeployAllowedEnv("socials")).toBe(false);
+    expect(isAutoDeployAllowedEnv("default_and_socials")).toBe(false);
     expect(isAutoDeployAllowedEnv("")).toBe(false);
     expect(isAutoDeployAllowedEnv(undefined)).toBe(false);
 
-    // Offline verification also refuses t3-auto-deploy envelopes targeting prod or both.
+    // Offline verification also refuses t3-auto-deploy envelopes targeting prod, both, or socials.
     const pair = generateGuardSigningKeyPair();
     const autoProd = createSignedDeployApprovalEnvelope({
       repo: "acme/demo",
@@ -381,5 +389,30 @@ describe("deployApproval", () => {
         nowMs: FIXED_NOW + 1_000,
       }),
     ).toMatchObject({ ok: false, error: "auto-deploy approval is not allowed for env 'prod'" });
+
+    for (const disallowedEnv of ["socials", "default_and_socials"] as const) {
+      const autoSocials = createSignedDeployApprovalEnvelope({
+        repo: "acme/demo",
+        env: disallowedEnv,
+        commitSha: SHA_A,
+        threadId: "thread-1",
+        approvedVia: "t3-auto-deploy",
+        privateKeyPem: pair.privateKeyPem,
+        nowMs: FIXED_NOW,
+      });
+      expect(autoSocials.ok).toBe(true);
+      if (!autoSocials.ok) return;
+      expect(
+        verifyDeployApproval(autoSocials.envelope, pair.publicKeyPem, {
+          repo: "acme/demo",
+          env: disallowedEnv,
+          commitSha: SHA_A,
+          nowMs: FIXED_NOW + 1_000,
+        }),
+      ).toMatchObject({
+        ok: false,
+        error: `auto-deploy approval is not allowed for env '${disallowedEnv}'`,
+      });
+    }
   });
 });

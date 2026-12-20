@@ -290,7 +290,11 @@ export function resolveDeployGuardRequest(
   }
   const deployEnv = input.deployEnv;
   if (!isValidDeployApprovalEnv(deployEnv)) {
-    return { found: true, error: "deployEnv must be 'default', 'test', 'prod', or 'both'" };
+    return {
+      found: true,
+      error:
+        "deployEnv must be 'default', 'test', 'prod', 'both', 'socials', or 'default_and_socials'",
+    };
   }
   if (!deployTargetAllowed(deploy.targets, deployEnv)) {
     return {

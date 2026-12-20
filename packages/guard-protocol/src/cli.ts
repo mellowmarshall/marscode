@@ -273,7 +273,7 @@ function runVerifyDeployApproval(rest: ReadonlyArray<string>, allowTestOverride:
   const sha = parsed.values.get("--sha")?.trim() || process.env.SHIP_QUEUE_DEPLOY_SHA?.trim() || "";
   if (!filePath || !repo || !rawEnv || !sha) {
     process.stderr.write(
-      "usage: marscode-guard verify-deploy-approval [--file PATH] [--repo SLUG] [--env default|test|prod|both] [--sha SHA]\n" +
+      "usage: marscode-guard verify-deploy-approval [--file PATH] [--repo SLUG] [--env default|test|prod|both|socials|default_and_socials] [--sha SHA]\n" +
         "  missing required binding(s): provide flags or SHIP_QUEUE_DEPLOY_APPROVAL_FILE, SHIP_QUEUE_GH_REPO/SHIP_QUEUE_REPO, SHIP_QUEUE_DEPLOY_ENV, SHIP_QUEUE_DEPLOY_SHA\n",
     );
     return 64;

@@ -21,12 +21,14 @@ export interface GuardDeployTargetsSpec {
   readonly test: boolean;
   readonly prod: boolean;
   readonly postMergeTest: boolean;
+  readonly socials?: boolean | undefined;
 }
 
 export interface GuardDeployCommandsSpec {
   readonly default?: string | undefined;
   readonly test?: string | undefined;
   readonly prod?: string | undefined;
+  readonly socials?: string | undefined;
 }
 
 export interface GuardDeployRequestSpec {
@@ -77,6 +79,8 @@ export function deployTargetAllowed(
   if (env === "default") return targets.default;
   if (env === "test") return targets.test || targets.postMergeTest;
   if (env === "prod") return targets.prod;
+  if (env === "socials") return targets.socials === true;
+  if (env === "default_and_socials") return targets.default && targets.socials === true;
   return (targets.test || targets.postMergeTest) && targets.prod;
 }
 
@@ -106,8 +110,9 @@ export function parseGuardDeploySpec(
     test: tr.test === true,
     prod: tr.prod === true,
     postMergeTest: tr.postMergeTest === true,
+    ...(tr.socials === true ? { socials: true } : {}),
   };
-  if (!targets.default && !targets.test && !targets.prod) {
+  if (!targets.default && !targets.test && !targets.prod && !targets.socials) {
     return { ok: false, error: "deploy spec must declare at least one deploy target" };
   }
   const rawProdGuard = rec.prodGuard;
@@ -139,12 +144,14 @@ export function parseGuardDeploySpec(
   const cmdDefault = cleanDeployText(cmdRec?.default, 240) || undefined;
   const cmdTest = cleanDeployText(cmdRec?.test, 240) || undefined;
   const cmdProd = cleanDeployText(cmdRec?.prod, 240) || undefined;
+  const cmdSocials = cleanDeployText(cmdRec?.socials, 240) || undefined;
   const commands: GuardDeployCommandsSpec | undefined =
-    cmdDefault || cmdTest || cmdProd
+    cmdDefault || cmdTest || cmdProd || cmdSocials
       ? {
           ...(cmdDefault ? { default: cmdDefault } : {}),
           ...(cmdTest ? { test: cmdTest } : {}),
           ...(cmdProd ? { prod: cmdProd } : {}),
+          ...(cmdSocials ? { socials: cmdSocials } : {}),
         }
       : undefined;
   const rawSync = rec.postMergeSync;
@@ -201,6 +208,11 @@ export async function requestDeployApproval(input: {
     resolveGuardSocketPath(input.env, { allowTestOverride: input.allowTestOverride });
   if (!sock) return { ok: false, errCode: "unreachable", error: "guard socket unavailable" };
   const timeoutMs = resolveGuardRequestTimeoutMs(input.env, input.timeoutMs);
+  const socialsOnly =
+    !input.deploy.targets.default &&
+    !input.deploy.targets.test &&
+    !input.deploy.targets.prod &&
+    input.deploy.targets.socials === true;
   const payload: Record<string, unknown> = {
     ...buildGuardBasePayload({
       guard: DEPLOY_APPROVAL_GUARD,
@@ -213,7 +225,11 @@ export async function requestDeployApproval(input: {
       op: "request",
     }),
     deploy: input.deploy,
-    refusal: input.refusal ?? `Deploy ${input.deploy.repo} at ${input.deploy.sha.slice(0, 7)}?`,
+    refusal:
+      input.refusal ??
+      (socialsOnly
+        ? `Run socials for ${input.deploy.repo} at ${input.deploy.sha.slice(0, 7)}?`
+        : `Deploy ${input.deploy.repo} at ${input.deploy.sha.slice(0, 7)}?`),
     proposed_reason: input.proposedReason ?? "",
     timeout: Math.ceil(timeoutMs / 1_000),
   };

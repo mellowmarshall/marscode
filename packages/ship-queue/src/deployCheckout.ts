@@ -90,14 +90,26 @@ export function resolveDeployTargetEnv(
         error: `${repoLabel} declares both ship_deploy_test and ship_deploy_prod: pass --env test|prod|both`,
       };
     }
+    if (targets.socials) return { ok: true, env: "socials" };
     return {
       ok: false,
-      error: `${repoLabel} declares no ship_deploy, ship_deploy_test, or ship_deploy_prod`,
+      error: `${repoLabel} declares no ship_deploy, ship_deploy_test, ship_deploy_prod, or ship_deploy_socials`,
     };
   }
   if (requested === "default") {
     if (targets.default) return { ok: true, env: "default" };
     return { ok: false, error: `${repoLabel} declares no single-target ship_deploy` };
+  }
+  if (requested === "socials") {
+    if (targets.socials) return { ok: true, env: "socials" };
+    return { ok: false, error: `${repoLabel} declares no ship_deploy_socials` };
+  }
+  if (requested === "default_and_socials") {
+    if (targets.default && targets.socials) return { ok: true, env: "default_and_socials" };
+    return {
+      ok: false,
+      error: `${repoLabel} must declare both ship_deploy and ship_deploy_socials for --env default_and_socials`,
+    };
   }
   if (requested === "test") {
     if (targets.test || targets.postMergeTest) return { ok: true, env: "test" };
@@ -205,7 +217,7 @@ export function verifyDeployApprovalForRun(input: {
 export function updateStateAfterStep(input: {
   readonly root: string;
   readonly repo: DeployRepo;
-  readonly stepEnv: "default" | "test" | "prod";
+  readonly stepEnv: "default" | "test" | "prod" | "socials";
   readonly now: string;
 }): RepoDeployState {
   const existing = readRepoDeployState(input.root, input.repo.repoKey);
@@ -221,7 +233,9 @@ export function updateStateAfterStep(input: {
       ? { testSha: input.repo.sha, testDeployedAt: input.now }
       : input.stepEnv === "prod"
         ? { prodSha: input.repo.sha, prodDeployedAt: input.now }
-        : { defaultSha: input.repo.sha, defaultDeployedAt: input.now }),
+        : input.stepEnv === "socials"
+          ? { socialsSha: input.repo.sha, socialsDeployedAt: input.now }
+          : { defaultSha: input.repo.sha, defaultDeployedAt: input.now }),
   };
   writeRepoDeployState(input.root, input.repo.repoKey, next);
   return next;
@@ -255,6 +269,8 @@ export function finalizeDeployState(input: {
       input.runRecord.env === "default" ||
       input.runRecord.env === "prod" ||
       input.runRecord.env === "both" ||
+      input.runRecord.env === "socials" ||
+      input.runRecord.env === "default_and_socials" ||
       (input.runRecord.env === "test" &&
         (!input.repo.targets.prod || base.prodSha === input.repo.sha));
     if (clearPrompt) nextPrompt = null;

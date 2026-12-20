@@ -1177,4 +1177,118 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     expect(actualCommon).toBe(primaryCommon);
     expect(runGit(deployTree, ["rev-parse", "HEAD"])).toBe(sha);
   });
+
+  it("separates ship_deploy and ship_deploy_socials across default, socials, and default_and_socials", async () => {
+    const fixture = createFixture(
+      [
+        "ship_deploy=scripts/ship/ship-steps.sh deploy",
+        "ship_deploy_socials=scripts/ship/ship-steps.sh socials",
+        "ship_deploy_gate=scripts/ship/ship-steps.sh gate",
+      ],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'if [ "${1:-}" = "gate" ]; then',
+        '  echo "gate" >> "${SHIP_QUEUE_ROOT}/gate.log"',
+        "  exit 0",
+        "fi",
+        'echo "${1:-}:${SHIP_QUEUE_DEPLOY_ENV:-gate}" >> "${SHIP_QUEUE_STATE}/steps.log"',
+        'if [ "${1:-}" = "deploy" ] && [ -f "${SHIP_QUEUE_STATE}/fail-deploy" ]; then exit 9; fi',
+        "",
+      ].join("\n"),
+    );
+    const sha = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const stepsLog = NodePath.join(fixture.root, "repos", "acme", "demo", "steps.log");
+    const gateLog = NodePath.join(fixture.root, "gate.log");
+    const ioWithGate = { ...fixture.io, env: { ...fixture.io.env, GATE_LOG_FILE: gateLog } };
+
+    // Omitted --env runs default deploy only and skips socials.
+    expect(
+      await runDeploySubcommand(fixture.root, [fixture.primary], ioWithGate, fixture.deps),
+    ).toBe(0);
+    expect(NodeFS.readFileSync(gateLog, "utf8").trim().split("\n")).toEqual(["gate"]);
+    expect(NodeFS.readFileSync(stepsLog, "utf8").trim().split("\n")).toEqual(["deploy:default"]);
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.defaultSha).toBe(sha);
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.socialsSha).toBeUndefined();
+
+    // --env default_and_socials stops before socials when default deploy fails.
+    NodeFS.rmSync(stepsLog, { force: true });
+    NodeFS.rmSync(gateLog, { force: true });
+    NodeFS.mkdirSync(NodePath.dirname(stepsLog), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(fixture.root, "repos", "acme", "demo", "fail-deploy"), "");
+    expect(
+      await runDeploySubcommand(
+        fixture.root,
+        [fixture.primary, "--env", "default_and_socials"],
+        ioWithGate,
+        fixture.deps,
+      ),
+    ).toBe(9);
+    expect(NodeFS.readFileSync(gateLog, "utf8").trim().split("\n")).toEqual(["gate"]);
+    expect(NodeFS.readFileSync(stepsLog, "utf8").trim().split("\n")).toEqual(["deploy:default"]);
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.lastRun?.error).toContain(
+      "(socials skipped)",
+    );
+
+    // --env default_and_socials runs default then socials and records both SHAs.
+    NodeFS.rmSync(NodePath.join(fixture.root, "repos", "acme", "demo", "fail-deploy"), {
+      force: true,
+    });
+    NodeFS.rmSync(stepsLog, { force: true });
+    NodeFS.rmSync(gateLog, { force: true });
+    expect(
+      await runDeploySubcommand(
+        fixture.root,
+        [fixture.primary, "--env", "default_and_socials"],
+        ioWithGate,
+        fixture.deps,
+      ),
+    ).toBe(0);
+    expect(NodeFS.readFileSync(gateLog, "utf8").trim().split("\n")).toEqual(["gate"]);
+    expect(NodeFS.readFileSync(stepsLog, "utf8").trim().split("\n")).toEqual([
+      "deploy:default",
+      "socials:socials",
+    ]);
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.defaultSha).toBe(sha);
+    expect(readRepoDeployState(fixture.root, "acme/demo")?.socialsSha).toBe(sha);
+
+    // Standalone socials-only repo skips deploy_gate and resolves omitted --env to socials.
+    const socialsOnly = createFixture(
+      [
+        "ship_deploy_socials=scripts/ship/ship-steps.sh socials",
+        "ship_deploy_gate=scripts/ship/ship-steps.sh gate",
+      ],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'if [ "${1:-}" = "gate" ]; then',
+        '  echo "gate" >> "${SHIP_QUEUE_ROOT}/gate.log"',
+        "  exit 0",
+        "fi",
+        'echo "${1:-}:${SHIP_QUEUE_DEPLOY_ENV:-gate}" >> "${SHIP_QUEUE_STATE}/steps.log"',
+        "",
+      ].join("\n"),
+    );
+    const socialsSha = runGit(socialsOnly.primary, ["rev-parse", "HEAD"]);
+    const socialsGateLog = NodePath.join(socialsOnly.root, "gate.log");
+    expect(
+      await runDeploySubcommand(
+        socialsOnly.root,
+        [socialsOnly.primary],
+        { ...socialsOnly.io, env: { ...socialsOnly.io.env, GATE_LOG_FILE: socialsGateLog } },
+        socialsOnly.deps,
+      ),
+    ).toBe(0);
+    expect(NodeFS.existsSync(socialsGateLog)).toBe(false);
+    expect(
+      NodeFS.readFileSync(
+        NodePath.join(socialsOnly.root, "repos", "acme", "demo", "steps.log"),
+        "utf8",
+      )
+        .trim()
+        .split("\n"),
+    ).toEqual(["socials:socials"]);
+    expect(readRepoDeployState(socialsOnly.root, "acme/demo")?.socialsSha).toBe(socialsSha);
+    expect(readRepoDeployState(socialsOnly.root, "acme/demo")?.defaultSha).toBeUndefined();
+  });
 });
