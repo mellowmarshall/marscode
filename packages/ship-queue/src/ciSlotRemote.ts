@@ -7,6 +7,7 @@ import {
   DEFAULT_CI_SLOTS_BUDGET_GB,
   type CiSlotMode,
 } from "./ciSlot.ts";
+import { buildRemoteDropJobScopesScript } from "./ciStepScope.ts";
 import { buildToolchainShellSetup } from "./toolchainEnv.ts";
 
 /**
@@ -170,8 +171,10 @@ export function buildRemoteSlotDropScript(input: {
     input.setup === ""
       ? ""
       : `${input.setup ?? buildToolchainShellSetup({ dataRootShell: input.dataRootShell })}\n`;
+  const scopeCleanup = buildRemoteDropJobScopesScript(input.jobId);
   if (input.slotMode === "slot-0") {
-    return `${setupLine}cd ${q(input.clone)} || exit 0
+    return `${setupLine}${scopeCleanup}
+cd ${q(input.clone)} || exit 0
 slot_root="${input.dataRootShell}/ci-slots/"${q(input.key)}
 slot_lock="$slot_root/slot-0.lock"
 slot_lease="$slot_root/slot-0.lease"
@@ -193,7 +196,8 @@ fi
 for r in ${refs}; do git update-ref -d "$r" 2>/dev/null; done
 exit 0`;
   }
-  return `${setupLine}cd ${q(input.clone)} || exit 0
+  return `${setupLine}${scopeCleanup}
+cd ${q(input.clone)} || exit 0
 safe_rm() {
   [ -L "$1" ] && { rm -f "$1"; return $?; }
   [ -e "$1" ] || return 0
