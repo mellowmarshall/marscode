@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { shellSingleQuote } from "@t3tools/ssh/command";
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildRemoteSlotDropScript } from "./ciSlotRemote.ts";
 import {
   buildRemoteDropJobScopesScript,
   buildRemoteStepScopeExecScript,
@@ -155,5 +156,68 @@ describe("ciStepScope", () => {
       procA.kill("SIGKILL");
       procB.kill("SIGKILL");
     }
+  });
+
+  it("uses bash UID under an empty PATH without XDG_RUNTIME_DIR", () => {
+    if (!hasWorkingUserSystemd()) return;
+    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-scope-uid-"));
+    const pidFile = NodePath.join(tmp, "child.pid");
+    let childPid = 0;
+    try {
+      const inner = `/usr/bin/setsid /bin/sleep 120 </dev/null >/dev/null 2>&1 & echo $! > ${shellSingleQuote(pidFile)}; exit 5`;
+      const script = [
+        `sq_cmd=(/bin/bash -c ${shellSingleQuote(inner)})`,
+        buildRemoteStepScopeExecScript(`uid_${process.pid}`),
+      ].join("\n");
+      const res = NodeChildProcess.spawnSync("/bin/bash", ["-c", script], {
+        encoding: "utf8",
+        env: { PATH: "" },
+      });
+      expect(res.status).toBe(5);
+      childPid = Number.parseInt(NodeFS.readFileSync(pidFile, "utf8").trim(), 10);
+      expect(childPid).toBeGreaterThan(1);
+      expect(isPidAlive(childPid)).toBe(false);
+    } finally {
+      if (childPid > 1 && isPidAlive(childPid)) {
+        try {
+          process.kill(childPid, "SIGKILL");
+        } catch {
+          // already exited
+        }
+      }
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("stops job scopes before releasing slot-0 lease or deleting ephemeral worktrees", () => {
+    const slotDrop = buildRemoteSlotDropScript({
+      setup: "",
+      clone: "/tmp/clone",
+      worktree: "/tmp/wt",
+      jobId: "42",
+      slotMode: "slot-0",
+      dataRootShell: "/tmp/data",
+      key: "org_repo",
+      ephemeralBranch: "ship-queue-ci-42",
+      refs: [],
+    });
+    expect(slotDrop.indexOf("sq_drop_job_scopes")).toBeGreaterThanOrEqual(0);
+    expect(slotDrop.indexOf("sq_drop_job_scopes")).toBeLessThan(slotDrop.indexOf("release_lease"));
+
+    const ephDrop = buildRemoteSlotDropScript({
+      setup: "",
+      clone: "/tmp/clone",
+      worktree: "/tmp/wt",
+      jobId: "42",
+      slotMode: "ephemeral",
+      dataRootShell: "/tmp/data",
+      key: "org_repo",
+      ephemeralBranch: "ship-queue-ci-42",
+      refs: [],
+    });
+    expect(ephDrop.indexOf("sq_drop_job_scopes")).toBeGreaterThanOrEqual(0);
+    expect(ephDrop.indexOf("sq_drop_job_scopes")).toBeLessThan(
+      ephDrop.indexOf("git worktree remove"),
+    );
   });
 });
