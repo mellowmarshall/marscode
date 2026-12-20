@@ -14,6 +14,7 @@ import {
   trackedCatalogToolchain,
 } from "./ciPathConfinement.ts";
 import { STAMP_PY, stampedArgv } from "./ciStageStamp.ts";
+import { buildRemoteStepScopeExecScript } from "./ciStepScope.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { formatSecretStdinPayload } from "./dopplerBroker.ts";
 import { HOST_MEDIA_ENV_SH, readHostMediaEnv } from "./hostMediaEnv.ts";
@@ -410,7 +411,7 @@ export function buildRemoteStepScript(input: {
         ]
       : []),
     `if [ "$(uname -s 2>/dev/null)" = Darwin ] && command -v caffeinate >/dev/null 2>&1; then sq_cmd=(caffeinate -i -s "\${sq_cmd[@]}"); fi`,
-    `"\${sq_cmd[@]}" <&0`,
+    buildRemoteStepScopeExecScript(input.ctx.jobId),
   ].join("\n");
 }
 
