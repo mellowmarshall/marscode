@@ -20,6 +20,7 @@ import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
   AUTH_SCHEMA_MIGRATION_ID,
   BUILD_MIGRATION_HEAD,
+  LATEST_DEADLINE_BREAKING_MIGRATION_ID,
   LONG_MIGRATION_IDS,
   PREFETCH_MIGRATION_IDS,
   migrationManifest,
@@ -315,6 +316,7 @@ it("keeps id-keyed migration references on the migrations they name", () => {
     [166, "TimelineHistoryReadIndexes"],
     [168, "ThreadMessageCjkSearch"],
     [170, "ProviderTurnUsageIndex"],
+    [173, "TurnPlanningIndexes"],
   ];
   assert.deepStrictEqual(
     [...LONG_MIGRATION_IDS]
@@ -331,6 +333,10 @@ it("keeps id-keyed migration references on the migrations they name", () => {
       [154, "HomeWidgetInlineWorkOutput"],
       [158, "RunUpdatedEventIndex"],
     ],
+  );
+  assert.strictEqual(
+    names.get(LATEST_DEADLINE_BREAKING_MIGRATION_ID),
+    "TurnItemFoldPlanningIndexes",
   );
   assert.strictEqual(names.get(AUTH_SCHEMA_MIGRATION_ID), "AuthConnectDeniedRequests");
 });

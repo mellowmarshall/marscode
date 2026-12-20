@@ -43,14 +43,19 @@ export const layer = HttpApiBuilder.group(
           });
         }
         const caller = yield* auth.authenticateMcpClient(request).pipe(
-          Effect.mapError((error) =>
-            EnvironmentAuth.isServerAuthCredentialError(error)
-              ? new EnvironmentHttpUnauthorizedError({
-                  message: "Only a linked environment's session is accepted here.",
-                })
-              : new EnvironmentHttpInternalServerError({
-                  message: "The session could not be checked.",
-                }),
+          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, () =>
+            Effect.fail(
+              new EnvironmentHttpInternalServerError({
+                message: "The session could not be checked.",
+              }),
+            ),
+          ),
+          Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, () =>
+            Effect.fail(
+              new EnvironmentHttpUnauthorizedError({
+                message: "Only a linked environment's session is accepted here.",
+              }),
+            ),
           ),
         );
         if (caller.linkExpiresAt !== undefined) {
@@ -74,6 +79,13 @@ export const layer = HttpApiBuilder.group(
         Effect.fn("environment.peerLink.clientPairing")(function* (args) {
           const caller = yield* authenticatePeerLinkRequest();
           return yield* issuer.issue(caller, args.payload).pipe(
+            Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, () =>
+              Effect.fail(
+                new EnvironmentHttpUnauthorizedError({
+                  message: "Only a linked environment's session is accepted here.",
+                }),
+              ),
+            ),
             Effect.catchTags({
               PeerClientPairingRefused: (error) =>
                 Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),

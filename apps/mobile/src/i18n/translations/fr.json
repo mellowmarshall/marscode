@@ -2238,8 +2238,6 @@
   "eaa192350a5a77de": "Checkout rapide des worktrees",
   "852caba091be79ab": "Sur Mac, clone les nouveaux worktrees depuis une copie en cache dans le dossier T3 home au lieu d’écrire chaque fichier. Utilise le checkout Git normal quand ce n’est pas possible. La désactivation supprime le cache.",
   "bfe8496c33b2169d": "Compactage en arrière-plan",
-  "115808deb6cce3ae": "Bêta : Retours des agents",
-  "0679c5c182b11ff5": ["Bêta : Retours des agents · ", ["label"]],
   "55e1dbf06069a49a": "Ordre des onglets",
   "2d1af586539c9b77": "Masqué",
   "4679260d9418bfce": ["Onglet ", ["position"]],
@@ -14005,5 +14003,14 @@
   ],
   "5a9071da109c45cb": "Ce fichier de thème n’est pas un JSON valide.",
   "891e0ec4c7b45484": "Thème VS Code",
-  "a7bcc4ed3e4e3383": "Ce thème VS Code n’a pas de couleur « editor.background » ; impossible d’en dériver une palette."
+  "a7bcc4ed3e4e3383": "Ce thème VS Code n’a pas de couleur « editor.background » ; impossible d’en dériver une palette.",
+  "81db114dcfa23e26": "Retours des agents",
+  "84629ebbe25ce4a5": ["Retours des agents · ", ["label"]],
+  "f583165987358d39": "En attente d’une nouvelle tentative.",
+  "248c22f54b1a8665": "Limite d’utilisation atteinte. En attente d’une nouvelle tentative.",
+  "d6064ab3de2ceb9b": "Oublier cette tentative d’envoi ?",
+  "95f6e6eb39eb739a": "La remise n’est pas confirmée. Le message d’origine peut encore arriver.",
+  "5862b59a59f2ffb3": "Votre brouillon restera ici. Si vous oubliez cette tentative, un nouvel envoi ouvrira une autre discussion parallèle.",
+  "15166c1be00d83be": "Indisponible",
+  "9934be8a15d616f3": [["amount"], " (partiel)"]
 }

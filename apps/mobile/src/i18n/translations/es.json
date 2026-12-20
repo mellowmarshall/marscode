@@ -2225,8 +2225,6 @@
   "eaa192350a5a77de": "Checkout rápido de worktrees",
   "852caba091be79ab": "En un Mac, clona los nuevos worktrees desde un checkout en caché en la carpeta de inicio de T3 en lugar de escribir cada archivo. Usa el checkout normal de Git cuando no puede. Al desactivarlo se elimina la caché.",
   "bfe8496c33b2169d": "Compactación en segundo plano",
-  "115808deb6cce3ae": "Beta: Comentarios de agentes",
-  "0679c5c182b11ff5": ["Beta: Comentarios de agentes · ", ["label"]],
   "55e1dbf06069a49a": "Orden de las pestañas",
   "2d1af586539c9b77": "Oculta",
   "4679260d9418bfce": ["Pestaña ", ["position"]],
@@ -13956,5 +13954,14 @@
   ],
   "5a9071da109c45cb": "Ese archivo de tema no es un JSON válido.",
   "891e0ec4c7b45484": "Tema de VS Code",
-  "a7bcc4ed3e4e3383": "Ese tema de VS Code no tiene el color \"editor.background\", así que no hay nada a partir de lo que crear una paleta."
+  "a7bcc4ed3e4e3383": "Ese tema de VS Code no tiene el color \"editor.background\", así que no hay nada a partir de lo que crear una paleta.",
+  "81db114dcfa23e26": "Comentarios de agentes",
+  "84629ebbe25ce4a5": ["Comentarios de agentes · ", ["label"]],
+  "f583165987358d39": "Esperando para volver a intentarlo.",
+  "248c22f54b1a8665": "Se alcanzó el límite de uso. Esperando para volver a intentarlo.",
+  "d6064ab3de2ceb9b": "¿Olvidar este intento de envío?",
+  "95f6e6eb39eb739a": "No se ha confirmado la entrega. El mensaje original aún podría llegar.",
+  "5862b59a59f2ffb3": "Tu borrador se conservará aquí. Si olvidas este intento, al volver a enviar se iniciará un chat lateral aparte.",
+  "15166c1be00d83be": "No disponible",
+  "9934be8a15d616f3": [["amount"], " (parcial)"]
 }

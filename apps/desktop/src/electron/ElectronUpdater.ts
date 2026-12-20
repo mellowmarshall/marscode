@@ -11,7 +11,13 @@ import * as Scope from "effect/Scope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import * as Electron from "electron";
-import { AppImageUpdater, autoUpdater, DebUpdater, MacUpdater } from "electron-updater";
+import {
+  AppImageUpdater,
+  autoUpdater,
+  CancellationToken,
+  DebUpdater,
+  MacUpdater,
+} from "electron-updater";
 
 import {
   installDownloadedMacZip,
@@ -372,17 +378,26 @@ export const make = ElectronUpdater.of({
       catch: (cause) => new ElectronUpdaterCheckForUpdatesError({ channel, cause }),
     }).pipe(Effect.asVoid);
   }),
-  downloadUpdate: Effect.suspend(() => {
+  downloadUpdate: Effect.callback<void, ElectronUpdaterDownloadUpdateError>((resume) => {
     const channel = autoUpdater.channel;
-    return Effect.tryPromise({
-      try: async () => {
-        if (autoUpdater instanceof MacUpdater) {
-          await prepareMacUpdaterForDownload(autoUpdater, { explicitGenericFeed });
-        }
-        await autoUpdater.downloadUpdate();
-      },
-      catch: (cause) => new ElectronUpdaterDownloadUpdateError({ channel, cause }),
-    }).pipe(Effect.asVoid);
+    const token = new CancellationToken();
+    const settled = Promise.try(async () => {
+      if (autoUpdater instanceof MacUpdater) {
+        await prepareMacUpdaterForDownload(autoUpdater, { explicitGenericFeed });
+      }
+      if (token.cancelled) {
+        return;
+      }
+      await autoUpdater.downloadUpdate(token);
+    }).then(
+      () => resume(Effect.void),
+      (cause) => resume(Effect.fail(new ElectronUpdaterDownloadUpdateError({ channel, cause }))),
+    );
+    // electron-updater reuses the same promise across channels until cancellation cleanup finishes.
+    return Effect.promise(() => {
+      token.cancel();
+      return settled;
+    });
   }),
   prepareInstall: prepareInstall(),
   quitAndInstall: Effect.fn("ElectronUpdater.quitAndInstall")(function* ({

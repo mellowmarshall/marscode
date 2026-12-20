@@ -22,6 +22,8 @@ describe("detectPullRequestComposerTrigger", () => {
     ["#crash", 0, "#", "crash"],
     ["#किताब", 0, "#", "किताब"],
     ["#cafe\u0301", 0, "#", "cafe\u0301"],
+    ["Thanks (@ju)", 8, "@", "ju"],
+    ["(cc @ju)", 4, "@", "ju"],
   ])("finds the trigger in %j", (text, rangeStart, sigil, query) => {
     const cursor = rangeStart + 1 + query.length;
     expect(detectPullRequestComposerTrigger(text, cursor, GITLAB)).toEqual({
@@ -38,6 +40,8 @@ describe("detectPullRequestComposerTrigger", () => {
     ["@jane done", "@jane done".length],
     ["## Heading", 2],
     ["#\u0301", "#\u0301".length],
+    ["(jane@example.com)", 17],
+    ["(see #12)", 8],
   ])("ignores %j", (text, cursor) => {
     expect(detectPullRequestComposerTrigger(text, cursor, GITLAB)).toBeNull();
   });
@@ -51,12 +55,18 @@ describe("detectPullRequestComposerTrigger", () => {
 });
 
 describe("insertPullRequestCompletion", () => {
-  it.each([""])("replaces the partial token and adds a space before %j", (suffix) => {
+  it.each([
+    ["", "thanks @julius ", "thanks @julius ".length, false],
+    // Past a skipped space the caret is off the token, so returning to it reopens the list.
+    [" )", "thanks @julius )", "thanks @julius ".length, false],
+    [")", "thanks @julius)", "thanks @julius".length, true],
+  ])("replaces the partial token before %j", (suffix, inserted, cursor, stillTriggers) => {
     const text = `thanks @ju${suffix}`;
     const trigger = detectPullRequestComposerTrigger(text, "thanks @ju".length, GITLAB)!;
     expect(insertPullRequestCompletion(text, trigger, "@julius")).toEqual({
-      text: `thanks @julius ${suffix}`,
-      cursor: "thanks @julius ".length,
+      text: inserted,
+      cursor,
+      stillTriggers,
     });
   });
 });
