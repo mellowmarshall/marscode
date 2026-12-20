@@ -37,6 +37,7 @@ export function UsageLimitsAuthResponse({
   const acceptsCallback =
     hasUrl && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction);
   if (!acceptsCallback) return null;
+  const pastesCode = interaction?.type === "browser" && interaction.callbackKind === "code";
 
   return (
     <form
@@ -51,10 +52,14 @@ export function UsageLimitsAuthResponse({
       }}
     >
       <label className="grid gap-1 text-muted-foreground">
-        <T>If the final localhost page does not load, paste its full URL here.</T>
+        {pastesCode ? (
+          gt`Paste the code`
+        ) : (
+          <T>If the final localhost page does not load, paste its full URL here.</T>
+        )}
         <Input
           size="sm"
-          type="url"
+          type={pastesCode ? "password" : "url"}
           autoComplete="off"
           value={callbackUrl}
           disabled={disabled}

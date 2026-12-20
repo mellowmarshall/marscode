@@ -72,6 +72,25 @@ it("sends a pasted code when the provider asks for one", async () => {
   expect(screen.getByLabelText(/paste its full URL here/).query()).toBeNull();
 });
 
+it("sends a pasted code for a browser sign-in that ends on a code page", async () => {
+  const callbacks = recorder();
+  const credentials = recorder();
+  await using screen = await render(
+    <UsageLimitsAuthResponse
+      interaction={{ ...browserInteraction, callbackKind: "code" } as ProviderAuthInteraction}
+      hasUrl
+      disabled={false}
+      onCredentials={credentials.answer}
+      onCallback={callbacks.answer}
+    />,
+  );
+  await userEvent.fill(screen.getByLabelText("Paste the code"), "abc#def");
+  await screen.getByRole("button", { name: "Continue" }).click();
+
+  await expect.poll(() => callbacks.calls).toEqual(["abc#def"]);
+  expect(credentials.calls).toEqual([]);
+});
+
 it("shows no paste field before the provider sends a sign-in link", async () => {
   const none = recorder();
   await using screen = await render(
