@@ -52,33 +52,60 @@ export function tryRecordCompletedDelegatedReview(
 
 const MIN_UNIQUE_THREAD_PREFIX_LEN = 120;
 
+interface ThreadPrefixCache {
+  index: Map<string, Array<readonly [string, ThreadSubmitterInfo]>> | null;
+  readonly resolved: Map<string, ThreadSubmitterInfo | null>;
+}
+
+function getThreadPrefixIndex(
+  lookup: ThreadSubmitterLookup,
+  prefixCache: ThreadPrefixCache,
+): Map<string, Array<readonly [string, ThreadSubmitterInfo]>> {
+  if (prefixCache.index !== null) return prefixCache.index;
+  const index = new Map<string, Array<readonly [string, ThreadSubmitterInfo]>>();
+  for (const [key, info] of lookup.byThreadId) {
+    if (key.length < MIN_UNIQUE_THREAD_PREFIX_LEN) continue;
+    const prefix = key.slice(0, MIN_UNIQUE_THREAD_PREFIX_LEN);
+    const bucket = index.get(prefix);
+    if (bucket) bucket.push([key, info]);
+    else index.set(prefix, [[key, info]]);
+  }
+  prefixCache.index = index;
+  return index;
+}
+
 function lookupThreadInfo(
   id: string,
   lookup: ThreadSubmitterLookup,
-  prefixCache: Map<string, ThreadSubmitterInfo | null>,
+  prefixCache: ThreadPrefixCache,
 ): ThreadSubmitterInfo | undefined {
   if (!id) return undefined;
   const exact = lookup.byThreadId.get(id);
   if (exact) return exact;
   if (id.length < MIN_UNIQUE_THREAD_PREFIX_LEN) return undefined;
-  if (prefixCache.has(id)) return prefixCache.get(id) ?? undefined;
+  if (prefixCache.resolved.has(id)) return prefixCache.resolved.get(id) ?? undefined;
+  const bucket = getThreadPrefixIndex(lookup, prefixCache).get(
+    id.slice(0, MIN_UNIQUE_THREAD_PREFIX_LEN),
+  );
   let match: ThreadSubmitterInfo | null = null;
-  for (const [key, info] of lookup.byThreadId) {
-    if (!key.startsWith(id)) continue;
-    if (match !== null) {
-      match = null;
-      break;
+  if (bucket) {
+    for (const [key, info] of bucket) {
+      if (!key.startsWith(id)) continue;
+      if (match !== null) {
+        match = null;
+        break;
+      }
+      match = info;
     }
-    match = info;
   }
-  prefixCache.set(id, match);
+  prefixCache.resolved.set(id, match);
   return match ?? undefined;
 }
 
 function enrichActors(
   rec: ReviewStatRecord,
   lookup: ThreadSubmitterLookup | undefined,
-  prefixCache: Map<string, ThreadSubmitterInfo | null>,
+  prefixCache: ThreadPrefixCache,
 ): ReviewStatRecord {
   if (!lookup) return rec;
   let next = rec;
@@ -117,7 +144,7 @@ export function loadReviewRecords(
     const rec = buildRecordFromDelegatedReview(row, lookup, nowIso);
     return rec ? [rec] : [];
   });
-  const prefixCache = new Map<string, ThreadSubmitterInfo | null>();
+  const prefixCache: ThreadPrefixCache = { index: null, resolved: new Map() };
   return sortRecordsNewestFirst(
     collectReviewRecords(paths, live).map((rec) => enrichActors(rec, lookup, prefixCache)),
   );
