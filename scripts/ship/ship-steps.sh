@@ -14,7 +14,7 @@
 #                                 75 the base moved, 76 transient
 #   ship-steps.sh post-merge      sync touched MarsCode CLIs, guards, and
 #                                 MarsCode-main.AppImage via marscode-sync.ts
-#   ship-steps.sh deploy          run optional release-socials hook if installed
+#   ship-steps.sh socials         run optional release-socials hook if installed
 set -u
 
 ensure_vp_path() {
@@ -124,9 +124,9 @@ post_merge() {
   exec node "$script_dir/marscode-sync.ts" "$@"
 }
 
-deploy() {
+socials() {
   [ "${SHIP_QUEUE_JOB:-}" = deploy ] ||
-    { echo "Publication is managed by the queue: ship-queue deploy marscode"; return 1; }
+    { echo "Publication is managed by the queue: ship-queue deploy marscode --env socials"; return 1; }
   local branch="${SHIP_QUEUE_BASE_REF:-origin/main}" tip
   branch="${branch#*/}"
   tip=$(git ls-remote origin "refs/heads/$branch" 2>/dev/null | cut -f1)
@@ -146,7 +146,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     ci) ci ;;
     merge) merge "${2:-}" ;;
     post-merge) shift; post_merge "$@" ;;
-    deploy) deploy ;;
+    socials) socials ;;
     *) sed -n '2,/^[^#]/{/^#/p;}' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 fi
