@@ -24,6 +24,7 @@ import {
   deriveRepoNameFromWorktree,
   type DelegatedReviewSubagentRow,
   type SubmitterProjectionRow,
+  type ThreadSubmitterInfo,
   type ThreadSubmitterLookup,
 } from "./ReviewStatsThreads.ts";
 
@@ -49,13 +50,66 @@ export function tryRecordCompletedDelegatedReview(
   }
 }
 
+const MIN_UNIQUE_THREAD_PREFIX_LEN = 120;
+
+interface ThreadPrefixCache {
+  index: Map<string, Array<readonly [string, ThreadSubmitterInfo]>> | null;
+  readonly resolved: Map<string, ThreadSubmitterInfo | null>;
+}
+
+function getThreadPrefixIndex(
+  lookup: ThreadSubmitterLookup,
+  prefixCache: ThreadPrefixCache,
+): Map<string, Array<readonly [string, ThreadSubmitterInfo]>> {
+  if (prefixCache.index !== null) return prefixCache.index;
+  const index = new Map<string, Array<readonly [string, ThreadSubmitterInfo]>>();
+  for (const [key, info] of lookup.byThreadId) {
+    if (key.length < MIN_UNIQUE_THREAD_PREFIX_LEN) continue;
+    const prefix = key.slice(0, MIN_UNIQUE_THREAD_PREFIX_LEN);
+    const bucket = index.get(prefix);
+    if (bucket) bucket.push([key, info]);
+    else index.set(prefix, [[key, info]]);
+  }
+  prefixCache.index = index;
+  return index;
+}
+
+function lookupThreadInfo(
+  id: string,
+  lookup: ThreadSubmitterLookup,
+  prefixCache: ThreadPrefixCache,
+): ThreadSubmitterInfo | undefined {
+  if (!id) return undefined;
+  const exact = lookup.byThreadId.get(id);
+  if (exact) return exact;
+  if (id.length < MIN_UNIQUE_THREAD_PREFIX_LEN) return undefined;
+  if (prefixCache.resolved.has(id)) return prefixCache.resolved.get(id) ?? undefined;
+  const bucket = getThreadPrefixIndex(lookup, prefixCache).get(
+    id.slice(0, MIN_UNIQUE_THREAD_PREFIX_LEN),
+  );
+  let match: ThreadSubmitterInfo | null = null;
+  if (bucket) {
+    for (const [key, info] of bucket) {
+      if (!key.startsWith(id)) continue;
+      if (match !== null) {
+        match = null;
+        break;
+      }
+      match = info;
+    }
+  }
+  prefixCache.resolved.set(id, match);
+  return match ?? undefined;
+}
+
 function enrichActors(
   rec: ReviewStatRecord,
   lookup: ThreadSubmitterLookup | undefined,
+  prefixCache: ThreadPrefixCache,
 ): ReviewStatRecord {
   if (!lookup) return rec;
   let next = rec;
-  const parentById = rec.threadId ? lookup.byThreadId.get(rec.threadId) : undefined;
+  const parentById = lookupThreadInfo(rec.threadId, lookup, prefixCache);
   if (rec.submitter.model === "unknown") {
     const info =
       parentById ??
@@ -73,7 +127,7 @@ function enrichActors(
     }
   }
   if (rec.reviewThreadId) {
-    const revInfo = lookup.byThreadId.get(rec.reviewThreadId);
+    const revInfo = lookupThreadInfo(rec.reviewThreadId, lookup, prefixCache);
     if (revInfo) next = { ...next, reviewer: classifyFromThreadInfo(revInfo) };
   }
   return next;
@@ -90,8 +144,9 @@ export function loadReviewRecords(
     const rec = buildRecordFromDelegatedReview(row, lookup, nowIso);
     return rec ? [rec] : [];
   });
+  const prefixCache: ThreadPrefixCache = { index: null, resolved: new Map() };
   return sortRecordsNewestFirst(
-    collectReviewRecords(paths, live).map((rec) => enrichActors(rec, lookup)),
+    collectReviewRecords(paths, live).map((rec) => enrichActors(rec, lookup, prefixCache)),
   );
 }
 

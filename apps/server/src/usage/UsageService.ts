@@ -45,6 +45,7 @@ import {
   type TranscriptUsageFormat,
   type UsageRecord,
 } from "@t3tools/provider-core/server/usage";
+import { canonicalUsageModelAlias } from "@t3tools/playbook/modelIdentity";
 import {
   canonicalModelFilter,
   resolveModelAliases,
@@ -1659,7 +1660,7 @@ export const make = Effect.gen(function* () {
     for (const files of filesByDir) {
       for (const file of files) {
         for (const record of file.records) {
-          const alias = modelAliases.get(record.model);
+          const alias = modelAliases.get(record.model) ?? canonicalUsageModelAlias(record.model);
           const model = alias ?? record.model;
           if (priceOverrides.has(model.trim())) continue;
           rateModels.add(alias === undefined ? (record.rateModel ?? model) : model);
@@ -1680,6 +1681,7 @@ export const make = Effect.gen(function* () {
       rates,
       priceOverrides,
       modelAliases,
+      canonicalModel: canonicalUsageModelAlias,
       rateModel: (provider, model) => providerRateModels.get(provider)?.(model),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
     });

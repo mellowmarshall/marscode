@@ -351,6 +351,28 @@ export function collectReviewRecords(
       mergeOrInsert(rec);
       continue;
     }
+    if (rec.id.startsWith("challenge:")) {
+      const existing = byId.get(rec.id);
+      if (existing) {
+        byId.set(rec.id, {
+          ...existing,
+          reviewer:
+            existing.reviewer.model === "unknown"
+              ? rec.reviewer
+              : !existing.reviewer.effort && rec.reviewer.model === existing.reviewer.model
+                ? rec.reviewer
+                : existing.reviewer,
+          submitter:
+            existing.submitter.model === "unknown"
+              ? rec.submitter
+              : !existing.submitter.effort && rec.submitter.model === existing.submitter.model
+                ? rec.submitter
+                : existing.submitter,
+          durationS: existing.durationS ?? rec.durationS,
+        });
+        continue;
+      }
+    }
     byId.set(rec.id, rec);
     if (rec.source === "ship_queue_review" && rec.reviewThreadId) {
       shipIdByReviewThread.set(rec.reviewThreadId, rec.id);

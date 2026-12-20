@@ -432,6 +432,64 @@ describe("review stats store", () => {
     expect(updatedShip.find((r) => r.id === "ship:99")?.commit).toBe("deadbeef1234");
     clearReviewStatsDiskCaches();
   });
+
+  it("keeps on-disk challenge actors and overridden flag when JSONL holds a stale challenge row", () => {
+    clearReviewStatsDiskCaches();
+    const dir = makeTempDir("pb-stale-challenge-");
+    const pbRepoDir = NodePath.join(dir, "playbook", "demo");
+    const jobsDir = NodePath.join(dir, "jobs");
+    const jsonlPath = NodePath.join(dir, "review-stats.jsonl");
+    NodeFS.mkdirSync(pbRepoDir, { recursive: true });
+    NodeFS.mkdirSync(jobsDir, { recursive: true });
+
+    const tip = "a".repeat(40);
+    NodeFS.writeFileSync(
+      NodePath.join(pbRepoDir, "feat-x.1.challenge.json"),
+      JSON.stringify({
+        acceptable: false,
+        repo: "demo",
+        branch: "feat-x",
+        commit: tip,
+        reviewer: "claude-opus-5-5 (medium)",
+        submitter_model: "gemini-4-neon",
+        submitter_provider: "antigravity",
+        submitter_effort: "xhigh",
+        timestamp: "2026-11-20T00:00:00Z",
+        defects: [],
+      }),
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "challenge-overrides.jsonl"),
+      `${JSON.stringify({ repo: "demo", tip, at: "2026-11-20T01:00:00Z", job: "1" })}\n`,
+    );
+    NodeFS.writeFileSync(
+      jsonlPath,
+      `${JSON.stringify({
+        id: "challenge:demo:feat-x.1.challenge.json",
+        source: "playbook_challenge",
+        timestamp: "2026-11-20T00:00:00Z",
+        repo: "demo",
+        branch: "feat-x",
+        commit: tip,
+        verdict: "challenged",
+        reviewer: { model: "claude-opus-5-5", effort: "medium", provider: "claudeAgent" },
+        submitter: { model: "unknown", effort: "", provider: "unknown" },
+        counts: {},
+      })}\n`,
+    );
+    const records = collectReviewRecords({
+      playbookStateDir: NodePath.join(dir, "playbook"),
+      shipJobsDir: jobsDir,
+      jsonlPath,
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0]?.overridden).toBe(true);
+    expect(records[0]?.submitter).toMatchObject({
+      model: "gemini-4-neon",
+      effort: "xhigh",
+    });
+    clearReviewStatsDiskCaches();
+  });
 });
 
 describe("review stats aggregation", () => {

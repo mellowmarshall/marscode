@@ -1,7 +1,6 @@
 /**
- * Canonical review-model identity: one spelling per model, effort split out
- * ("Model A (high)" and "model_a-HIGH" -> model-a, high). A structured effort
- * wins; a trailing effort word leaves the name only when there is none.
+ * Canonical model identity: structured effort wins, trailing effort and variant suffixes
+ * (-tiered, -control, -orchestrator) drop, and catalog/Orchestrator aliases collapse.
  */
 
 const EFFORTS: ReadonlySet<string> = new Set([
@@ -31,6 +30,30 @@ const PROVIDER_WORDS: Readonly<Record<string, string>> = {
 };
 /** Name endings where "-max" is part of the model id, not an effort. */
 const MAX_IS_NAME_AFTER: ReadonlySet<string> = new Set(["codex"]);
+const MODEL_ALIASES: Readonly<Record<string, string>> = {
+  "gemini-4-helium": "gemini-helium",
+  "orchestrator-neon": "gemini-4-neon",
+  "gemini-pro-orchestrator-neon": "gemini-4-neon",
+  "orchestrator-carbon": "gemini-4-carbon",
+  "gemini-pro-orchestrator": "gemini-4-carbon",
+  "gemini-pro-orchestrator-argon": "gemini-4-argon",
+  "gemini-pro-orchestrator-g1-pro": "gemini-4-argon",
+};
+const ORCHESTRATOR_DEFAULT_EFFORT: Readonly<Record<string, string>> = {
+  "orchestrator-neon": "high",
+  "gemini-pro-orchestrator-neon": "high",
+  "orchestrator-carbon": "high",
+  "gemini-pro-orchestrator": "high",
+  "gemini-pro-orchestrator-argon": "high",
+  "gemini-pro-orchestrator-g1-pro": "high",
+};
+const INTERNAL_VARIANT_SUFFIXES: ReadonlySet<string> = new Set([
+  "tiered",
+  "control",
+  "orchestrator",
+]);
+const USAGE_VARIANT_ID_RE =
+  /^(?:gemini-[a-z0-9.-]+|claude-(?:opus|fable|sonnet|haiku)-[0-9]+(?:[.-][0-9]+)*(?:-[a-z]+)*|orchestrator-[a-z]+(?:-[a-z]+)*)$/;
 /** A trailing "(...)" or "[...]" note: an effort, a context tag, or prose. */
 const TRAILING_NOTE_RE = /[([]([^()[\]]*)[)\]]\s*$/;
 /** Trailing "(...)" notes that say nothing about the model's identity; "[...]" tags always drop. */
@@ -94,13 +117,25 @@ export function normalizeModelIdentity(raw: unknown, structuredEffort?: unknown)
   }
 
   const segments = words.join("-").replace(/_/g, "-").split("-").filter(Boolean);
-  const last = segments.length > 1 && !fieldEffort ? normalizeEffort(segments.at(-1)) : "";
+  const last = segments.length > 1 ? normalizeEffort(segments.at(-1)) : "";
   if (last && !(last === "max" && MAX_IS_NAME_AFTER.has(segments.at(-2) ?? ""))) {
     segments.pop();
     textEffort ||= last;
   }
 
   let model = segments.join("-");
+  let defaultEffort = ORCHESTRATOR_DEFAULT_EFFORT[model] ?? "";
+  const aliased = MODEL_ALIASES[model];
+  if (aliased) {
+    model = aliased;
+  } else {
+    while (segments.length > 1 && INTERNAL_VARIANT_SUFFIXES.has(segments.at(-1) ?? "")) {
+      segments.pop();
+    }
+    model = segments.join("-");
+    defaultEffort ||= ORCHESTRATOR_DEFAULT_EFFORT[model] ?? "";
+    model = MODEL_ALIASES[model] ?? model;
+  }
   const anthropic = ANTHROPIC_RE.exec(model);
   if (anthropic) {
     const [, family, major, minor, rest] = anthropic;
@@ -114,5 +149,28 @@ export function normalizeModelIdentity(raw: unknown, structuredEffort?: unknown)
   ) {
     return UNKNOWN;
   }
-  return { model, effort: fieldEffort || textEffort, providerHint };
+  return { model, effort: fieldEffort || textEffort || defaultEffort, providerHint };
+}
+
+/**
+ * Canonical target id for Usage Cost/Tokens tabs when collapsing effort,
+ * internal variant, and Orchestrator aliases; undefined when unchanged or non-matching.
+ */
+export function canonicalUsageModelAlias(raw: string): string | undefined {
+  if (raw.length > MAX_RAW_LENGTH) return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (!lower || !USAGE_VARIANT_ID_RE.test(lower)) return undefined;
+  const direct = MODEL_ALIASES[lower];
+  if (direct && direct !== raw) return direct;
+  const segments = lower.split("-").filter(Boolean);
+  const last = segments.length > 1 ? normalizeEffort(segments.at(-1)) : "";
+  if (last && !(last === "max" && MAX_IS_NAME_AFTER.has(segments.at(-2) ?? ""))) {
+    segments.pop();
+  }
+  while (segments.length > 1 && INTERNAL_VARIANT_SUFFIXES.has(segments.at(-1) ?? "")) {
+    segments.pop();
+  }
+  const joined = segments.join("-");
+  const canonical = MODEL_ALIASES[joined] ?? joined;
+  return canonical !== raw && MODEL_ID_RE.test(canonical) ? canonical : undefined;
 }
