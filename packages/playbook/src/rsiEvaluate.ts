@@ -53,11 +53,48 @@ const MARSCODE_ATOMIC_HELPERS = new Set([
   "atomic_swap_with_rollback",
 ]);
 
+function stripPythonStringsAndComments(source: string): string {
+  const out: string[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (ch === "#") {
+      while (i < source.length && source[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const triple = source.slice(i, i + 3) === ch.repeat(3);
+      const quote = triple ? ch.repeat(3) : ch;
+      out.push(" ");
+      i += quote.length;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          if (source[i + 1] === "\n") out.push("\n");
+          i += 2;
+          continue;
+        }
+        if (triple ? source.slice(i, i + 3) === quote : source[i] === quote) {
+          i += quote.length;
+          break;
+        }
+        if (source[i] === "\n") out.push("\n");
+        i++;
+      }
+      continue;
+    }
+    out.push(ch);
+    i++;
+  }
+  return out.join("");
+}
+
 function usesMarscodeAtomicHelper(text: string): boolean {
+  const code = stripPythonStringsAndComments(text);
+  const lines = code.split("\n");
   const importRe =
     /(?:^|\n)\s*from\s+marscode_rsi(?:\.(?:locks_and_io|calibration))?\s+import\s+(?:\(([^)]*)\)|([^\n]*))/g;
-  for (const match of text.matchAll(importRe)) {
-    const rawList = (match[1] ?? match[2] ?? "").replace(/#[^\n]*/g, "");
+  for (const match of code.matchAll(importRe)) {
+    const rawList = match[1] ?? match[2] ?? "";
     for (const part of rawList.split(",")) {
       const cleaned = part.trim();
       if (!cleaned) continue;
@@ -68,7 +105,10 @@ function usesMarscodeAtomicHelper(text: string): boolean {
       const imported = aliasMatch[1]!;
       const localName = aliasMatch[2] ?? imported;
       if (!MARSCODE_ATOMIC_HELPERS.has(imported)) continue;
-      if (new RegExp(`\\b${localName}\\s*\\(`).test(text)) return true;
+      const defRe = new RegExp(`^\\s*(?:async\\s+)?(?:def|class)\\s+${localName}\\b`);
+      if (lines.some((ln) => defRe.test(ln))) continue;
+      const callRe = new RegExp(`(?<![.\\w])${localName}\\s*\\(`);
+      if (lines.some((ln) => callRe.test(ln))) return true;
     }
   }
   return false;
