@@ -617,4 +617,48 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
     expect(det.hasAiWork).toBe(true);
     expect(det.signals.some((s) => s.file === "pyproject.toml")).toBe(true);
   });
+
+  it("recognizes called marscode_rsi atomic IO helpers in L0 atomicPromote without allowing fakes or comments", () => {
+    const positiveCases = [
+      [
+        "from marscode_rsi.locks_and_io import (",
+        "    # see (docs) for details",
+        "    atomic_copy_file,",
+        "    atomic_symlink as swap_link,",
+        ")",
+        "def promote(src, dst):",
+        "    atomic_copy_file(src, dst)",
+        "    swap_link(src, dst)",
+        "    # rollback on smoke failure",
+        "",
+      ].join("\n"),
+      "from marscode_rsi import atomic_write_json\ndef promote(p, d):\n    atomic_write_json(p, d)\n    return 'rollback'\n",
+      "from marscode_rsi.calibration import atomic_swap_with_rollback\ndef promote(**kw):\n    return atomic_swap_with_rollback(**kw)\n",
+    ];
+    for (const code of positiveCases) {
+      const { repo, manifest } = writeValidTier2RsiRepo();
+      repo.write("scripts/rsi/promote.py", code);
+      const ev = evaluateRsiManifest(repo.root, manifest);
+      expect(ev.errors, code).toEqual([]);
+      expect(ev.layersVerified).toContain("L0");
+    }
+
+    const negativeCases = [
+      "from marscode_rsi.locks_and_io import atomic_symlink\ndef promote():\n    return 'rollback'\n",
+      "from marscode_rsi.locks_and_io import atomic_symlink\ndef promote(a, b):\n    # atomic_symlink(a, b)\n    return 'rollback'\n",
+      "from marscode_rsi.locks_and_io import atomic_symlink\ndef promote():\n    return 'atomic_symlink(a, b) rollback'\n",
+      "from marscode_rsi.locks_and_io import atomic_symlink\ndef promote(self, a, b):\n    self.atomic_symlink(a, b)\n    return 'rollback'\n",
+      "from marscode_rsi.locks_and_io import atomic_symlink\ndef atomic_symlink(a, b):\n    pass\ndef promote(a, b):\n    atomic_symlink(a, b)\n    return 'rollback'\n",
+      "def atomic_symlink(a, b):\n    pass\ndef promote(a, b):\n    atomic_symlink(a, b)\n    return 'rollback'\n",
+    ];
+    for (const code of negativeCases) {
+      const { repo, manifest } = writeValidTier2RsiRepo();
+      repo.write("scripts/rsi/promote.py", code);
+      const ev = evaluateRsiManifest(repo.root, manifest);
+      expect(
+        ev.errors.some((e) => e.message.includes("no atomic rename/os.replace call was found")),
+        code,
+      ).toBe(true);
+    }
+  });
 });
