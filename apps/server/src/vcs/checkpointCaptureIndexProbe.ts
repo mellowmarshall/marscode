@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 
+import { IN_PROCESS_INDEX_DIFF_MAX_BYTES, indexHasAdditionalEntries } from "./gitIndexStat.ts";
 import type * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
@@ -39,9 +40,9 @@ export const stagedPaths = (input: {
 };
 
 /**
- * Of captured paths HEAD lacks, the ones `git add -A` would leave out of a rebuilt index, where
- * they are untracked: it skips them once ignored, and stages a directory that became a
- * repository as one gitlink. Undefined when Git cannot say.
+ * Of captured paths HEAD lacks, the ones a rebuilt index would leave out: unstaged paths that
+ * are now ignored, and paths inside a directory that became a repository. Undefined when Git
+ * cannot say.
  */
 export const makeNoLongerStaged = (
   execute: VcsDriver.VcsDriver["Service"]["execute"],
@@ -54,7 +55,7 @@ export const makeNoLongerStaged = (
     const ignored = yield* execute({
       operation,
       cwd: topLevel,
-      args: ["check-ignore", "--no-index", "-z", "--stdin"],
+      args: ["check-ignore", "-z", "--stdin"],
       stdin,
       allowNonZeroExit: true,
       maxOutputBytes: Buffer.byteLength(stdin),
@@ -112,6 +113,8 @@ export const makeCaptureIndexUnchanged = <MetaError>(
   decodeMeta: (raw: string) => Effect.Effect<CaptureIndexMeta, MetaError>,
   noLongerStaged: ReturnType<typeof makeNoLongerStaged>,
   respelled: ReturnType<typeof makeRespelled>,
+  lastConfigValue: (stdout: string, key: string) => string | null | undefined,
+  gitBool: (value: string | null) => boolean,
 ) =>
   Effect.fn("GitVcsDriver.checkpoints.captureIndexUnchanged")(
     function* <E>(input: {
@@ -124,6 +127,7 @@ export const makeCaptureIndexUnchanged = <MetaError>(
       /** The commit the index was captured on. */
       readonly head: string;
       readonly tree: string;
+      readonly userIndexPath: string;
       readonly indexConfig: ReadonlyArray<string>;
     }) {
       const { directory } = input.location;
@@ -218,6 +222,72 @@ export const makeCaptureIndexUnchanged = <MetaError>(
         { concurrency: 64 },
       );
       if (restored.includes(true)) return false;
+      // Status against the kept index skips newly force-added ignored paths; check the real index.
+      const keptIndexPath = path.join(directory, `index.${meta.tree}`);
+      const userSize = yield* fileSystem.stat(input.userIndexPath).pipe(
+        Effect.map((info): bigint | null => info.size),
+        Effect.catchIf(
+          (cause) => cause.reason._tag === "NotFound",
+          () => Effect.succeed(null),
+        ),
+      );
+      if (userSize !== null) {
+        const keptSize = (yield* fileSystem.stat(keptIndexPath)).size;
+        let needsGitCheck = true;
+        if (
+          userSize <= IN_PROCESS_INDEX_DIFF_MAX_BYTES &&
+          keptSize <= IN_PROCESS_INDEX_DIFF_MAX_BYTES
+        ) {
+          const [userBytes, keptBytes] = yield* Effect.all([
+            fileSystem.readFile(input.userIndexPath),
+            fileSystem.readFile(keptIndexPath),
+          ]);
+          const ignoreCase = lastConfigValue(meta.fingerprint, "core.ignorecase");
+          const extra = indexHasAdditionalEntries(userBytes, keptBytes, {
+            prefix: input.prefix,
+            ignoreCase: ignoreCase !== undefined && gitBool(ignoreCase),
+            ...(deleted.length > 0 ? { ignorePaths: new Set(deleted) } : {}),
+          });
+          if (extra === false) needsGitCheck = false;
+        }
+        if (needsGitCheck) {
+          const additions = yield* execute({
+            operation,
+            cwd: input.location.cwd,
+            args: [
+              "-c",
+              "diff.relative=false",
+              "diff",
+              "--cached",
+              "--name-only",
+              "-z",
+              "--no-renames",
+              "--ignore-submodules=none",
+              "--no-color",
+              "--no-ext-diff",
+              "--no-textconv",
+              "--ita-visible-in-index",
+              "--diff-filter=A",
+              "--",
+              ".",
+              ...input.excludePaths.map((relativePath) => `:(exclude,literal)${relativePath}`),
+            ],
+            env: { GIT_OPTIONAL_LOCKS: "0" },
+            maxOutputBytes: LIST_MAX_OUTPUT_BYTES,
+            outputMode: "error",
+          });
+          if (additions.stdout.length > 0) {
+            const capturedAdded = new Set(added);
+            if (
+              additions.stdout
+                .split("\0")
+                .some((entryPath) => entryPath !== "" && !capturedAdded.has(entryPath))
+            ) {
+              return false;
+            }
+          }
+        }
+      }
       if (added.length === 0) return true;
       if ((yield* respelled(input.topLevel, added, meta.fingerprint, input.head)).size > 0)
         return false;

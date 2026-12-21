@@ -159,19 +159,32 @@ describe("rankModelPickerSearch", () => {
     ).toEqual(["Alpha", "Beta"]);
   });
 
-  it("weighs provider matches the same whether or not a model has a sub-provider", () => {
-    const openCode = { driverKind: "opencode", providerDisplayName: "OpenCode" };
+  it("ranks a direct match in a later field above a fuzzy match in the name", () => {
     expect(
-      search("opencode", [
-        { ...openCode, name: "Kimi K3", subProvider: "Moonshot" },
-        { ...openCode, name: "Big Pickle" },
+      search("gpt", [
+        { driverKind: "acp", providerDisplayName: "Acme", name: "Great Purple Toad" },
+        { driverKind: "acp", providerDisplayName: "Acme", name: "Alpha", slug: "gpt-alpha" },
       ]),
-    ).toEqual(["Kimi K3", "Big Pickle"]);
+    ).toEqual(["Alpha", "Great Purple Toad"]);
+  });
+
+  it("ranks an exact model slug ahead of a favorite partial match", () => {
     expect(
-      search("work", [
-        { driverKind: "acp", providerDisplayName: "Network", name: "Beta" },
-        { driverKind: "acp", providerDisplayName: "Work", name: "Alpha", subProvider: "Acme" },
+      search("gpt-5.6-sol", [
+        {
+          driverKind: "codex",
+          providerDisplayName: "Codex",
+          name: "GPT-5.6 Sol Fast",
+          slug: "gpt-5.6-sol-fast",
+          isFavorite: true,
+        },
+        {
+          driverKind: "codex",
+          providerDisplayName: "Codex",
+          name: "GPT-5.6 Sol",
+          slug: "gpt-5.6-sol",
+        },
       ]),
-    ).toEqual(["Alpha", "Beta"]);
+    ).toEqual(["GPT-5.6 Sol", "GPT-5.6 Sol Fast"]);
   });
 });

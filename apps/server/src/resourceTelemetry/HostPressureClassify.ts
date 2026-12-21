@@ -15,7 +15,7 @@ export interface PressureSample {
   readonly memorySome: number | null;
   readonly memoryFull: number | null;
   readonly agentsMemoryFull: number | null;
-  /** Linux MemAvailable over MemTotal, read where the memory PSI is the whole host's. */
+  /** Linux available memory share: host MemAvailable/MemTotal, tightened by any server cgroup limit. */
   readonly memoryAvailableShare: number | null;
   /** macOS `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical. */
   readonly darwinMemoryLevel: number | null;

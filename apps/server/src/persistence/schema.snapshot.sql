@@ -1151,6 +1151,15 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (175, '1970-01-01 00:00:00', 'TaskFolderBaseBranch');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (176, '1970-01-01 00:00:00', 'DeletedThreadWorktreeIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (177, '1970-01-01 00:00:00', 'PullRequestWatchCandidateIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (178, '1970-01-01 00:00:00', 'RemoteResultIndex');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (18, '1970-01-01 00:00:00', 'ProjectionThreadsArchivedAtIndex');
 
 -- @statement
@@ -2354,6 +2363,27 @@ CREATE INDEX orchestration_v2_projection_checkpoints_run_idx
 -- @statement
 CREATE INDEX orchestration_v2_projection_checkpoints_node_idx
     ON orchestration_v2_projection_checkpoints(node_id);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_deleted_worktree_idx
+    ON orchestration_v2_projection_threads(project_id)
+    WHERE deleted_at IS NOT NULL
+      AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_threads_pull_request_watch_idx
+    ON orchestration_v2_projection_threads(thread_id)
+    WHERE deleted_at IS NULL AND archived_at IS NULL
+  AND (instr(payload_json, '"watch"') > 0 OR instr(payload_json, char(92) || 'u00') > 0);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_subagents_remote_result_idx
+    ON orchestration_v2_projection_subagents(
+      thread_id,
+      json_extract(payload_json, '$.remoteResultRunId'),
+      json_extract(payload_json, '$.completionDelivery.sharedRemoteResult')
+    )
+    WHERE json_valid(payload_json) AND json_extract(payload_json, '$.remoteResultRunId') IS NOT NULL;
 
 -- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert

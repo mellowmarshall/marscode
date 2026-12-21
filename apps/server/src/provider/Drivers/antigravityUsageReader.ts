@@ -195,10 +195,29 @@ function statPart(file: string) {
   }).pipe(Effect.map((stat) => ({ stat, part: `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` })));
 }
 
+const isWithin = (pathService: Path.Path, filePath: string, root: string) => {
+  const relative = pathService.relative(root, filePath);
+  return (
+    relative !== ".." &&
+    !relative.startsWith(`..${pathService.sep}`) &&
+    !pathService.isAbsolute(relative)
+  );
+};
+
+const compareSegments = (a: readonly string[], b: readonly string[]) => {
+  const min = Math.min(a.length, b.length);
+  for (let index = 0; index < min; index += 1) {
+    const cmp = a[index]!.localeCompare(b[index]!);
+    if (cmp !== 0) return cmp;
+  }
+  return a.length - b.length;
+};
+
 export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* (
   conversationsDirectories: string | readonly string[],
   sinceMs: number,
   cache?: Map<string, CachedDatabase>,
+  retentionCutoffMs = 0,
 ) {
   const pathService = yield* Path.Path;
   const roots =
@@ -273,9 +292,40 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
     }
   });
 
-  for (const root of roots) yield* walk(root, root);
+  const resolvedRoots: Array<{ readonly root: string; readonly canonicalRoot: string }> = [];
+  for (const root of roots) {
+    const canonicalRoot = yield* Effect.tryPromise({
+      try: () => NodeFSP.realpath(root),
+      catch: () => root,
+    }).pipe(Effect.orElseSucceed(() => root));
+    resolvedRoots.push({ root, canonicalRoot });
+    yield* walk(root, root);
+  }
+  const retained: AntigravityActiveFile[] = [];
   if (cache !== undefined) {
-    for (const key of cache.keys()) if (!visited.has(key)) cache.delete(key);
+    for (const [canonical, entry] of cache) {
+      if (visited.has(canonical)) continue;
+      // Like a deleted Claude or Codex transcript, a deleted database keeps counting
+      // until none of its usage is inside the retention window.
+      const matched = resolvedRoots.find(
+        ({ root, canonicalRoot }) =>
+          isWithin(pathService, canonical, root) || isWithin(pathService, canonical, canonicalRoot),
+      );
+      if (
+        matched !== undefined &&
+        entry.data?.candidates.some(({ record }) => record.timestampMs >= retentionCutoffMs)
+      ) {
+        retained.push({
+          root: matched.root,
+          path: canonical,
+          canonical,
+          fingerprint: entry.fingerprint,
+          data: entry.data,
+        });
+        continue;
+      }
+      cache.delete(canonical);
+    }
   }
 
   const fingerprinted = yield* Effect.forEach(
@@ -349,6 +399,22 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
       fingerprint: item.fingerprint,
       data,
     });
+  }
+  if (retained.length > 0) {
+    activeFiles.push(...retained);
+    const canonicalByRoot = new Map(
+      resolvedRoots.map(({ root, canonicalRoot }) => [root, canonicalRoot]),
+    );
+    const segments = (item: AntigravityActiveFile) => {
+      const base = isWithin(pathService, item.canonical, item.root)
+        ? item.root
+        : (canonicalByRoot.get(item.root) ?? item.root);
+      return pathService.relative(base, item.canonical).split(pathService.sep);
+    };
+    activeFiles.sort(
+      (a, b) =>
+        roots.indexOf(a.root) - roots.indexOf(b.root) || compareSegments(segments(a), segments(b)),
+    );
   }
 
   const files = yield* resolveAntigravityFiles(activeFiles, sinceMs, cache, errors.length === 0);

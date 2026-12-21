@@ -12,16 +12,25 @@
             "formatDateTimeTimestamp",
             "formatShortTimestamp",
             "formatFullTimestamp",
-            "formatRelativeTimeLabel",
             "formatExpiresInLabel"
           ],
-          "useFor": "Format ISO timestamps, dates, clocks, and relative durations honoring the user's timezone and timestampFormat setting.",
+          "useFor": "Format ISO timestamps, dates, clocks, and expiry durations honoring the user's timezone and timestampFormat setting.",
           "replaces": [
             "Intl.DateTimeFormat",
             "Date.prototype.toLocaleTimeString",
             "Date.prototype.toLocaleDateString",
             "Date.prototype.toISOString().slice"
           ]
+        },
+        {
+          "path": "packages/client-runtime/src/relativeTime.ts",
+          "exports": [
+            "formatRelativeTimeLabel",
+            "formatCompactRelativeTime",
+            "formatRelativeElapsed"
+          ],
+          "useFor": "Format relative elapsed durations (standalone, compact, or split parts) consistently across web and mobile.",
+          "replaces": ["ad-hoc relative-age formatting"]
         },
         {
           "path": "apps/web/src/components/RelativeTime.tsx",

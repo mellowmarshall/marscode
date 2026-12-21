@@ -157,6 +157,8 @@ export const make = (
     decodeMeta,
     noLongerStaged,
     respelled,
+    lastConfigValue,
+    gitBool,
   );
   let lastSaved: CaptureIndexLocation | undefined;
 
