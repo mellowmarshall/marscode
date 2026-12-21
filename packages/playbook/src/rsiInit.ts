@@ -187,38 +187,70 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+_RAN_RE = re.compile(r"\\bRan\\s+(\\d+)\\s+tests?\\b")
+_SKIP_RE = re.compile(r"\\bskipped=(\\d+)\\b")
 
-def _run_test_file(root: Path, rel: str) -> tuple[dict[str, object], bool]:
+
+def _resolve_manifest(root: Path) -> Path:
+    pb_path = root / "playbook.json"
+    if pb_path.is_file():
+        try:
+            pb = json.loads(pb_path.read_text(encoding="utf-8"))
+            rsi_cfg = (pb.get("contracts") or {}).get("rsi") if isinstance(pb, dict) else None
+            if isinstance(rsi_cfg, dict) and isinstance(rsi_cfg.get("file"), str) and rsi_cfg["file"].strip():
+                return root / rsi_cfg["file"].strip()
+        except (OSError, ValueError):
+            pass
+    return root / "rsi.json"
+
+
+def _run_test_file(root: Path, rel: str) -> tuple[dict[str, object], int]:
     t0 = time.monotonic()
     cmd = [sys.executable, "-m", "unittest", "-v", rel]
     try:
         proc = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=120, check=False)
     except subprocess.TimeoutExpired:
         dur_ms = max(1, round((time.monotonic() - t0) * 1000))
-        return {"name": f"test:{rel}", "status": "fail", "durationMs": dur_ms, "detail": "timed out after 120s"}, False
+        return {"name": f"test:{rel}", "status": "fail", "durationMs": dur_ms, "detail": "timed out after 120s"}, 0
     except OSError as exc:
         dur_ms = max(1, round((time.monotonic() - t0) * 1000))
-        return {"name": f"test:{rel}", "status": "fail", "durationMs": dur_ms, "detail": str(exc)[:240]}, False
+        return {"name": f"test:{rel}", "status": "fail", "durationMs": dur_ms, "detail": str(exc)[:240]}, 0
     dur_ms = max(1, round((time.monotonic() - t0) * 1000))
-    ok = proc.returncode == 0
-    item: dict[str, object] = {"name": f"test:{rel}", "status": "pass" if ok else "fail", "durationMs": dur_ms}
-    if not ok:
-        if proc.returncode == 5:
-            item["detail"] = "no tests discovered (unittest exit 5)"
-        else:
-            tail = (proc.stderr or proc.stdout).strip().splitlines()
-            item["detail"] = tail[-1][:240] if tail else f"exit {proc.returncode}"
-    return item, ok
+    output = f"{proc.stdout}\\n{proc.stderr}"
+    if proc.returncode != 0:
+        detail = (
+            "no tests discovered (unittest exit 5)"
+            if proc.returncode == 5
+            else ((proc.stderr or proc.stdout).strip().splitlines() or [f"exit {proc.returncode}"])[-1][:240]
+        )
+        return {"name": f"test:{rel}", "status": "fail", "durationMs": dur_ms, "detail": detail}, 0
+    ran_m = _RAN_RE.search(output)
+    skip_m = _SKIP_RE.search(output)
+    executed = max(0, (int(ran_m.group(1)) if ran_m else 0) - (int(skip_m.group(1)) if skip_m else 0))
+    if executed < 1:
+        return {"name": f"test:{rel}", "status": "fail", "durationMs": dur_ms, "detail": "0 executed tests"}, 0
+    return {"name": f"test:{rel}", "status": "pass", "durationMs": dur_ms}, executed
 
 
 def main() -> int:
     root = Path(__file__).resolve().parents[2]
-    manifest = json.loads((root / "rsi.json").read_text(encoding="utf-8"))
+    rsi_lib = Path.home() / ".local" / "lib" / "marscode-rsi"
+    if rsi_lib.is_dir() and str(rsi_lib) not in sys.path:
+        sys.path.insert(0, str(rsi_lib))
+    try:
+        from marscode_rsi.auditor import run_rsi_evidence_cli
+    except ImportError:
+        pass
+    else:
+        return run_rsi_evidence_cli(root)
+
+    manifest = json.loads(_resolve_manifest(root).read_text(encoding="utf-8"))
     t0 = time.monotonic()
     check_detail: str | None = None
     try:
@@ -229,16 +261,11 @@ def main() -> int:
             timeout=120,
             check=False,
         )
-        rc = proc.returncode
-        stdout = proc.stdout
+        rc, stdout = proc.returncode, proc.stdout
     except subprocess.TimeoutExpired:
-        rc = 1
-        stdout = ""
-        check_detail = "playbook rsi-check timed out after 120s"
+        rc, stdout, check_detail = 1, "", "playbook rsi-check timed out after 120s"
     except FileNotFoundError:
-        rc = 1
-        stdout = ""
-        check_detail = "playbook CLI not found on PATH"
+        rc, stdout, check_detail = 1, "", "playbook CLI not found on PATH"
     check_ms = max(1, round((time.monotonic() - t0) * 1000))
     try:
         payload = json.loads(stdout) if stdout.strip() else {}
@@ -257,11 +284,10 @@ def main() -> int:
             checks.append({"name": f"test:{rel}", "status": "fail", "durationMs": 1, "detail": "test file missing"})
             all_tests_ok = False
             continue
-        item, ok = _run_test_file(root, str(rel))
+        item, executed = _run_test_file(root, str(rel))
         checks.append(item)
-        if ok:
-            tests_passed += 1
-        else:
+        tests_passed += executed
+        if item["status"] != "pass":
             all_tests_ok = False
     tree = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD^{tree}"], text=True).strip()
     total_ms = sum(int(c["durationMs"]) for c in checks)

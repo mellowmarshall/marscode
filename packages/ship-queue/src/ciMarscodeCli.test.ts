@@ -291,6 +291,49 @@ describe("ci-marscode-cli.sh design scan", () => {
     expect(NodeFS.lstatSync(scanAt()).isDirectory()).toBe(true);
     expect(NodeFS.readdirSync(scanAt())).toEqual([]);
   });
+
+  it("installs marscode_rsi atomically for playbook, imports in python3, and keeps unmanaged dirs", () => {
+    bundle("playbook", "packages/playbook/src/bin.ts");
+    const srcPkg = NodePath.join(payload, "packages", "rsi-core", "marscode_rsi");
+    NodeFS.mkdirSync(srcPkg, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(srcPkg, "__init__.py"), 'VERSION = "0.1.0"\n');
+    NodeFS.writeFileSync(NodePath.join(srcPkg, "stats.py"), "MARKER = 42\n");
+    const rsiLib = NodePath.join(home, ".local", "lib", "marscode-rsi");
+    const rsiTarget = NodePath.join(rsiLib, "marscode_rsi");
+
+    let r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(`ci-marscode-cli.sh: installed ${rsiTarget}`);
+    expect(NodeFS.lstatSync(rsiTarget).isSymbolicLink()).toBe(true);
+    const py = NodeChildProcess.spawnSync(
+      "python3",
+      ["-c", "import marscode_rsi.stats as s; print(s.MARKER)"],
+      { encoding: "utf8", env: { ...process.env, PYTHONPATH: rsiLib } },
+    );
+    expect(py.status, py.stderr).toBe(0);
+    expect(py.stdout.trim()).toBe("42");
+
+    // Reinstall replaces the symlink cleanly.
+    NodeFS.writeFileSync(NodePath.join(srcPkg, "stats.py"), "MARKER = 99\n");
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    const py2 = NodeChildProcess.spawnSync(
+      "python3",
+      ["-c", "import marscode_rsi.stats as s; print(s.MARKER)"],
+      { encoding: "utf8", env: { ...process.env, PYTHONPATH: rsiLib } },
+    );
+    expect(py2.status, py2.stderr).toBe(0);
+    expect(py2.stdout.trim()).toBe("99");
+
+    // An unmanaged real directory is left untouched with a warning.
+    NodeFS.rmSync(rsiTarget);
+    NodeFS.mkdirSync(rsiTarget, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(rsiTarget, "keep.txt"), "mine\n");
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("ci-marscode-cli.sh: warning: skipped marscode_rsi: kept");
+    expect(NodeFS.readFileSync(NodePath.join(rsiTarget, "keep.txt"), "utf8")).toBe("mine\n");
+  });
 });
 
 describe("hosts provision with a CLI the installer keeps", () => {

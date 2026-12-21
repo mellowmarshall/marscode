@@ -1,0 +1,120 @@
+"""Shared Python 3.12+ stdlib core library for `marscode-rsi/v1` repositories."""
+
+from __future__ import annotations
+
+from .auditor import (
+    EVIDENCE_SCHEMA,
+    collect_rsi_evidence,
+    resolve_rsi_manifest_path,
+    run_rsi_evidence_cli,
+    write_rsi_evidence,
+)
+from .calibration import (
+    CALIBRATION_REPLAY_MIN,
+    atomic_swap_with_rollback,
+    check_replay_buffer_floor,
+    count_replay_by_task,
+    refine_2d_continuous,
+    refine_threshold_continuous,
+)
+from .hashing import (
+    dir_content_fingerprint,
+    rel_paths_digest,
+    sha256_bytes,
+    sha256_file,
+)
+from .holdout_ledger import (
+    HOLDOUT_LEDGER_SCHEMA,
+    can_test_holdout_candidate,
+    load_holdout_ledger,
+    record_holdout_candidate_test,
+    reset_holdout_budget,
+    reset_holdout_candidates_on_promotion,
+    update_holdout_ledger,
+    validate_max_holdout_candidates,
+)
+from .locks_and_io import (
+    acquire_flock,
+    atomic_copy_file,
+    atomic_symlink,
+    atomic_write_json,
+    atomic_write_text,
+    backup_corrupt_file,
+    fsync_dir,
+    utc_now_iso,
+)
+from .sim_memory import (
+    DEFAULT_SIM_MEMORY_FILENAME,
+    MAX_ATTEMPTS_PER_PROBLEM,
+    SIM_REQUIRED_KEYS,
+    load_sim_memory,
+    query_top_k,
+    record_sim_attempt,
+    summarize_problem_counts,
+    summarize_sim_memory,
+)
+from .stats import (
+    assess_slice_power,
+    check_gen0_bias_band,
+    check_gen0_metric_floors,
+    clamp_gen0_bias,
+    confidence_sequence_bounds,
+    is_slice_underpowered,
+    mcnemar_exact_p,
+    sequential_e_value,
+    validate_finite_float,
+)
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "CALIBRATION_REPLAY_MIN",
+    "DEFAULT_SIM_MEMORY_FILENAME",
+    "EVIDENCE_SCHEMA",
+    "HOLDOUT_LEDGER_SCHEMA",
+    "MAX_ATTEMPTS_PER_PROBLEM",
+    "SIM_REQUIRED_KEYS",
+    "__version__",
+    "acquire_flock",
+    "assess_slice_power",
+    "atomic_copy_file",
+    "atomic_symlink",
+    "atomic_swap_with_rollback",
+    "atomic_write_json",
+    "atomic_write_text",
+    "backup_corrupt_file",
+    "can_test_holdout_candidate",
+    "check_gen0_bias_band",
+    "check_gen0_metric_floors",
+    "check_replay_buffer_floor",
+    "clamp_gen0_bias",
+    "collect_rsi_evidence",
+    "confidence_sequence_bounds",
+    "count_replay_by_task",
+    "dir_content_fingerprint",
+    "fsync_dir",
+    "is_slice_underpowered",
+    "load_holdout_ledger",
+    "load_sim_memory",
+    "mcnemar_exact_p",
+    "query_top_k",
+    "record_holdout_candidate_test",
+    "record_sim_attempt",
+    "refine_2d_continuous",
+    "refine_threshold_continuous",
+    "rel_paths_digest",
+    "reset_holdout_budget",
+    "reset_holdout_candidates_on_promotion",
+    "resolve_rsi_manifest_path",
+    "run_rsi_evidence_cli",
+    "sequential_e_value",
+    "sha256_bytes",
+    "sha256_file",
+    "summarize_problem_counts",
+    "summarize_sim_memory",
+    "update_holdout_ledger",
+    "utc_now_iso",
+    "validate_finite_float",
+    "validate_max_holdout_candidates",
+    "write_rsi_evidence",
+]

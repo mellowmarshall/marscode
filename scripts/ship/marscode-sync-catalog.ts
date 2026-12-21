@@ -40,6 +40,7 @@ export const SYNC_BINARY_TARGETS: ReadonlyArray<SyncBinaryTarget> = [
     pkgRel: "packages/playbook",
     watchPrefixes: [
       "packages/playbook/",
+      "packages/rsi-core/",
       "packages/fleet/",
       "packages/guard-protocol/",
       "packages/surface/",

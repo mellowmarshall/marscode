@@ -74,7 +74,7 @@ const RUST_ML_DEPS = ["candle-core", "burn", "ort", "llama-cpp", "ggml"] as cons
 
 const JS_ML_DEPS = ["@huggingface/transformers", "@mlc-ai/web-llm"] as const;
 
-const ROOT_SKIP_PREFIXES = /^(?:\.repos|packages\/playbook)\//;
+const ROOT_SKIP_PREFIXES = /^(?:\.repos|packages\/(?:playbook|rsi-core))\//;
 const FIXTURE_CODE_SEGMENTS = /(?:^|\/)(?:__fixtures__|fixtures|testdata)\//;
 const MANIFEST_OR_MODEL_RE =
   /(?:^|\/)(?:pyproject\.toml|requirements.*\.txt|Cargo\.toml|package\.json|rsi\.json|holdout_ledger\.json)$|\.(?:gguf|cerno|safetensors|onnx|pt|pth|ckpt)$/;
