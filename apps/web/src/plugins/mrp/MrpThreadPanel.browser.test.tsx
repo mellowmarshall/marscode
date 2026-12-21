@@ -5,7 +5,7 @@ import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import "../../devtools/fleetDeck.css";
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import type { DevtoolsFetchResult } from "../../devtools/devtoolsClient";
 import { appendCapped } from "./mrpChartMath";
 import { createMrpClient, type MrpTransport } from "./mrpClient";
@@ -712,5 +712,155 @@ describe("MrpThreadRailCard", () => {
     await vi.waitFor(() => expect(queries.length).toBeGreaterThan(0));
     await expect.element(screen.getByTestId("rail-host")).toBeEmptyDOMElement();
     expect(instances.length).toBe(0);
+  });
+
+  it("hides unrelated live runs on scoped rail card, opens zero SSE streams, and defaults panel to thread-matched run", async () => {
+    const { FakeEventSource, instances } = fakeEventSourceClass();
+    using _es = vi.spyOn(window, "EventSource").mockImplementation(FakeEventSource as never);
+    const otherLive = summary({
+      runId: "domstep-id",
+      name: "domstep-lw-v5-s0",
+      status: "live",
+      inWorkspace: true,
+      updatedAtMs: FIXED_NOW_MS,
+    });
+    const ownStopped = summary({
+      runId: "ngpt-id",
+      name: "nanogpt-pr438-s0",
+      status: "idle",
+      inWorkspace: true,
+      latestStep: 751,
+      latestMetrics: { loss: 3.649 },
+      updatedAtMs: FIXED_NOW_MS - 60_000,
+    });
+    const queries: Array<{ subPath: string; query: unknown }> = [];
+    const client = createMrpClient(
+      transportFor(
+        { runs: [otherLive, ownStopped], configuredRoots: ["/runs"], envRoots: [] },
+        {
+          queries,
+          runCards: {
+            runId: "ngpt-id",
+            cardIds: { run_card_id: "pr438" },
+            cards: { run: { max_steps: 2275 } },
+            meta: null,
+            paramCount: null,
+            trainerState: null,
+            optimizerAudit: null,
+          },
+          workspaceCards: { truncated: false, cards: [] },
+        },
+      ),
+      "/work/model-lab",
+    );
+
+    await using emptyRail = await render(
+      <div data-testid="empty-scoped-rail">
+        <MrpThreadRailCard client={client} targetLayers={[]} onOpen={() => undefined} />
+      </div>,
+    );
+    await vi.waitFor(() => expect(queries.length).toBeGreaterThan(0));
+    await expect.element(emptyRail.getByTestId("empty-scoped-rail")).toBeEmptyDOMElement();
+    // Scoped rail with zero matching runs opens zero SSE streams.
+    expect(instances.length).toBe(0);
+
+    await using unmatchedPanel = await render(<MrpThreadView client={client} targetLayers={[]} />);
+    await expect.element(unmatchedPanel.getByTestId("mrp-thread-unmatched-state")).toBeVisible();
+    await vi.waitFor(() => {
+      expect(
+        unmatchedPanel.getByTestId("mrp-run-domstep-lw-v5-s0").element().textContent,
+      ).toContain("other thread");
+    });
+
+    const matchedLayers = [
+      {
+        threadId: "parent-thread",
+        inherited: true,
+        targets: [{ verb: "train" as const, runHint: "nanogpt-pr438-s0", cardHint: null }],
+      },
+    ];
+    await using scoped = await render(
+      <div>
+        <MrpThreadRailCard client={client} targetLayers={matchedLayers} onOpen={() => undefined} />
+        <MrpThreadView client={client} targetLayers={matchedLayers} preferredTab="cards" />
+      </div>,
+    );
+    await expect
+      .element(scoped.getByTestId("mrp-rail-header"))
+      .toHaveTextContent("nanogpt-pr438-s0751/1k");
+    await vi.waitFor(() => {
+      expect(scoped.getByTestId("mrp-run-domstep-lw-v5-s0").element().textContent).toContain(
+        "other thread",
+      );
+      expect(scoped.getByTestId("mrp-cards-progress-step").element().textContent).toContain(
+        "751/1k",
+      );
+    });
+  });
+
+  it("polls live Cards, preserves prior data on transient poll failure, and stops polling when idle", async () => {
+    using _timers = fakeTimers();
+    let cardFetches = 0;
+    let failNext = false;
+    const client = createMrpClient(
+      {
+        fetchJson: <T,>(subPath: string): Promise<DevtoolsFetchResult<T>> => {
+          if (subPath.endsWith("/cards") && subPath !== "/mrp/cards") {
+            cardFetches += 1;
+            if (failNext) {
+              return Promise.resolve({
+                ok: false,
+                status: 500,
+                data: null,
+                error: "transient error",
+              });
+            }
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              data: {
+                runId: "live-1",
+                cardIds: { run_card_id: "card-v1" },
+                cards: { run: { max_steps: 100 } },
+                meta: null,
+                paramCount: null,
+                trainerState: null,
+                optimizerAudit: null,
+              } as T,
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: { truncated: false, cards: [] } as T,
+          });
+        },
+        resolveStream: () =>
+          Promise.resolve({ url: "http://env.test/sse", withCredentials: false }),
+        refreshStreamAccess: () => undefined,
+      },
+      "/work/model-lab",
+    );
+
+    const { MrpCardsViewer } = await import("./MrpCardsViewer");
+    const liveRun = summary({ runId: "live-1", status: "live", latestStep: 10, totalSteps: 100 });
+    await using screen = await render(
+      <MrpCardsViewer client={client} runId="live-1" run={liveRun} />,
+    );
+    await vi.waitFor(() => expect(cardFetches).toBe(1));
+    await expect.element(screen.getByTestId("mrp-card-run")).toBeVisible();
+
+    failNext = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(cardFetches).toBe(2));
+    // Prior card data stays rendered alongside the transient error notice.
+    await expect.element(screen.getByTestId("mrp-card-run")).toBeVisible();
+    await expect.element(screen.getByText("transient error")).toBeVisible();
+
+    const idleRun = { ...liveRun, status: "idle" as const };
+    await screen.rerender(<MrpCardsViewer client={client} runId="live-1" run={idleRun} />);
+    const fetchesAfterIdle = cardFetches;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(cardFetches).toBe(fetchesAfterIdle);
   });
 });

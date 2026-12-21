@@ -120,12 +120,14 @@ export function MrpRunList({
   onSelect,
   onRefresh,
   nowMs,
+  otherRunIds,
 }: {
   readonly runs: ReadonlyArray<MrpRunSummary>;
   readonly selectedRunId: string | null;
   readonly onSelect: (runId: string) => void;
   readonly onRefresh: () => void;
   readonly nowMs: number;
+  readonly otherRunIds?: ReadonlySet<string> | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -168,6 +170,7 @@ export function MrpRunList({
                 </span>
                 <span className="truncate font-mono text-3xs tabular-nums text-muted-foreground">
                   {runMetaLine(run, nowMs, stepWord, messages)}
+                  {otherRunIds?.has(run.runId) ? ` · ${gt`other thread`}` : ""}
                   {run.inWorkspace ? "" : ` · ${gt`run root`}`}
                 </span>
               </button>

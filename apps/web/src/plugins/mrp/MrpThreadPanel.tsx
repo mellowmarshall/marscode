@@ -1,5 +1,5 @@
 /** Thread right-panel "MRP Training" tab: run picker plus live Watch Metrics graphs and run/workspace cards. */
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ChartLineIcon, LayersIcon, SettingsIcon } from "lucide-react";
@@ -10,8 +10,15 @@ import { cn } from "../../lib/utils";
 import { MrpCardsViewer } from "./MrpCardsViewer";
 import { environmentMrpClient, type MrpClient } from "./mrpClient";
 import { MrpRunList } from "./MrpRunList";
+import {
+  partitionThreadRuns,
+  pickPreferredMatchedRun,
+  resolveThreadMatchedRuns,
+  type MrpThreadTargetLayer,
+} from "./mrpThreadScope";
 import type { MrpPanelTab, MrpRunSummary } from "./mrpTypes";
 import { MrpWatchMetrics } from "./MrpWatchMetrics";
+import { useMrpThreadTargetLayers } from "./useMrpThreadScope";
 import { useMrpRuns, useMrpRunStream } from "./useMrpTraining";
 import "./mrpSurface.css";
 
@@ -60,20 +67,24 @@ function hasAnyRun(runs: ReadonlyArray<MrpRunSummary>): boolean {
 
 export function MrpThreadPanel({
   environmentId,
+  threadId,
   workspaceRoot,
   preferredRunId,
   preferredTab,
   requestSeq,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | null | undefined;
   readonly workspaceRoot: string | null;
   readonly preferredRunId?: string | undefined;
   readonly preferredTab?: MrpPanelTab | undefined;
   readonly requestSeq?: number | undefined;
 }) {
+  const targetLayers = useMrpThreadTargetLayers(environmentId, threadId);
   return (
     <MrpThreadView
       client={environmentMrpClient(environmentId, workspaceRoot)}
+      targetLayers={targetLayers}
       preferredRunId={preferredRunId}
       preferredTab={preferredTab}
       requestSeq={requestSeq}
@@ -83,11 +94,13 @@ export function MrpThreadPanel({
 
 export function MrpThreadView({
   client,
+  targetLayers,
   preferredRunId,
   preferredTab,
   requestSeq,
 }: {
   readonly client: MrpClient;
+  readonly targetLayers?: ReadonlyArray<MrpThreadTargetLayer> | null | undefined;
   readonly preferredRunId?: string | undefined;
   readonly preferredTab?: MrpPanelTab | undefined;
   readonly requestSeq?: number | undefined;
@@ -117,11 +130,23 @@ export function MrpThreadView({
     }
   }
   const runs = runsState.runs;
+  const scopedToThread = targetLayers !== undefined && targetLayers !== null;
+  const scopedResult = scopedToThread ? resolveThreadMatchedRuns(runs, targetLayers) : null;
+  const { orderedRuns, otherRunIds } = partitionThreadRuns(
+    runs,
+    scopedResult?.matchedRuns ?? [],
+    scopedToThread,
+  );
+  const preferredMatchedRunId = scopedResult
+    ? (pickPreferredMatchedRun(scopedResult.matchedRuns)?.runId ?? null)
+    : null;
   const effectiveRunId =
     (selectedRunId && runs.some((r) => r.runId === selectedRunId) ? selectedRunId : null) ??
-    runsState.defaultRunId;
+    preferredMatchedRunId ??
+    (scopedToThread ? null : runsState.defaultRunId);
   const listedRun = runs.find((r) => r.runId === effectiveRunId) ?? null;
   const stream = useMrpRunStream(client, effectiveRunId);
+  const liveRun = stream.view?.run?.runId === effectiveRunId ? stream.view.run : listedRun;
   const [reloadNonce, setReloadNonce] = useState(0);
 
   if (runsState.loading && runs.length === 0) {
@@ -150,10 +175,11 @@ export function MrpThreadView({
         </p>
       ) : null}
       <div className="flex flex-col gap-2">
-        {runs.length > 0 ? (
+        {orderedRuns.length > 0 ? (
           <MrpRunList
-            runs={runs}
+            runs={orderedRuns}
             selectedRunId={effectiveRunId}
+            otherRunIds={otherRunIds}
             onSelect={setSelectedRunId}
             onRefresh={() => {
               runsState.refresh();
@@ -191,9 +217,16 @@ export function MrpThreadView({
       </div>
 
       {tab === "cards" ? (
-        <MrpCardsViewer key={reloadNonce} client={client} runId={effectiveRunId} run={listedRun} />
+        <MrpCardsViewer key={reloadNonce} client={client} runId={effectiveRunId} run={liveRun} />
       ) : effectiveRunId ? (
         <MrpWatchMetrics stream={stream} run={listedRun} runId={effectiveRunId} />
+      ) : scopedToThread && runs.length > 0 ? (
+        <div
+          data-testid="mrp-thread-unmatched-state"
+          className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground"
+        >
+          {gt`No training runs matched this thread or its parent. Select a run above to inspect it.`}
+        </div>
       ) : (
         <MrpEmptyState scoped={client.workspace !== null} />
       )}
