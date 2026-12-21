@@ -44,6 +44,36 @@ const SIM_REQUIRED_KEYS = [
   "accepted",
 ] as const;
 
+const MARSCODE_ATOMIC_HELPERS = new Set([
+  "atomic_copy_file",
+  "atomic_symlink",
+  "atomic_write_text",
+  "atomic_write_bytes",
+  "atomic_write_json",
+  "atomic_swap_with_rollback",
+]);
+
+function usesMarscodeAtomicHelper(text: string): boolean {
+  const importRe =
+    /(?:^|\n)\s*from\s+marscode_rsi(?:\.(?:locks_and_io|calibration))?\s+import\s+(?:\(([^)]*)\)|([^\n]*))/g;
+  for (const match of text.matchAll(importRe)) {
+    const rawList = (match[1] ?? match[2] ?? "").replace(/#[^\n]*/g, "");
+    for (const part of rawList.split(",")) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const aliasMatch = /^([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?$/.exec(
+        cleaned,
+      );
+      if (!aliasMatch) continue;
+      const imported = aliasMatch[1]!;
+      const localName = aliasMatch[2] ?? imported;
+      if (!MARSCODE_ATOMIC_HELPERS.has(imported)) continue;
+      if (new RegExp(`\\b${localName}\\s*\\(`).test(text)) return true;
+    }
+  }
+  return false;
+}
+
 function normalizedPrefixOverlap(a: string, b: string): boolean {
   const na = a.replace(/^\.\//, "").replace(/\/+$/, "");
   const nb = b.replace(/^\.\//, "").replace(/\/+$/, "");
@@ -114,7 +144,10 @@ function checkL0(
   if (l0.atomicPromote) {
     const promotePath = l0.promoteModule ?? l0.runnerModule;
     const promoteText = readRepoFile(root, promotePath) ?? "";
-    if (!/(?:os\.replace|renameSync|\brename\b)/.test(promoteText)) {
+    if (
+      !/(?:os\.replace|renameSync|\brename\b)/.test(promoteText) &&
+      !usesMarscodeAtomicHelper(promoteText)
+    ) {
       findings.push({
         layer: "L0",
         severity: "fail",

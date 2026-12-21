@@ -617,4 +617,46 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
     expect(det.hasAiWork).toBe(true);
     expect(det.signals.some((s) => s.file === "pyproject.toml")).toBe(true);
   });
+
+  it("recognizes called marscode_rsi atomic IO helpers in L0 atomicPromote without allowing import-only or local fakes", () => {
+    const { repo: okRepo, manifest: okManifest } = writeValidTier2RsiRepo();
+    okRepo.write(
+      "scripts/rsi/promote.py",
+      [
+        "from marscode_rsi.locks_and_io import (",
+        "    # comment should be ignored",
+        "    atomic_copy_file,",
+        "    atomic_symlink as swap_link,",
+        ")",
+        "def promote(src, dst):",
+        "    atomic_copy_file(src, dst)",
+        "    swap_link(src, dst)",
+        "    # rollback on smoke failure",
+        "",
+      ].join("\n"),
+    );
+    const evOk = evaluateRsiManifest(okRepo.root, okManifest);
+    expect(evOk.errors).toEqual([]);
+    expect(evOk.layersVerified).toContain("L0");
+
+    const { repo: unusedRepo, manifest: unusedManifest } = writeValidTier2RsiRepo();
+    unusedRepo.write(
+      "scripts/rsi/promote.py",
+      "from marscode_rsi.locks_and_io import atomic_symlink\ndef promote():\n    return 'rollback'\n",
+    );
+    const evUnused = evaluateRsiManifest(unusedRepo.root, unusedManifest);
+    expect(
+      evUnused.errors.some((e) => e.message.includes("no atomic rename/os.replace call was found")),
+    ).toBe(true);
+
+    const { repo: fakeRepo, manifest: fakeManifest } = writeValidTier2RsiRepo();
+    fakeRepo.write(
+      "scripts/rsi/promote.py",
+      "def atomic_symlink(a, b):\n    pass\ndef promote(a, b):\n    atomic_symlink(a, b)\n    return 'rollback'\n",
+    );
+    const evFake = evaluateRsiManifest(fakeRepo.root, fakeManifest);
+    expect(
+      evFake.errors.some((e) => e.message.includes("no atomic rename/os.replace call was found")),
+    ).toBe(true);
+  });
 });
