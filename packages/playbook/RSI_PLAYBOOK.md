@@ -34,11 +34,11 @@ Every repository with AI/ML/RSI work must declare `contracts.rsi` in `playbook.j
 
 ## 3. Three-Tier Adoption Ladder
 
-| Tier                                    | Required Layers                                                | Module Budget                                                        | Graduation Criteria                                                                                                                   |
-| --------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| **Tier 1 (Minimal MVP)**                | `L0`, `L1`, `L2`, `L5`                                         | `<= 5` RSI modules (`<= 500` LOC each)                               | `>= 5` clean runs, `0` uncaught infra/timeout crashes, `0` holdout leaks, `>= 2` verified promotions                                  |
-| **Tier 2 (Automated Daily Production)** | `L0`, `L1`, `L2`, `L3`, `L4`, `L5`, `L6` (basic), `L7` (locks) | `<= 25` RSI modules (warn `> 15`; `<= 500` LOC each unless excepted) | `>= 30` unattended days (`<= 1` manual `--force`), `< 5%` rollback rate, gen-0 anchor recall within `<= 2 pts`, judge backlog `< SLA` |
-| **Tier 3 (Meta-Recursive)**             | `L0–L7` full (isolated `L7` sandbox)                           | Explicit `readOnlyLockedPaths` disjoint from `editableMetaPaths`     | Only after Tier 2 search/curation plateaus across `>= 3` shifts                                                                       |
+| Tier                                    | Required Layers                                                | File Size Discipline                                             | Graduation Criteria                                                                                                                   |
+| --------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tier 1 (Minimal MVP)**                | `L0`, `L1`, `L2`, `L5`                                         | `<= 500` LOC per file (§3.1, unless excepted)                    | `>= 5` clean runs, `0` uncaught infra/timeout crashes, `0` holdout leaks, `>= 2` verified promotions                                  |
+| **Tier 2 (Automated Daily Production)** | `L0`, `L1`, `L2`, `L3`, `L4`, `L5`, `L6` (basic), `L7` (locks) | `<= 500` LOC per file (§3.1, unless excepted)                    | `>= 30` unattended days (`<= 1` manual `--force`), `< 5%` rollback rate, gen-0 anchor recall within `<= 2 pts`, judge backlog `< SLA` |
+| **Tier 3 (Meta-Recursive)**             | `L0–L7` full (isolated `L7` sandbox)                           | Explicit `readOnlyLockedPaths` disjoint from `editableMetaPaths` | Only after Tier 2 search/curation plateaus across `>= 3` shifts                                                                       |
 
 ---
 
@@ -55,5 +55,5 @@ Every repository with AI/ML/RSI work must declare `contracts.rsi` in `playbook.j
 
 - **Manifest:** `rsi.json` conforms to `marscode-rsi/v1` (`packages/playbook/schema/rsi.schema.json`), declares `tier`, `regime`, `entrypoint`, layer configs, `antiPlaybook` guarantees, and `tests`. No `TODO` or placeholder values may remain when passing `playbook rsi-check`.
 - **Declaration:** `playbook.json` declares `contracts.rsi: { "file": "rsi.json", "evidence": ".playbook/evidence/rsi.json", "tier": 2, "regime": "small-model" }`. Repositories with detected AI/ML/RSI code may not omit or opt out of `contracts.rsi` without an owner waiver.
-- **Evaluator:** `playbook rsi-check` audits `rsi.json`, file existence, `<= 500` LOC ceilings, module counts, `L0–L7` static invariants, and Anti-Playbook dead-knob bans.
+- **Evaluator:** `playbook rsi-check` audits `rsi.json`, file existence, `<= 500` LOC ceilings, `L0–L7` static invariants, and Anti-Playbook dead-knob bans (bounded by a §1.4 safety scan ceiling of `200` modules and `2,000` directory entries).
 - **Evidence receipt:** `.playbook/evidence/rsi.json` uses `playbook-evidence/v1` with `section: "rsi"` and `measurements: { tier, regime, layersVerified, antiPlaybookClean, moduleCount, testsPassed }`.

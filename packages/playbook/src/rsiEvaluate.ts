@@ -6,6 +6,7 @@ import {
   findUnwrappedPythonTimeouts,
   lineNumberOf,
   listRsiModules,
+  MAX_SCAN_MODULES,
   MAX_WALK_ENTRIES,
   readRepoFile,
   scanAntiPlaybookKnobs,
@@ -339,9 +340,7 @@ export function evaluateRsiManifest(root: string, manifest: RsiManifest): RsiEva
   validateReferencedFiles(root, manifest, findings);
   validateRsiDir(root, manifest, findings);
 
-  const tierDefault = manifest.tier === 1 ? 5 : manifest.tier === 2 ? 25 : 30;
-  const maxModules = Math.min(manifest.maxModules ?? tierDefault, tierDefault);
-  const { modules, truncated, walkLimitHit } = listRsiModules(root, manifest, maxModules);
+  const { modules, truncated, walkLimitHit } = listRsiModules(root, manifest, MAX_SCAN_MODULES);
   if (modules.length === 0) {
     findings.push({
       layer: "Structure",
@@ -352,18 +351,17 @@ export function evaluateRsiManifest(root: string, manifest: RsiManifest): RsiEva
       fix: "point rsiDir and layer module fields at real source files",
     });
   }
-  const overCap = modules.length > maxModules || truncated;
-  if (overCap || walkLimitHit) {
+  if (truncated || walkLimitHit) {
     findings.push({
       layer: "Structure",
       severity: "fail",
       file: manifest.rsiDir ?? NodePath.posix.dirname(manifest.entrypoint),
       line: null,
-      message: overCap
-        ? `RSI module count (${truncated ? `>${maxModules}` : modules.length}) exceeds Tier ${manifest.tier} limit (${maxModules})`
+      message: truncated
+        ? `RSI module scan exceeded ${MAX_SCAN_MODULES}-module safety ceiling`
         : `RSI directory scan exceeded ${MAX_WALK_ENTRIES}-entry cap`,
-      fix: overCap
-        ? "prune dead RSI modules and consolidate helpers to stay within the module budget"
+      fix: truncated
+        ? "narrow rsiDir to the RSI module directory or split non-RSI code out of rsiDir"
         : "narrow rsiDir to the RSI module directory and remove extraneous files",
     });
     const errors = findings.filter((f) => f.severity === "fail");
@@ -378,16 +376,6 @@ export function evaluateRsiManifest(root: string, manifest: RsiManifest): RsiEva
       errors,
       warnings,
     };
-  }
-  if (manifest.tier === 2 && modules.length > 15) {
-    findings.push({
-      layer: "Structure",
-      severity: "warn",
-      file: manifest.rsiDir ?? NodePath.posix.dirname(manifest.entrypoint),
-      line: null,
-      message: `RSI module count (${modules.length}) exceeds Tier 2 recommended target (15)`,
-      fix: "keep consolidating toward <= 15 focused RSI modules",
-    });
   }
 
   checkModuleSizes(root, modules, excepted, findings);

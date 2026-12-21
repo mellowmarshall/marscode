@@ -27,7 +27,7 @@ function checkDroppedEntries(
 
 /**
  * Prevent loosening of the committed `rsi.json` manifest against the base branch:
- * tier cannot drop, structural bounds (`rsiDir`, `entrypoint`, `maxModules`) cannot weaken,
+ * tier cannot drop, structural bounds (`rsiDir`, `entrypoint`) cannot weaken,
  * judge/locked-path/test/backend guarantees cannot shrink, and safety booleans cannot flip off.
  */
 export function rsiManifestRatchetProblems(
@@ -79,16 +79,6 @@ export function rsiManifestRatchetProblems(
     problems.push(
       `${headFile}: entrypoint changed (${String(baseDoc.entrypoint)} -> ${String(headDoc.entrypoint)})`,
     );
-  }
-  const defaultCapFor = (doc: Readonly<Record<string, unknown>>) =>
-    doc.tier === 1 ? 5 : doc.tier === 2 ? 25 : 30;
-  const baseDef = defaultCapFor(baseDoc);
-  const headDef = defaultCapFor(headDoc);
-  const baseMax =
-    typeof baseDoc.maxModules === "number" ? Math.min(baseDoc.maxModules, baseDef) : baseDef;
-  const headMax = typeof headDoc.maxModules === "number" ? headDoc.maxModules : headDef;
-  if (headMax > baseMax) {
-    problems.push(`${headFile}: maxModules raised (${baseMax} -> ${headMax})`);
   }
 
   const baseLayers = isRecord(baseDoc.layers) ? baseDoc.layers : {};
