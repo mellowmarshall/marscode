@@ -111,8 +111,15 @@ describe("check:changed", () => {
       "apps/server/src/cloud/ConnectReachability.test.ts",
     ]);
     assert.deepStrictEqual(docReaderTests(["packages/rsi-core/marscode_rsi/stats.py"]), [
-      "packages/playbook/src/rsiCore.test.ts",
+      "scripts/ship/rsi-core.test.ts",
+      "scripts/ship/marscode-sync-rsi-core.test.ts",
     ]);
+    const rsiPlan = decide(["packages/rsi-core/marscode_rsi/stats.py"], packages, false);
+    assert.deepStrictEqual(rsiPlan.affected, ["@t3tools/scripts"]);
+    assert.isFalse(rsiPlan.outputs.build);
+    assert.isFalse(rsiPlan.outputs.test_web);
+    assert.isFalse(rsiPlan.outputs.test_server);
+    assert.strictEqual(rsiPlan.outputs.test_packages, "@t3tools/scripts");
     assert.deepStrictEqual(decide(["docs/user/install.md"], packages, false).affected, []);
   });
   it.effect(

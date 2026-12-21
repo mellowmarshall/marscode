@@ -7,7 +7,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 const REPO_ROOT = NodePath.resolve(
   NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
-  "../../..",
+  "../..",
 );
 const RSI_CORE_DIR = NodePath.join(REPO_ROOT, "packages", "rsi-core");
 const TOOL_TIMEOUT_MS = 60_000;

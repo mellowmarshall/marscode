@@ -36,7 +36,7 @@ export const docReaderTests = (files: ReadonlyArray<string>) => [
     ? ["apps/server/src/cloud/ConnectReachability.test.ts"]
     : []),
   ...(files.some((file) => file.startsWith("packages/rsi-core/"))
-    ? ["packages/playbook/src/rsiCore.test.ts"]
+    ? ["scripts/ship/rsi-core.test.ts", "scripts/ship/marscode-sync-rsi-core.test.ts"]
     : []),
 ];
 
