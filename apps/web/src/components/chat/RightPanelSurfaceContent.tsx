@@ -482,8 +482,9 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
         >
           <Suspense fallback={null}>
             <MrpThreadPanel
-              key={`${props.environmentId}:${props.files.workspaceRoot ?? ""}`}
+              key={`${props.environmentId}:${props.threadRef.threadId}:${props.files.workspaceRoot ?? ""}`}
               environmentId={props.environmentId}
+              threadId={props.threadRef.threadId}
               workspaceRoot={props.files.workspaceRoot ?? null}
               preferredRunId={surface.runId}
               preferredTab={surface.tab}

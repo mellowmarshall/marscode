@@ -1,12 +1,21 @@
 /** "Cards" view of the MRP thread panel: the selected run's manifest cards and the workspace's card JSON files. */
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { TruncatedText } from "../../devtools/TruncatedText";
+import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { formatShortTimestamp } from "../../timestampFormat";
 import type { MrpClient } from "./mrpClient";
 import { MrpJsonCard } from "./MrpJsonCard";
-import { mrpCardIdEntries } from "./MrpRunList";
+import {
+  formatCompactProgress,
+  formatMetricDisplay,
+  headlineMetricKeys,
+  metricLabel,
+  stepProgressPercent,
+} from "./mrpMetricLabels";
+import { mrpCardIdEntries, mrpStatusFillClass, MrpStatusBadge } from "./MrpRunList";
 import type {
   MrpParamCount,
   MrpRunCardsResponse,
@@ -289,6 +298,66 @@ function WorkspaceCards({
   );
 }
 
+function LiveProgressStrip({ run }: { readonly run: MrpRunSummary }) {
+  const gt = useGT();
+  const messages = useMessages();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const pct = stepProgressPercent(run.latestStep, run.totalSteps);
+  const kpis = headlineMetricKeys(run.latestMetrics, 4);
+  const updatedLabel = Number.isFinite(run.updatedAtMs)
+    ? formatShortTimestamp(new Date(run.updatedAtMs).toISOString(), timestampFormat)
+    : "";
+  return (
+    <div
+      data-testid="mrp-cards-progress"
+      className="flex flex-col gap-2 rounded-xl border border-border bg-card px-3 py-2.5 shadow-xs inset-shadow-2xs inset-shadow-foreground/8"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <MrpStatusBadge status={run.status} />
+          <span
+            data-testid="mrp-cards-progress-step"
+            className="font-mono text-xs font-medium tabular-nums text-foreground"
+          >
+            {gt`step ${{ step: formatCompactProgress(run.latestStep, run.totalSteps) }}`}
+            {pct !== null ? ` (${pct.toFixed(1)}%)` : ""}
+          </span>
+        </div>
+        {updatedLabel ? (
+          <span className="font-mono text-3xs tabular-nums text-muted-foreground">
+            {updatedLabel}
+          </span>
+        ) : null}
+      </div>
+      {pct !== null ? (
+        <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+          <div
+            className={cn(
+              "h-full rounded-full transition-[width] duration-500 ease-out",
+              mrpStatusFillClass(run.status),
+            )}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      ) : null}
+      {kpis.length > 0 ? (
+        <dl className="grid grid-cols-2 gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 sm:grid-cols-4 dark:bg-code/55">
+          {kpis.map((key) => (
+            <div key={key} className="min-w-0">
+              <dt className="truncate text-3xs text-muted-foreground">
+                {metricLabel(key, messages)}
+              </dt>
+              <dd className="truncate font-mono text-xs font-semibold tabular-nums text-foreground">
+                {formatMetricDisplay(key, run.latestMetrics[key])}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+    </div>
+  );
+}
+
 export function MrpCardsViewer({
   client,
   runId,
@@ -299,7 +368,9 @@ export function MrpCardsViewer({
   readonly run: MrpRunSummary | null;
 }) {
   const gt = useGT();
-  const runCards = useMrpRunCards(client, runId, true);
+  const runCards = useMrpRunCards(client, runId, true, {
+    pollMs: run?.status === "live" ? 10_000 : null,
+  });
   const workspaceCards = useMrpWorkspaceCards(client, true);
   return (
     <div className="flex flex-col gap-4" data-testid="mrp-cards-viewer">
@@ -307,12 +378,16 @@ export function MrpCardsViewer({
         <SectionHeading>
           {run ? gt`Run cards · ${{ name: run.name }}` : gt`Run cards`}
         </SectionHeading>
+        {run ? <LiveProgressStrip run={run} /> : null}
         {runId === null ? (
           <Notice>{gt`Select a training run to see its cards.`}</Notice>
+        ) : runCards.data ? (
+          <>
+            {runCards.error ? <Notice tone="error">{runCards.error}</Notice> : null}
+            <RunCards data={runCards.data} />
+          </>
         ) : runCards.error ? (
           <Notice tone="error">{runCards.error}</Notice>
-        ) : runCards.data ? (
-          <RunCards data={runCards.data} />
         ) : (
           <Notice>{gt`Loading run cards…`}</Notice>
         )}

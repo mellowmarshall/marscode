@@ -20,6 +20,12 @@ import {
 } from "./mrpMetricLabels";
 import { MrpStatusDot, mrpCardIdEntries, mrpStatusFillClass } from "./MrpRunList";
 import type { MrpRunSummary } from "./mrpTypes";
+import {
+  pickPreferredMatchedRun,
+  resolveThreadMatchedRuns,
+  type MrpThreadTargetLayer,
+} from "./mrpThreadScope";
+import { useMrpThreadTargetLayers } from "./useMrpThreadScope";
 import { useMrpRuns } from "./useMrpTraining";
 import "./mrpSurface.css";
 
@@ -30,15 +36,30 @@ function hasWorkspaceRun(runs: ReadonlyArray<MrpRunSummary>): boolean {
 export function MrpThreadRailCard({
   client,
   onOpen,
+  targetLayers,
 }: {
   readonly client: MrpClient;
   readonly onOpen: (target: MrpPanelTarget) => void;
+  /** When provided (even empty), restricts the rail card strictly to this thread/parent lineage. */
+  readonly targetLayers?: ReadonlyArray<MrpThreadTargetLayer> | null | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const runsState = useMrpRuns(client, { liveWhen: hasWorkspaceRun });
-  const runs = runsState.runs.filter((r) => r.inWorkspace === true);
-  const run = runs.find((r) => r.status === "live") ?? runs[0] ?? null;
+  const scopedToThread = targetLayers !== undefined && targetLayers !== null;
+  const runsState = useMrpRuns(client, {
+    liveWhen: scopedToThread
+      ? (runs) => resolveThreadMatchedRuns(runs, targetLayers).matchedRuns.length > 0
+      : hasWorkspaceRun,
+  });
+  const scopedResult = scopedToThread
+    ? resolveThreadMatchedRuns(runsState.runs, targetLayers)
+    : null;
+  const runs = scopedResult
+    ? scopedResult.matchedRuns
+    : runsState.runs.filter((r) => r.inWorkspace === true);
+  const run = scopedResult
+    ? pickPreferredMatchedRun(runs)
+    : (runs.find((r) => r.status === "live") ?? runs[0] ?? null);
   if (run === null) return null;
   const metrics = headlineMetricKeys(run.latestMetrics, 3);
   const cardIds = mrpCardIdEntries(run.cardIds);
@@ -86,6 +107,7 @@ export function MrpThreadRailCard({
                   {run.group ? `${run.group}/${run.name}` : run.name}
                 </span>
                 <span>{statusText}</span>
+                {scopedResult?.inherited ? <span>{gt`Matched from parent thread`}</span> : null}
                 {cardIds.map(([label, value]) => (
                   <span key={label} className="font-mono text-3xs">
                     {label}: {value}
@@ -167,7 +189,9 @@ export function MrpThreadRailCard({
                   {`+${others}`}
                 </TooltipTrigger>
                 <TooltipPopup side="top">
-                  {gt`${{ n: runs.length }} runs in workspace`}
+                  {scopedResult
+                    ? gt`${{ n: runs.length }} runs matched to this thread`
+                    : gt`${{ n: runs.length }} runs in workspace`}
                 </TooltipPopup>
               </Tooltip>
             ) : null}
@@ -188,11 +212,13 @@ export function MrpThreadRailSection({
   readonly workspaceRoot: string | null;
 }) {
   const enabled = useIsPluginEnabled("mrp", environmentId);
+  const targetLayers = useMrpThreadTargetLayers(environmentId, enabled ? threadId : null);
   if (!enabled || !workspaceRoot) return null;
   return (
-    <DevtoolsErrorBoundary panelName="MRP Training" compact resetKeys={[workspaceRoot]}>
+    <DevtoolsErrorBoundary panelName="MRP Training" compact resetKeys={[workspaceRoot, threadId]}>
       <MrpThreadRailCard
         client={environmentMrpClient(environmentId, workspaceRoot)}
+        targetLayers={targetLayers}
         onOpen={(target) =>
           useRightPanelStore.getState().openMrp(scopeThreadRef(environmentId, threadId), target)
         }

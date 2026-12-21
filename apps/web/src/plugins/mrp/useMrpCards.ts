@@ -26,34 +26,59 @@ type Loader<T> = (
   signal: AbortSignal,
 ) => Promise<DevtoolsFetchResult<T>>;
 
+export interface MrpKeyedFetchOptions {
+  /** Re-fetch interval in ms while mounted; null/undefined disables polling. */
+  readonly pollMs?: number | null | undefined;
+}
+
 function useKeyedFetch<T>(
   client: MrpClient,
   key: string | null,
   load: Loader<T>,
+  options: MrpKeyedFetchOptions = {},
 ): MrpFetchState<T> {
   const [state, setState] = useState<Keyed<T> | null>(null);
   const [nonce, setNonce] = useState(0);
+  const pollMs = options.pollMs ?? null;
   const requestKey = key === null ? null : `${key}#${nonce}`;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads MRP card JSON from the external `/api/devtools/mrp` endpoints
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads MRP card JSON from the external `/api/devtools/mrp` endpoints (polling only when requested)
   useEffect(() => {
     if (requestKey === null) return;
-    const controller = new AbortController();
-    void load(client, requestKey.slice(0, requestKey.lastIndexOf("#")), controller.signal).then(
-      (res) => {
+    const baseKey = requestKey.slice(0, requestKey.lastIndexOf("#"));
+    let activeController: AbortController | null = null;
+    const runFetch = () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      void load(client, baseKey, controller.signal).then((res) => {
         if (controller.signal.aborted) return;
-        setState({
-          owner: client,
-          key: requestKey,
-          data: res.ok ? res.data : null,
-          error: res.ok ? null : (res.error ?? m(msg("Unable to load cards"))),
+        setState((prev) => {
+          const prevData = prev && prev.owner === client && prev.key === baseKey ? prev.data : null;
+          return {
+            owner: client,
+            key: baseKey,
+            data: res.ok ? res.data : prevData,
+            error: res.ok ? null : (res.error ?? m(msg("Unable to load cards"))),
+          };
         });
-      },
-    );
-    return () => controller.abort();
-  }, [client, requestKey, load]);
+      });
+    };
+    runFetch();
+    const timer =
+      pollMs !== null && pollMs > 0
+        ? setInterval(() => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            runFetch();
+          }, pollMs)
+        : null;
+    return () => {
+      activeController?.abort();
+      if (timer !== null) clearInterval(timer);
+    };
+  }, [client, load, pollMs, requestKey]);
 
-  const current = state && state.owner === client && state.key === requestKey ? state : null;
+  const current = state && state.owner === client && state.key === key ? state : null;
   return {
     data: current?.data ?? null,
     loading: key !== null && current === null,
@@ -71,8 +96,9 @@ export function useMrpRunCards(
   client: MrpClient,
   runId: string | null,
   enabled: boolean,
+  options?: MrpKeyedFetchOptions,
 ): MrpFetchState<MrpRunCardsResponse> {
-  return useKeyedFetch(client, enabled ? runId : null, loadRunCards);
+  return useKeyedFetch(client, enabled ? runId : null, loadRunCards, options);
 }
 
 export function useMrpWorkspaceCards(

@@ -200,7 +200,7 @@ export function findMrpTargets(commandText: string): Array<MrpTimelineTarget> {
   return out;
 }
 
-function targetKey(target: MrpTimelineTarget): string {
+export function mrpTargetKey(target: MrpTimelineTarget): string {
   return `${target.verb}:${target.runHint ?? ""}:${target.cardHint ?? ""}`;
 }
 
@@ -218,7 +218,7 @@ export function workEntriesMrpSummary(
     const text = entry.rawCommand ?? entry.command;
     if (!text) continue;
     for (const target of findMrpTargets(text)) {
-      const key = targetKey(target);
+      const key = mrpTargetKey(target);
       if (seen.has(key)) continue;
       seen.add(key);
       firstEntryId ??= entry.id;
