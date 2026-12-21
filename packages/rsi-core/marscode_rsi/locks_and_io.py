@@ -10,7 +10,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
+import threading
 from typing import Any
+
+
+def _unique_suffix() -> str:
+    return f"{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}"
 
 
 def utc_now_iso() -> str:
@@ -27,6 +33,30 @@ def fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
+def atomic_write_bytes(
+    path: Path,
+    data: bytes,
+    mode: int = 0o644,
+    *,
+    fsync: bool = True,
+) -> str:
+    """Write raw bytes atomically via a unique sibling temp file and return SHA-256 hex digest."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp.{_unique_suffix()}"
+    try:
+        with tmp.open("wb") as fh:
+            fh.write(data)
+            fh.flush()
+            if fsync:
+                os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+        return hashlib.sha256(data).hexdigest()
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def atomic_write_text(
     path: Path,
     text: str,
@@ -35,21 +65,7 @@ def atomic_write_text(
     fsync: bool = True,
 ) -> str:
     """Write UTF-8 text atomically via sibling temp file and return SHA-256 hex digest."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    raw = text.encode("utf-8")
-    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}"
-    try:
-        with tmp.open("wb") as fh:
-            fh.write(raw)
-            fh.flush()
-            if fsync:
-                os.fsync(fh.fileno())
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-        return hashlib.sha256(raw).hexdigest()
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    return atomic_write_bytes(path, text.encode("utf-8"), mode=mode, fsync=fsync)
 
 
 def atomic_write_json(
@@ -68,7 +84,7 @@ def atomic_write_json(
 def atomic_copy_file(src: Path, dst: Path, mode: int) -> str:
     """Stream-copy `src` atomically to `dst` with fsync and chmod; return SHA-256 hex digest."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.parent / f".{dst.name}.tmp.{os.getpid()}"
+    tmp = dst.parent / f".{dst.name}.tmp.{_unique_suffix()}"
     digest = hashlib.sha256()
     try:
         with src.open("rb") as fin, tmp.open("wb") as fout:
@@ -88,7 +104,7 @@ def atomic_copy_file(src: Path, dst: Path, mode: int) -> str:
 def atomic_symlink(target: str, link_path: Path) -> None:
     """Atomically create or replace a symlink via sibling temporary symlink."""
     link_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = link_path.parent / f".{link_path.name}.lnk.{os.getpid()}"
+    tmp = link_path.parent / f".{link_path.name}.lnk.{_unique_suffix()}"
     tmp.unlink(missing_ok=True)
     try:
         os.symlink(target, tmp)
@@ -116,7 +132,7 @@ def backup_corrupt_file(path: Path) -> Path | None:
     if not path.is_file():
         return None
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup = path.with_name(f"{path.name}.corrupt.{stamp}.{os.getpid()}.bak")
+    backup = path.with_name(f"{path.name}.corrupt.{stamp}.{_unique_suffix()}.bak")
     try:
         os.replace(path, backup)
         return backup

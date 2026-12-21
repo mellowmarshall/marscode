@@ -61,12 +61,17 @@ def assess_slice_power(
 
 
 def mcnemar_exact_p(wins: int, losses: int) -> float:
-    """Compute exact two-sided binomial McNemar p-value for paired wins and losses."""
+    """Compute exact two-sided binomial McNemar p-value in log-space (safe for large `n`)."""
     n = wins + losses
     if n == 0:
         return 1.0
     k = min(wins, losses)
-    tail = sum(math.comb(n, i) for i in range(k + 1)) / float(1 << n)
+    log_n_fact = math.lgamma(n + 1)
+    log_denom = n * math.log(2.0)
+    tail = sum(
+        math.exp(log_n_fact - math.lgamma(i + 1) - math.lgamma(n - i + 1) - log_denom)
+        for i in range(k + 1)
+    )
     return min(1.0, 2.0 * tail)
 
 
@@ -110,14 +115,18 @@ def check_gen0_bias_band(
             continue
         cur = fitted_thresholds[key]
         ref = ref_bias[key]
-        if isinstance(cur, bool) or isinstance(ref, bool):
-            continue
-        if not isinstance(cur, (int, float)) or not isinstance(ref, (int, float)):
-            continue
-        if not math.isfinite(float(cur)) or not math.isfinite(float(ref)):
+        if (
+            isinstance(cur, bool)
+            or isinstance(ref, bool)
+            or not isinstance(cur, (int, float))
+            or not isinstance(ref, (int, float))
+            or not math.isfinite(float(cur))
+            or not math.isfinite(float(ref))
+        ):
+            reasons.append(f"gen0 bias clamp violated for {key}: non-finite or invalid value")
             continue
         drift = abs(float(cur) - float(ref))
-        if drift > limit:
+        if not math.isfinite(drift) or drift > limit:
             reasons.append(
                 f"gen0 bias clamp violated for {key}: drift={drift:.3f} > max_drift={limit:.3f}"
             )
@@ -138,10 +147,18 @@ def check_gen0_metric_floors(
         raw_anchor = anchor_metrics.get(anchor_key)
         if raw_cand is None or raw_anchor is None:
             continue
-        if isinstance(raw_cand, bool) or isinstance(raw_anchor, bool):
+        if (
+            isinstance(raw_cand, bool)
+            or isinstance(raw_anchor, bool)
+            or not isinstance(raw_cand, (int, float))
+            or not isinstance(raw_anchor, (int, float))
+            or not math.isfinite(float(raw_cand))
+            or not math.isfinite(float(raw_anchor))
+        ):
+            reasons.append(f"gen0 anchor floor violated: {label} non-finite or invalid value")
             continue
         floor_val = float(raw_anchor) - float(max_drop)
-        if float(raw_cand) < floor_val:
+        if not math.isfinite(floor_val) or float(raw_cand) < floor_val:
             reasons.append(
                 f"gen0 anchor floor violated: {label} {float(raw_cand):.4f} < {floor_val:.4f}"
             )
@@ -192,7 +209,7 @@ def confidence_sequence_bounds(
     n = len(values)
     if n == 0:
         return {"n": 0.0, "mean": 0.0, "radius": 1.0, "lcb": 0.0, "ucb": 1.0}
-    clamped = [max(0.0, min(1.0, float(v))) for v in values]
+    clamped = [max(0.0, min(1.0, validate_finite_float(v, "values[]"))) for v in values]
     mean = sum(clamped) / float(n)
     radius = 1.7 * math.sqrt(
         (math.log(max(1.0, math.log(max(2.0, 2.0 * n)))) + 0.72 * math.log(10.4 / float(alpha)))

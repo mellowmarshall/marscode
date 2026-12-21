@@ -117,6 +117,14 @@ def _has_rsi_check(pb_bin: str, timeout_sec: int) -> bool:
     return "rsi-check" in f"{proc.stdout}\n{proc.stderr}"
 
 
+def _as_strict_int(value: Any, default: int) -> int | None:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
 def collect_rsi_evidence(
     repo_root: Path,
     *,
@@ -130,13 +138,41 @@ def collect_rsi_evidence(
 ) -> dict[str, Any]:
     """Run `playbook rsi-check --json` and declared tests, emitting a fail-closed receipt."""
     manifest_path = resolve_rsi_manifest_path(repo_root, manifest_rel)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    tier = int(manifest.get("tier", 2))
+    checks: list[dict[str, Any]] = []
+    manifest: dict[str, Any] = {}
+    manifest_ok = True
+    try:
+        parsed_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(parsed_manifest, dict):
+            raise ValueError("RSI manifest root must be a JSON object")
+        manifest = parsed_manifest
+    except (OSError, ValueError) as exc:
+        manifest_ok = False
+        checks.append(
+            {
+                "name": "manifest",
+                "status": "fail",
+                "durationMs": 1,
+                "detail": f"invalid RSI manifest: {exc}"[:240],
+            }
+        )
+
+    parsed_tier = _as_strict_int(manifest.get("tier", 2), 2)
+    tier = parsed_tier if parsed_tier in (1, 2, 3) else 2
+    if manifest_ok and parsed_tier not in (1, 2, 3):
+        manifest_ok = False
+        checks.append(
+            {
+                "name": "manifest",
+                "status": "fail",
+                "durationMs": 1,
+                "detail": f"invalid manifest tier: {manifest.get('tier')!r}",
+            }
+        )
     regime = str(manifest.get("regime", "small-model"))
     eff_py = python_bin or sys.executable
     eff_pb = playbook_bin if playbook_bin is not None else shutil.which("playbook")
 
-    checks: list[dict[str, Any]] = []
     layers_verified: list[str] = []
     anti_clean = False
     module_count = 0
@@ -178,12 +214,22 @@ def collect_rsi_evidence(
             except json.JSONDecodeError:
                 payload = None
         ev = payload.get("evaluation") if isinstance(payload, dict) else None
-        if rc == 0 and isinstance(payload, dict) and payload.get("ok") is True and isinstance(ev, dict):
-            tier = int(ev.get("tier", tier))
+        ev_tier = _as_strict_int(ev.get("tier", tier), tier) if isinstance(ev, dict) else None
+        ev_mods = _as_strict_int(ev.get("moduleCount", 0), 0) if isinstance(ev, dict) else None
+        if (
+            rc == 0
+            and isinstance(payload, dict)
+            and payload.get("ok") is True
+            and isinstance(ev, dict)
+            and ev_tier in (1, 2, 3)
+            and ev_mods is not None
+            and ev_mods >= 0
+        ):
+            tier = int(ev_tier)
             regime = str(ev.get("regime", regime))
             layers_verified = [str(lbl) for lbl in (ev.get("layersVerified") or [])]
             anti_clean = bool(ev.get("antiPlaybookClean", False))
-            module_count = int(ev.get("moduleCount", 0))
+            module_count = int(ev_mods)
             rsi_check_ok = True
             checks.append({"name": "rsi-check", "status": "pass", "durationMs": check_ms})
         else:
@@ -193,7 +239,7 @@ def collect_rsi_evidence(
                     "name": "rsi-check",
                     "status": "fail",
                     "durationMs": check_ms,
-                    "detail": (detail[-1] if detail else "playbook rsi-check failed")[:240],
+                    "detail": (detail[-1] if detail else "playbook rsi-check failed or returned invalid JSON")[:240],
                 }
             )
 
@@ -216,11 +262,8 @@ def collect_rsi_evidence(
         tests_passed += executed
 
     has_fail = any(c["status"] == "fail" for c in checks)
-    all_pass = rsi_check_ok and not has_fail and tests_passed >= 1
-    if rsi_check_unproven:
-        status = "unproven"
-    else:
-        status = "pass" if all_pass else "fail"
+    all_pass = manifest_ok and rsi_check_ok and not has_fail and tests_passed >= 1
+    status = "fail" if has_fail else ("unproven" if rsi_check_unproven else ("pass" if all_pass else "fail"))
     eff_tree = tree if tree is not None else _head_tree_sha(repo_root)
     eff_job = job_id if job_id is not None else (os.environ.get("PLAYBOOK_EVIDENCE_JOB", "").strip() or None)
     receipt: dict[str, Any] = {

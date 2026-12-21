@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
+import math
 from pathlib import Path
+import stat
 from typing import Any
 
 from .hashing import sha256_bytes, sha256_file
-from .locks_and_io import acquire_flock, atomic_write_text
+from .locks_and_io import acquire_flock, atomic_write_bytes, atomic_write_text
 
 CALIBRATION_REPLAY_MIN = 200
 
@@ -50,11 +52,20 @@ def check_replay_buffer_floor(
     return len(short) == 0, short
 
 
-def _restore_bytes(sidecar_path: Path, prev_bytes: bytes | None) -> None:
+def _restore_bytes(sidecar_path: Path, prev_bytes: bytes | None, prev_mode: int) -> None:
     if prev_bytes is None:
         sidecar_path.unlink(missing_ok=True)
         return
-    atomic_write_text(sidecar_path, prev_bytes.decode("utf-8"))
+    atomic_write_bytes(sidecar_path, prev_bytes, mode=prev_mode)
+
+
+def _require_finite_score(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite float, got {value!r}")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be finite, got {value!r}")
+    return fval
 
 
 def atomic_swap_with_rollback(
@@ -77,7 +88,8 @@ def atomic_swap_with_rollback(
                 f"model_sha256 mismatch before swap: {pre_sha[:12]} != {expected_model_sha256[:12]}"
             )
         prev_bytes = sidecar_path.read_bytes() if sidecar_path.is_file() else None
-        new_sha = atomic_write_text(sidecar_path, new_sidecar_text)
+        prev_mode = stat.S_IMODE(sidecar_path.stat().st_mode) if sidecar_path.is_file() else 0o644
+        new_sha = atomic_write_text(sidecar_path, new_sidecar_text, mode=prev_mode)
 
         smoke_ok = False
         smoke_detail: Any = None
@@ -141,7 +153,7 @@ def atomic_swap_with_rollback(
                     "candidate_sidecar_sha256": new_sha,
                     "smoke": smoke_detail,
                 }
-            _restore_bytes(sidecar_path, prev_bytes)
+            _restore_bytes(sidecar_path, prev_bytes, prev_mode)
             restored_sha = (
                 _bytes_sha256(sidecar_path.read_bytes()) if sidecar_path.is_file() else None
             )
@@ -237,8 +249,8 @@ def refine_threshold_continuous(
         fp_cap = int(float(max_fpr) * len(pass_scores))
     else:
         fp_cap = 0
-    f_sorted = sorted(float(s) for s in fail_scores)
-    p_sorted = sorted(float(s) for s in pass_scores)
+    f_sorted = sorted(_require_finite_score(s, "fail_scores[]") for s in fail_scores)
+    p_sorted = sorted(_require_finite_score(s, "pass_scores[]") for s in pass_scores)
     uniq = sorted({*f_sorted, *p_sorted})
     cands = (
         [0.0, *(0.5 * (a + b) for a, b in zip(uniq, uniq[1:])), 1.0]
@@ -292,8 +304,8 @@ def refine_2d_continuous(
     fp_cap = int(target_fp)
     if fp_cap < 0:
         return {"p": default_p, "m": default_m, "tp": 0, "fp": len(pass_pairs), "continuous": True}
-    f_pts = [(float(p), float(m)) for p, m in fail_pairs]
-    p_pts = [(float(p), float(m)) for p, m in pass_pairs]
+    f_pts = [(_require_finite_score(p, "fail_pairs[].p"), _require_finite_score(m, "fail_pairs[].m")) for p, m in fail_pairs]
+    p_pts = [(_require_finite_score(p, "pass_pairs[].p"), _require_finite_score(m, "pass_pairs[].m")) for p, m in pass_pairs]
     if not f_pts and not p_pts:
         return {"p": default_p, "m": default_m, "tp": 0, "fp": 0, "continuous": True}
     all_m = sorted({m for _, m in f_pts} | {m for _, m in p_pts})

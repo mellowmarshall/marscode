@@ -116,7 +116,17 @@ install_rsi_core() {
   local rsi_releases="$rsi_lib/.releases"
   local rsi_target="$rsi_lib/marscode_rsi"
   local rsi_marker=".marscode-rsi-managed"
-  if [ -e "$rsi_target" ] && [ ! -L "$rsi_target" ] && { [ ! -d "$rsi_target" ] || [ ! -f "$rsi_target/$rsi_marker" ]; }; then
+  if [ -L "$rsi_target" ]; then
+    local rsi_link_dest
+    rsi_link_dest=$(readlink "$rsi_target" || true)
+    case "$rsi_link_dest" in
+      "$rsi_releases"/*) ;;
+      *)
+        printf 'ci-marscode-cli.sh: warning: skipped marscode_rsi: kept %s (unmanaged symlink to %s, not installed by MarsCode); remove it to let MarsCode install marscode_rsi.\n' "$rsi_target" "$rsi_link_dest"
+        return 0
+        ;;
+    esac
+  elif [ -e "$rsi_target" ] && { [ ! -d "$rsi_target" ] || [ ! -f "$rsi_target/$rsi_marker" ]; }; then
     printf 'ci-marscode-cli.sh: warning: skipped marscode_rsi: kept %s (unmanaged entry, not installed by MarsCode); remove it to let MarsCode install marscode_rsi.\n' "$rsi_target"
     return 0
   fi
@@ -124,14 +134,17 @@ install_rsi_core() {
   local rsi_stage rsi_link_tmp rsi_current
   rsi_stage=$(mktemp -d "$rsi_releases/marscode_rsi.XXXXXX")
   rsi_link_tmp="$rsi_lib/.marscode_rsi.link.$$"
-  cp "$src"/*.py "$rsi_stage/"
+  if ! cp "$src"/*.py "$rsi_stage/"; then
+    rm -rf "$rsi_stage"
+    return 1
+  fi
   chmod 644 "$rsi_stage"/*.py
   printf 'installed-by-marscode\n' > "$rsi_stage/$rsi_marker"
   if [ -e "$rsi_target" ] && [ ! -L "$rsi_target" ]; then
-    mv "$rsi_target" "$rsi_releases/marscode_rsi.legacy.$$"
+    mv "$rsi_target" "$rsi_releases/marscode_rsi.legacy.$$.$(date +%s)"
   fi
   ln -s "$rsi_stage" "$rsi_link_tmp"
-  mv -T "$rsi_link_tmp" "$rsi_target" 2>/dev/null || ln -sfn "$rsi_stage" "$rsi_target"
+  mv -T "$rsi_link_tmp" "$rsi_target" 2>/dev/null || { rm -f "$rsi_link_tmp"; ln -sfn "$rsi_stage" "$rsi_target"; }
   rsi_current=$(readlink "$rsi_target" || true)
   find "$rsi_releases" -mindepth 1 -maxdepth 1 -name 'marscode_rsi.*' -mmin +10 -print | while IFS= read -r old; do
     [ "$old" = "$rsi_current" ] || rm -rf "$old"

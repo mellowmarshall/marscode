@@ -188,6 +188,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -252,6 +253,7 @@ def main() -> int:
 
     manifest = json.loads(_resolve_manifest(root).read_text(encoding="utf-8"))
     t0 = time.monotonic()
+    rsi_check_unproven = False
     check_detail: str | None = None
     try:
         proc = subprocess.run(
@@ -265,6 +267,7 @@ def main() -> int:
     except subprocess.TimeoutExpired:
         rc, stdout, check_detail = 1, "", "playbook rsi-check timed out after 120s"
     except FileNotFoundError:
+        rsi_check_unproven = True
         rc, stdout, check_detail = 1, "", "playbook CLI not found on PATH"
     check_ms = max(1, round((time.monotonic() - t0) * 1000))
     try:
@@ -272,33 +275,35 @@ def main() -> int:
     except json.JSONDecodeError:
         payload = {}
     evaluation = payload.get("evaluation") if isinstance(payload.get("evaluation"), dict) else {}
-    check_ok = rc == 0 and bool(payload.get("ok")) and bool(evaluation)
-    check_item: dict[str, object] = {"name": "rsi-check", "status": "pass" if check_ok else "fail", "durationMs": check_ms}
+    check_ok = (not rsi_check_unproven) and rc == 0 and bool(payload.get("ok")) and bool(evaluation)
+    check_item: dict[str, object] = {
+        "name": "rsi-check",
+        "status": "unproven" if rsi_check_unproven else ("pass" if check_ok else "fail"),
+        "durationMs": check_ms,
+    }
     if check_detail:
         check_item["detail"] = check_detail
     checks: list[dict[str, object]] = [check_item]
     tests_passed = 0
-    all_tests_ok = True
     for rel in manifest.get("tests") or []:
         if not (root / rel).is_file():
             checks.append({"name": f"test:{rel}", "status": "fail", "durationMs": 1, "detail": "test file missing"})
-            all_tests_ok = False
             continue
         item, executed = _run_test_file(root, str(rel))
         checks.append(item)
         tests_passed += executed
-        if item["status"] != "pass":
-            all_tests_ok = False
     tree = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD^{tree}"], text=True).strip()
     total_ms = sum(int(c["durationMs"]) for c in checks)
-    overall_ok = check_ok and all_tests_ok and tests_passed >= 1
+    has_fail = any(c["status"] == "fail" for c in checks)
+    all_pass = check_ok and (not has_fail) and tests_passed >= 1
+    status = "fail" if has_fail else ("unproven" if rsi_check_unproven else ("pass" if all_pass else "fail"))
     env_dir = os.environ.get("PLAYBOOK_EVIDENCE_DIR", "").strip()
     out_dir = Path(env_dir) if env_dir else root / ".playbook" / "evidence"
     out_dir.mkdir(parents=True, exist_ok=True)
     receipt: dict[str, object] = {
         "schema": "playbook-evidence/v1",
         "section": "rsi",
-        "status": "pass" if overall_ok else "fail",
+        "status": status,
         "tree": tree,
         "durationMs": max(1, total_ms),
         "checks": checks,
@@ -306,7 +311,7 @@ def main() -> int:
             "tier": int(evaluation.get("tier", manifest["tier"])),
             "regime": str(evaluation.get("regime", manifest["regime"])),
             "layersVerified": list(evaluation.get("layersVerified") or []),
-            "antiPlaybookClean": bool(evaluation.get("antiPlaybookClean", False)),
+            "antiPlaybookClean": bool(evaluation.get("antiPlaybookClean", False)) and all_pass,
             "moduleCount": int(evaluation.get("moduleCount", 0)),
             "testsPassed": tests_passed,
         },
@@ -314,8 +319,11 @@ def main() -> int:
     job_id = os.environ.get("PLAYBOOK_EVIDENCE_JOB", "").strip()
     if job_id:
         receipt["jobId"] = job_id
-    (out_dir / "rsi.json").write_text(json.dumps(receipt, indent=2) + "\\n", encoding="utf-8")
-    return 0 if overall_ok else 1
+    target = out_dir / "rsi.json"
+    tmp = out_dir / f".rsi.json.tmp.{os.getpid()}.{secrets.token_hex(4)}"
+    tmp.write_text(json.dumps(receipt, indent=2) + "\\n", encoding="utf-8")
+    os.replace(tmp, target)
+    return 0 if status == "pass" else 1
 
 
 if __name__ == "__main__":

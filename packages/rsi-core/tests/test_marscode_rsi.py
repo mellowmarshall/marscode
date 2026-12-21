@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import random
+import stat
 import tempfile
 import threading
 import unittest
@@ -123,6 +124,26 @@ class TestLocksAndIo(unittest.TestCase):
                 t.join(timeout=5.0)
             self.assertEqual(int(counter_p.read_text(encoding="utf-8")), 60)
 
+    def test_concurrent_atomic_write_json_has_no_temp_collisions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "shared.json"
+            errors: list[BaseException] = []
+
+            def writer(idx: int) -> None:
+                try:
+                    for step in range(50):
+                        atomic_write_json(target, {"writer": idx, "step": step}, fsync=False)
+                except BaseException as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10.0)
+            self.assertEqual(errors, [])
+            self.assertIsInstance(json.loads(target.read_text(encoding="utf-8")), dict)
+
 
 class TestHashing(unittest.TestCase):
     def test_streaming_hash_cache_and_content_fingerprint(self) -> None:
@@ -194,6 +215,19 @@ class TestHoldoutLedger(unittest.TestCase):
             prom_doc = reset_holdout_candidates_on_promotion(ledger_p, "model-v2")
             self.assertEqual(prom_doc["holdout_candidates_tested_since_promotion"], 0)
             self.assertEqual(prom_doc["last_promoted_target"], "model-v2")
+
+            # Fixed ceiling rejects >2 and non-int strings with ValueError, and preserves stricter stored limit.
+            for bad in (1000, "x", True, 0):
+                with self.assertRaises(ValueError):
+                    load_holdout_ledger(ledger_p, max_holdout_candidates=bad)  # type: ignore[arg-type]
+                with self.assertRaises(ValueError):
+                    record_holdout_candidate_test(ledger_p, "c-bad", max_holdout_candidates=bad)  # type: ignore[arg-type]
+            strict_p = Path(td) / "strict_ledger.json"
+            strict_p.write_text(json.dumps({"max_holdout_candidates": 1}), encoding="utf-8")
+            self.assertEqual(load_holdout_ledger(strict_p, max_holdout_candidates=2)["max_holdout_candidates"], 1)
+            record_holdout_candidate_test(strict_p, "only-one", max_holdout_candidates=2)
+            with self.assertRaises(RuntimeError):
+                record_holdout_candidate_test(strict_p, "too-many", max_holdout_candidates=2)
 
 
 class TestSimMemory(unittest.TestCase):
@@ -293,6 +327,23 @@ class TestStats(unittest.TestCase):
         self.assertGreater(cs["lcb"], 0.0)
         self.assertLessEqual(cs["ucb"], 1.0)
 
+        # L1: large-sample exact McNemar runs in log-space without OverflowError.
+        big_p = mcnemar_exact_p(600, 500)
+        self.assertGreater(big_p, 0.0)
+        self.assertLess(big_p, 0.01)
+
+        # M4: non-finite values fail closed across floors, bias bands, and confidence sequences.
+        nan_floor = check_gen0_metric_floors(
+            {"hit3": float("nan")}, {"hit3": 75.0}, (("hit3", "hit3", 2.0, "session hit@3"),)
+        )
+        self.assertEqual(len(nan_floor), 1)
+        inf_band = check_gen0_bias_band(
+            {"fg_high": float("inf")}, {"fg_high": 0.2}, keys=("fg_high",), max_drift=0.5
+        )
+        self.assertEqual(len(inf_band), 1)
+        with self.assertRaises(ValueError):
+            confidence_sequence_bounds([float("nan"), 0.5])
+
 
 class TestCalibration(unittest.TestCase):
     def test_replay_floor_flock_swap_and_drift_skip_rollback(self) -> None:
@@ -369,6 +420,27 @@ class TestCalibration(unittest.TestCase):
             self.assertFalse(drifted["rolled_back"])
             self.assertTrue(drifted["model_drifted"])
             self.assertEqual(sidecar_p.read_text(encoding="utf-8"), "eof_threshold=0.7700\n")
+
+            # M5: rollback restores non-UTF-8 bytes and original permissions without decoding.
+            raw_sidecar = b"\x80\xff\xfe\x00binary-sidecar"
+            sidecar_p.write_bytes(raw_sidecar)
+            os.chmod(sidecar_p, 0o600)
+            sha_v2 = sha256_file(model_p)
+            rb_bin = atomic_swap_with_rollback(
+                model_path=model_p,
+                sidecar_path=sidecar_p,
+                expected_model_sha256=sha_v2,
+                new_sidecar_text="eof_threshold=0.5500\n",
+                smoke_fn=lambda **_kw: False,
+            )
+            self.assertTrue(rb_bin["rolled_back"])
+            self.assertEqual(sidecar_p.read_bytes(), raw_sidecar)
+            self.assertEqual(stat.S_IMODE(sidecar_p.stat().st_mode), 0o600)
+
+            with self.assertRaises(ValueError):
+                refine_threshold_continuous([float("nan"), 0.5], [0.2])
+            with self.assertRaises(ValueError):
+                refine_2d_continuous([(0.8, float("inf"))], [(0.2, 1.0)])
 
     def test_continuous_1d_and_2d_fenwick_match_brute_force(self) -> None:
         res_1d = refine_threshold_continuous([0.512, 0.518, 0.72], [0.501, 0.505], target_fp=0)
@@ -491,6 +563,34 @@ class TestAuditor(unittest.TestCase):
             self.assertEqual(pass_rcpt["measurements"]["moduleCount"], 4)
             self.assertEqual(out_p, ev_dir / "rsi.json")
             self.assertTrue(out_p.is_file())
+
+            # M1: missing playbook with a failing test must emit fail, never unproven.
+            (root / "test_fail.py").write_text(
+                "import unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_bad(self): self.assertEqual(1, 2)\n",
+                encoding="utf-8",
+            )
+            fail_no_pb = collect_rsi_evidence(
+                root,
+                playbook_bin="",
+                tree="deadbeef",
+                test_files=["test_fail.py"],
+            )
+            self.assertEqual(fail_no_pb["status"], "fail")
+
+            # L5: corrupt rsi.json produces a fail receipt instead of crashing.
+            bad_manifest = root / "bad_rsi.json"
+            bad_manifest.write_text("{not-json", encoding="utf-8")
+            bad_rcpt = collect_rsi_evidence(
+                root,
+                manifest_rel="bad_rsi.json",
+                playbook_bin=str(fake_pb),
+                tree="deadbeef",
+                test_files=[],
+            )
+            self.assertEqual(bad_rcpt["status"], "fail")
+            self.assertTrue(any(c["name"] == "manifest" for c in bad_rcpt["checks"]))
 
 
 if __name__ == "__main__":

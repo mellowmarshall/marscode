@@ -9,6 +9,7 @@ from typing import Any
 from .locks_and_io import acquire_flock, atomic_write_json, backup_corrupt_file, utc_now_iso
 
 HOLDOUT_LEDGER_SCHEMA = "marscode-holdout-ledger/v1"
+DEFAULT_MAX_HOLDOUT_CEILING = 2
 _MAX_HISTORY_ITEMS = 50
 
 
@@ -61,6 +62,11 @@ def _normalize_ledger(
         if isinstance(tested_raw, int) and not isinstance(tested_raw, bool)
         else 0
     )
+    stored_raw = raw.get("max_holdout_candidates")
+    if isinstance(stored_raw, int) and not isinstance(stored_raw, bool) and stored_raw >= 1:
+        effective_limit = min(stored_raw, max_holdout_candidates)
+    else:
+        effective_limit = max_holdout_candidates
     out: dict[str, Any] = {
         "schema": schema,
         "holdout_generation": gen,
@@ -70,7 +76,7 @@ def _normalize_ledger(
         "test_query_hashes": query_hashes,
         "test_turn_hashes": turn_hashes,
         "holdout_candidates_tested_since_promotion": tested,
-        "max_holdout_candidates": max_holdout_candidates,
+        "max_holdout_candidates": effective_limit,
         "tested_cycle_ids": [str(x) for x in raw.get("tested_cycle_ids", []) if str(x).strip()],
         "reset_history": [x for x in raw.get("reset_history", []) if isinstance(x, dict)],
         "updated_at": str(raw.get("updated_at", "")),
@@ -106,10 +112,11 @@ def load_holdout_ledger(
     path: Path,
     *,
     max_holdout_candidates: int = 2,
+    max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING,
     schema: str = HOLDOUT_LEDGER_SCHEMA,
 ) -> dict[str, Any]:
     """Load the holdout ledger under flock, backing up corrupt JSON instead of crashing."""
-    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max(2, max_holdout_candidates))
+    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max_ceiling)
     if not path.is_file():
         return _empty_ledger(max_holdout_candidates=limit, schema=schema)
     with acquire_flock(_lock_path(path)):
@@ -123,10 +130,11 @@ def update_holdout_ledger(
     turn_hashes: set[str] | None = None,
     *,
     max_holdout_candidates: int = 2,
+    max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING,
     schema: str = HOLDOUT_LEDGER_SCHEMA,
 ) -> dict[str, Any]:
     """Append holdout session IDs, query hashes, and optional turn hashes atomically."""
-    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max(2, max_holdout_candidates))
+    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max_ceiling)
     with acquire_flock(_lock_path(path)):
         ledger = _load_unlocked(path, max_holdout_candidates=limit, schema=schema)
         ledger["test_session_ids"] = sorted(
@@ -139,7 +147,7 @@ def update_holdout_ledger(
             ledger["test_turn_hashes"] = sorted(
                 set(ledger["test_turn_hashes"]) | {h for h in turn_hashes if h}
             )
-        ledger["max_holdout_candidates"] = limit
+        ledger["max_holdout_candidates"] = min(int(ledger["max_holdout_candidates"]), limit)
         ledger["updated_at"] = utc_now_iso()
         atomic_write_json(path, ledger)
         return ledger
@@ -148,12 +156,15 @@ def update_holdout_ledger(
 def can_test_holdout_candidate(
     path: Path,
     max_holdout_candidates: int = 2,
+    *,
+    max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING,
 ) -> tuple[bool, dict[str, Any]]:
     """Return `(allowed, ledger)` without mutating the holdout ledger."""
-    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max(2, max_holdout_candidates))
-    ledger = load_holdout_ledger(path, max_holdout_candidates=limit)
+    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max_ceiling)
+    ledger = load_holdout_ledger(path, max_holdout_candidates=limit, max_ceiling=max_ceiling)
+    eff_limit = int(ledger["max_holdout_candidates"])
     tested = int(ledger["holdout_candidates_tested_since_promotion"])
-    return tested < limit, ledger
+    return tested < eff_limit, ledger
 
 
 def record_holdout_candidate_test(
@@ -161,15 +172,17 @@ def record_holdout_candidate_test(
     cycle_id: str,
     *,
     max_holdout_candidates: int = 2,
+    max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING,
 ) -> dict[str, Any]:
     """Record one holdout evaluation attempt or raise `RuntimeError` if budget is exhausted."""
-    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max(2, max_holdout_candidates))
+    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max_ceiling)
     with acquire_flock(_lock_path(path)):
         ledger = _load_unlocked(path, max_holdout_candidates=limit, schema=HOLDOUT_LEDGER_SCHEMA)
+        eff_limit = int(ledger["max_holdout_candidates"])
         tested = int(ledger["holdout_candidates_tested_since_promotion"])
-        if tested >= limit:
+        if tested >= eff_limit:
             raise RuntimeError(
-                f"holdout candidate budget exhausted ({tested}/{limit}); promote or reset first"
+                f"holdout candidate budget exhausted ({tested}/{eff_limit}); promote or reset first"
             )
         ledger["holdout_candidates_tested_since_promotion"] = tested + 1
         ledger["tested_cycle_ids"] = [*ledger["tested_cycle_ids"], cycle_id][-_MAX_HISTORY_ITEMS:]
@@ -183,9 +196,10 @@ def reset_holdout_candidates_on_promotion(
     promoted_target: str,
     *,
     max_holdout_candidates: int = 2,
+    max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING,
 ) -> dict[str, Any]:
     """Reset candidate exposure count after a verified promotion."""
-    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max(2, max_holdout_candidates))
+    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max_ceiling)
     with acquire_flock(_lock_path(path)):
         ledger = _load_unlocked(path, max_holdout_candidates=limit, schema=HOLDOUT_LEDGER_SCHEMA)
         ledger["holdout_candidates_tested_since_promotion"] = 0
@@ -201,6 +215,7 @@ def reset_holdout_budget(
     reason: str,
     *,
     max_holdout_candidates: int = 2,
+    max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING,
     action: str = "manual_reset",
     increment_generation: bool = False,
 ) -> dict[str, Any]:
@@ -208,7 +223,7 @@ def reset_holdout_budget(
     clean_reason = reason.strip()
     if not clean_reason:
         raise ValueError("holdout budget reset reason must be non-empty")
-    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max(2, max_holdout_candidates))
+    limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max_ceiling)
     with acquire_flock(_lock_path(path)):
         ledger = _load_unlocked(path, max_holdout_candidates=limit, schema=HOLDOUT_LEDGER_SCHEMA)
         entry = {

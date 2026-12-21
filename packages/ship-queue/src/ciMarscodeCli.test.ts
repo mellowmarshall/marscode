@@ -333,6 +333,16 @@ describe("ci-marscode-cli.sh design scan", () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("ci-marscode-cli.sh: warning: skipped marscode_rsi: kept");
     expect(NodeFS.readFileSync(NodePath.join(rsiTarget, "keep.txt"), "utf8")).toBe("mine\n");
+
+    // An unmanaged symlink pointing outside .releases is also left untouched.
+    const devCheckout = NodePath.join(tmp, "dev-marscode-rsi");
+    NodeFS.mkdirSync(devCheckout, { recursive: true });
+    NodeFS.rmSync(rsiTarget, { recursive: true, force: true });
+    NodeFS.symlinkSync(devCheckout, rsiTarget);
+    r = installer("playbook");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain("ci-marscode-cli.sh: warning: skipped marscode_rsi: kept");
+    expect(NodeFS.readlinkSync(rsiTarget)).toBe(devCheckout);
   });
 });
 

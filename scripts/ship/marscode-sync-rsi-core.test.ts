@@ -88,4 +88,20 @@ describe("marscode-sync rsi-core install", () => {
     expect(warnings[0]).toContain("unmanaged entry");
     expect(NodeFS.readFileSync(NodePath.join(target, "keep.txt"), "utf8")).toBe("user-owned\n");
   });
+
+  it("refuses to replace an unmanaged symlink pointing outside .releases", () => {
+    const devCheckout = NodePath.join(tmp, "dev-checkout");
+    NodeFS.mkdirSync(devCheckout, { recursive: true });
+    NodeFS.mkdirSync(libRoot, { recursive: true });
+    const target = NodePath.join(libRoot, RSI_CORE_PKG);
+    NodeFS.symlinkSync(devCheckout, target);
+    const res = installRsiCore(srcDir, {
+      libRoot,
+      log: (m) => logs.push(m),
+      warn: (m) => warnings.push(m),
+    });
+    expect(res).toBe("kept");
+    expect(NodeFS.readlinkSync(target)).toBe(devCheckout);
+    expect(warnings[0]).toContain("unmanaged entry");
+  });
 });

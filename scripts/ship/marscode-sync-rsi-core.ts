@@ -54,14 +54,41 @@ function samePackageContents(srcDir: string, dstDir: string): boolean {
   return true;
 }
 
-function isUnmanagedTarget(target: string): boolean {
+function isManagedSymlink(target: string, releasesDir: string): boolean {
+  let rawLink: string;
+  try {
+    rawLink = NodeFS.readlinkSync(target);
+  } catch {
+    return false;
+  }
+  const absLink = NodePath.resolve(NodePath.dirname(target), rawLink);
+  let realReleases: string;
+  try {
+    realReleases = NodeFS.realpathSync(releasesDir);
+  } catch {
+    realReleases = NodePath.resolve(releasesDir);
+  }
+  let resolvedLink = absLink;
+  try {
+    resolvedLink = NodeFS.realpathSync(absLink);
+  } catch {
+    // Dangling link: compare resolved parent path against releasesDir.
+    resolvedLink = absLink;
+  }
+  return (
+    resolvedLink.startsWith(`${realReleases}${NodePath.sep}`) ||
+    absLink.startsWith(`${NodePath.resolve(releasesDir)}${NodePath.sep}`)
+  );
+}
+
+function isUnmanagedTarget(target: string, releasesDir: string): boolean {
   let st: NodeFS.Stats;
   try {
     st = NodeFS.lstatSync(target);
   } catch {
     return false;
   }
-  if (st.isSymbolicLink()) return false;
+  if (st.isSymbolicLink()) return !isManagedSymlink(target, releasesDir);
   if (st.isDirectory()) {
     return !NodeFS.existsSync(NodePath.join(target, RSI_CORE_MARKER));
   }
@@ -112,7 +139,8 @@ export function installRsiCore(
     throw new Error(`marscode-sync: missing ${RSI_CORE_PKG}/__init__.py in ${srcDir}`);
   }
   const target = NodePath.join(opts.libRoot, RSI_CORE_PKG);
-  if (isUnmanagedTarget(target)) {
+  const releasesDir = NodePath.join(opts.libRoot, ".releases");
+  if (isUnmanagedTarget(target, releasesDir)) {
     opts.warn(
       `marscode-sync: warning: skipped ${RSI_CORE_PKG}: kept ${target} (unmanaged entry, not installed by marscode-sync); remove it to let marscode-sync install ${RSI_CORE_PKG}.`,
     );
@@ -120,7 +148,6 @@ export function installRsiCore(
   }
   if (samePackageContents(srcDir, target)) return "current";
 
-  const releasesDir = NodePath.join(opts.libRoot, ".releases");
   NodeFS.mkdirSync(releasesDir, { recursive: true });
   const stage = NodePath.join(releasesDir, `${RSI_CORE_PKG}.${process.pid}.${Date.now()}`);
   const linkTmp = NodePath.join(opts.libRoot, `.${RSI_CORE_PKG}.link.${process.pid}`);
@@ -136,7 +163,7 @@ export function installRsiCore(
       if (!existing.isSymbolicLink() && existing.isDirectory()) {
         NodeFS.renameSync(
           target,
-          NodePath.join(releasesDir, `${RSI_CORE_PKG}.legacy.${process.pid}`),
+          NodePath.join(releasesDir, `${RSI_CORE_PKG}.legacy.${process.pid}.${Date.now()}`),
         );
       }
     } catch {

@@ -24,6 +24,7 @@ from .hashing import (
     sha256_file,
 )
 from .holdout_ledger import (
+    DEFAULT_MAX_HOLDOUT_CEILING,
     HOLDOUT_LEDGER_SCHEMA,
     can_test_holdout_candidate,
     load_holdout_ledger,
@@ -37,6 +38,7 @@ from .locks_and_io import (
     acquire_flock,
     atomic_copy_file,
     atomic_symlink,
+    atomic_write_bytes,
     atomic_write_json,
     atomic_write_text,
     backup_corrupt_file,
@@ -69,6 +71,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "CALIBRATION_REPLAY_MIN",
+    "DEFAULT_MAX_HOLDOUT_CEILING",
     "DEFAULT_SIM_MEMORY_FILENAME",
     "EVIDENCE_SCHEMA",
     "HOLDOUT_LEDGER_SCHEMA",
@@ -80,6 +83,7 @@ __all__ = [
     "atomic_copy_file",
     "atomic_symlink",
     "atomic_swap_with_rollback",
+    "atomic_write_bytes",
     "atomic_write_json",
     "atomic_write_text",
     "backup_corrupt_file",
