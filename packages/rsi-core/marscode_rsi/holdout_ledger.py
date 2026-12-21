@@ -21,10 +21,18 @@ def _lock_path(path: Path) -> Path:
     return path.parent / f".{path.name}.lock"
 
 
-def validate_max_holdout_candidates(value: Any, *, max_ceiling: int = 2) -> int:
-    """Validate holdout candidate limit as a strict non-bool int in `[1, max_ceiling]`."""
-    if isinstance(max_ceiling, bool) or not isinstance(max_ceiling, int) or max_ceiling < 1:
-        raise ValueError(f"max_ceiling must be int >= 1, got {max_ceiling!r}")
+def validate_max_holdout_candidates(
+    value: Any, *, max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING
+) -> int:
+    """Validate holdout candidate limit as a strict non-bool int in `[1, max_ceiling]` (<= 2)."""
+    if (
+        isinstance(max_ceiling, bool)
+        or not isinstance(max_ceiling, int)
+        or not (1 <= max_ceiling <= DEFAULT_MAX_HOLDOUT_CEILING)
+    ):
+        raise ValueError(
+            f"max_ceiling must be int in [1, {DEFAULT_MAX_HOLDOUT_CEILING}], got {max_ceiling!r}"
+        )
     if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= max_ceiling):
         raise ValueError(
             f"max_holdout_candidates must be an int in [1, {max_ceiling}], got {value!r}"
@@ -129,7 +137,9 @@ def _load_unlocked(
     max_holdout_candidates: int,
     schema: str,
 ) -> dict[str, Any]:
-    if not path.exists() and not path.is_symlink():
+    if path.is_symlink():
+        raise HoldoutLedgerError(f"holdout ledger path must not be a symlink: {path}")
+    if not path.exists():
         return _empty_ledger(max_holdout_candidates=max_holdout_candidates, schema=schema)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -149,9 +159,11 @@ def load_holdout_ledger(
     max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING,
     schema: str = HOLDOUT_LEDGER_SCHEMA,
 ) -> dict[str, Any]:
-    """Load the holdout ledger under flock, failing closed on corrupt or unreadable state."""
+    """Load the holdout ledger under flock, failing closed on symlinks or corrupt state."""
     limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max_ceiling)
-    if not path.exists() and not path.is_symlink():
+    if path.is_symlink():
+        raise HoldoutLedgerError(f"holdout ledger path must not be a symlink: {path}")
+    if not path.exists():
         return _empty_ledger(max_holdout_candidates=limit, schema=schema)
     with acquire_flock(_lock_path(path)):
         return _load_unlocked(path, max_holdout_candidates=limit, schema=schema)

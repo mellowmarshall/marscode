@@ -5,13 +5,21 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 import heapq
 import json
+import os
 from pathlib import Path
 from typing import Any
 
-from .locks_and_io import acquire_flock, atomic_write_json, backup_corrupt_file, utc_now_iso
+from .locks_and_io import (
+    acquire_flock,
+    atomic_write_json,
+    backup_corrupt_file,
+    fsync_dir,
+    utc_now_iso,
+)
 
 SIM_REQUIRED_KEYS: tuple[str, ...] = (
     "problem_id",
+    "edit",
     "pre_predicted",
     "post_fixed",
     "missed",
@@ -23,6 +31,35 @@ MAX_ATTEMPTS_PER_PROBLEM = 25
 MAX_PROBLEM_GROUPS = 256
 _MAX_REASONS = 8
 _MAX_REASON_CHARS = 240
+
+
+def sim_archive_path(path: Path) -> Path:
+    """Return the durable append-only JSONL archive path paired with `sim_memory.json`."""
+    return path.with_name(f"{path.stem}.archive.jsonl")
+
+
+def _append_archive_rows(
+    archive_path: Path,
+    rows: Sequence[dict[str, Any]],
+    *,
+    evicted_reason: str,
+    archived_at_utc: str,
+) -> int:
+    if not rows:
+        return 0
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    with archive_path.open("a", encoding="utf-8") as fh:
+        for row in rows:
+            record = {
+                "archived_at_utc": archived_at_utc,
+                "evicted_reason": evicted_reason,
+                "entry": row,
+            }
+            fh.write(json.dumps(record, sort_keys=True) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    fsync_dir(archive_path.parent)
+    return len(rows)
 
 
 def _lock_path(path: Path) -> Path:
@@ -78,6 +115,7 @@ def record_sim_attempt(
     post_fixed: bool,
     missed: bool,
     failure_tag: str,
+    edit: Any = None,
     forced: bool = False,
     candidate_name: str | None = None,
     reasons: Sequence[str] = (),
@@ -86,7 +124,7 @@ def record_sim_attempt(
     max_per_problem: int = MAX_ATTEMPTS_PER_PROBLEM,
     max_problem_groups: int = MAX_PROBLEM_GROUPS,
 ) -> dict[str, Any]:
-    """Append one bounded attempt entry under a bounded set of problem groups atomically."""
+    """Append one bounded attempt entry, archiving evicted attempts durably before trimming."""
     pid = str(problem_id or "").strip()
     if not pid:
         raise ValueError("problem_id must be a non-empty string")
@@ -100,10 +138,15 @@ def record_sim_attempt(
         raise ValueError(f"max_problem_groups must be int >= 1, got {max_problem_groups!r}")
 
     reason_list = [str(r)[:_MAX_REASON_CHARS] for r in reasons if str(r).strip()][:_MAX_REASONS]
+    resolved_edit = (
+        edit if edit is not None else str(candidate_name or status or "no_op")[:_MAX_REASON_CHARS]
+    )
+    ts_utc = timestamp_utc or utc_now_iso()
     entry: dict[str, Any] = {
         "problem_id": pid,
         "cycle_id": str(cycle_id),
         "status": str(status),
+        "edit": resolved_edit,
         "pre_predicted": pre_predicted,
         "post_fixed": bool(post_fixed),
         "missed": bool(missed),
@@ -113,15 +156,24 @@ def record_sim_attempt(
         "candidate_name": str(candidate_name) if candidate_name else None,
         "reasons": reason_list,
         "metrics": dict(metrics or {}),
-        "timestamp_utc": timestamp_utc or utc_now_iso(),
+        "timestamp_utc": ts_utc,
     }
+    archive_p = sim_archive_path(path)
     with acquire_flock(_lock_path(path)):
         doc = _load_unlocked(path)
         problems: dict[str, list[dict[str, Any]]] = doc["problems"]
         raw_bucket = problems.get(pid)
         bucket = list(raw_bucket) if isinstance(raw_bucket, list) else []
         bucket.append(entry)
+        archived_total = 0
         if len(bucket) > max_per_problem:
+            evicted_rows = [r for r in bucket[:-max_per_problem] if isinstance(r, dict)]
+            archived_total += _append_archive_rows(
+                archive_p,
+                evicted_rows,
+                evicted_reason="per_problem_cap",
+                archived_at_utc=ts_utc,
+            )
             bucket = bucket[-max_per_problem:]
         problems[pid] = bucket
         if len(problems) > max_problem_groups:
@@ -134,9 +186,32 @@ def record_sim_attempt(
                 if keep_others > 0
                 else []
             )
+            kept_keys = {pid, *(k for _, k in kept)}
+            evicted_group_rows = [
+                row
+                for k, b in problems.items()
+                if k not in kept_keys and isinstance(b, list)
+                for row in b
+                if isinstance(row, dict)
+            ]
+            archived_total += _append_archive_rows(
+                archive_p,
+                evicted_group_rows,
+                evicted_reason="problem_group_cap",
+                archived_at_utc=ts_utc,
+            )
             doc["problems"] = {pid: bucket, **{k: problems[k] for _, k in kept}}
+        if archived_total > 0:
+            doc["archive_path"] = archive_p.name
+            prev_archived = doc.get("archived_count", 0)
+            prev_count = (
+                prev_archived
+                if isinstance(prev_archived, int) and not isinstance(prev_archived, bool)
+                else 0
+            )
+            doc["archived_count"] = prev_count + archived_total
         doc["schema_version"] = 1
-        doc["updated_at_utc"] = entry["timestamp_utc"]
+        doc["updated_at_utc"] = ts_utc
         atomic_write_json(path, doc)
     return entry
 

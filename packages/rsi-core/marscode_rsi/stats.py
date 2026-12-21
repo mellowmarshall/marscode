@@ -105,13 +105,18 @@ def check_gen0_bias_band(
     keys: Sequence[str],
     max_drift: float,
 ) -> list[str]:
-    """Return violation strings for any threshold key drifting beyond `max_drift` from `ref_bias`."""
-    if not isinstance(fitted_thresholds, Mapping) or not isinstance(ref_bias, Mapping):
-        return []
+    """Return violation strings for any missing or drifting threshold key relative to `ref_bias`."""
     limit = validate_finite_float(max_drift, "max_drift", lo=0.0)
+    if not keys:
+        return ["gen0 bias clamp violated: no threshold keys declared"]
+    if not isinstance(fitted_thresholds, Mapping) or not isinstance(ref_bias, Mapping):
+        return ["gen0 bias clamp violated: missing candidate or gen0 reference bias mapping"]
     reasons: list[str] = []
     for key in keys:
         if key not in ref_bias or key not in fitted_thresholds:
+            reasons.append(
+                f"gen0 bias clamp violated for {key}: missing candidate or gen0 reference value"
+            )
             continue
         cur = fitted_thresholds[key]
         ref = ref_bias[key]
@@ -138,15 +143,33 @@ def check_gen0_metric_floors(
     anchor_metrics: Mapping[str, Any] | None,
     floors: Sequence[tuple[str, str, float, str]],
 ) -> list[str]:
-    """Check `(cand_key, anchor_key, max_drop, label)` cumulative floors against an anchor."""
+    """Check `(cand_key, anchor_key, max_drop, label)` cumulative floors, failing closed on gaps."""
+    if not floors:
+        return ["gen0 anchor floor violated: no metric floors declared"]
     if not isinstance(candidate_metrics, Mapping) or not isinstance(anchor_metrics, Mapping):
-        return []
+        return ["gen0 anchor floor violated: missing candidate or gen0 anchor metrics mapping"]
     reasons: list[str] = []
     for cand_key, anchor_key, max_drop, label in floors:
-        raw_cand = candidate_metrics.get(cand_key)
-        raw_anchor = anchor_metrics.get(anchor_key)
-        if raw_cand is None or raw_anchor is None:
+        if (
+            cand_key not in candidate_metrics
+            or anchor_key not in anchor_metrics
+            or candidate_metrics.get(cand_key) is None
+            or anchor_metrics.get(anchor_key) is None
+        ):
+            reasons.append(
+                f"gen0 anchor floor violated: {label} missing candidate or anchor metric"
+            )
             continue
+        if (
+            isinstance(max_drop, bool)
+            or not isinstance(max_drop, (int, float))
+            or not math.isfinite(float(max_drop))
+            or float(max_drop) < 0.0
+        ):
+            reasons.append(f"gen0 anchor floor violated: {label} invalid max_drop {max_drop!r}")
+            continue
+        raw_cand = candidate_metrics[cand_key]
+        raw_anchor = anchor_metrics[anchor_key]
         if (
             isinstance(raw_cand, bool)
             or isinstance(raw_anchor, bool)

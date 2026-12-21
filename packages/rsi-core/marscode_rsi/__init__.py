@@ -54,6 +54,7 @@ from .sim_memory import (
     load_sim_memory,
     query_top_k,
     record_sim_attempt,
+    sim_archive_path,
     summarize_problem_counts,
     summarize_sim_memory,
 )
@@ -118,6 +119,7 @@ __all__ = [
     "sequential_e_value",
     "sha256_bytes",
     "sha256_file",
+    "sim_archive_path",
     "summarize_problem_counts",
     "summarize_sim_memory",
     "update_holdout_ledger",

@@ -117,6 +117,16 @@ def atomic_swap_with_rollback(
                 model_drifted = True
                 smoke_ok = False
                 smoke_detail = {"passed": False, "error": "model_sha256 drifted during live smoke"}
+            else:
+                post_sidecar_sha = (
+                    _bytes_sha256(sidecar_path.read_bytes()) if sidecar_path.is_file() else None
+                )
+                if smoke_ok and post_sidecar_sha != new_sha:
+                    smoke_ok = False
+                    smoke_detail = {
+                        "passed": False,
+                        "error": "sidecar_sha256 changed externally during live smoke",
+                    }
         except Exception as exc:
             smoke_ok = False
             smoke_detail = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}

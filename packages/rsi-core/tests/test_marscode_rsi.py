@@ -60,6 +60,7 @@ from marscode_rsi.sim_memory import (
     load_sim_memory,
     query_top_k,
     record_sim_attempt,
+    sim_archive_path,
     summarize_problem_counts,
     summarize_sim_memory,
 )
@@ -333,6 +334,26 @@ class TestHoldoutLedger(unittest.TestCase):
             with self.assertRaises(HoldoutLedgerError):
                 load_holdout_ledger(custom_p)
 
+            # L2 ceiling cannot exceed DEFAULT_MAX_HOLDOUT_CEILING (2) even if caller raises max_ceiling.
+            with self.assertRaises(ValueError):
+                validate_max_holdout_candidates(3, max_ceiling=5)
+            with self.assertRaises(ValueError):
+                load_holdout_ledger(strict_p, max_holdout_candidates=3, max_ceiling=5)
+
+            # Valid symlinks must fail closed to prevent split-brain exposure counters.
+            link_p = Path(td) / "ledger_link.json"
+            link_p.symlink_to(strict_p)
+            for fn in (
+                lambda: load_holdout_ledger(link_p),
+                lambda: can_test_holdout_candidate(link_p),
+                lambda: record_holdout_candidate_test(link_p, "sym-cycle"),
+                lambda: update_holdout_ledger(link_p, {"s-sym"}, {"q-sym"}),
+            ):
+                with self.assertRaises(HoldoutLedgerError):
+                    fn()
+            self.assertTrue(link_p.is_symlink())
+            self.assertTrue(strict_p.is_file())
+
 
 class TestSimMemory(unittest.TestCase):
     def test_record_corrupt_recovery_query_and_summaries(self) -> None:
@@ -418,6 +439,42 @@ class TestSimMemory(unittest.TestCase):
             bounded_doc = load_sim_memory(bounded_p)
             self.assertEqual(sorted(bounded_doc["problems"].keys()), ["p-mid", "p-new"])
             self.assertEqual([r["cycle_id"] for r in query_top_k(bounded_p, k=2)], ["c12", "c11"])
+            self.assertEqual(bounded_doc["archived_count"], 1)
+            arch_p = sim_archive_path(bounded_p)
+            arch_rows = [json.loads(line) for line in arch_p.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(arch_rows), 1)
+            self.assertEqual(arch_rows[0]["evicted_reason"], "problem_group_cap")
+            self.assertEqual(arch_rows[0]["entry"]["cycle_id"], "c10")
+            self.assertIn("edit", arch_rows[0]["entry"])
+
+            # Per-problem eviction archives dropped attempts with explicit edit metadata intact.
+            per_prob_p = Path(td) / "sim_per_prob.json"
+            for idx, cid in enumerate(("a1", "a2", "a3"), start=1):
+                record_sim_attempt(
+                    per_prob_p,
+                    cycle_id=cid,
+                    problem_id="p-cap",
+                    status="rejected",
+                    accepted=False,
+                    pre_predicted=True,
+                    post_fixed=False,
+                    missed=True,
+                    failure_tag="drift",
+                    edit={"kind": "calib", "step": idx},
+                    reasons=[f"reason-{idx}"],
+                    max_per_problem=2,
+                )
+            pp_doc = load_sim_memory(per_prob_p)
+            self.assertEqual([r["cycle_id"] for r in pp_doc["problems"]["p-cap"]], ["a2", "a3"])
+            self.assertEqual(pp_doc["archived_count"], 1)
+            pp_arch = [
+                json.loads(line)
+                for line in sim_archive_path(per_prob_p).read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(pp_arch[0]["evicted_reason"], "per_problem_cap")
+            self.assertEqual(pp_arch[0]["entry"]["cycle_id"], "a1")
+            self.assertEqual(pp_arch[0]["entry"]["edit"], {"kind": "calib", "step": 1})
+            self.assertEqual(pp_arch[0]["entry"]["reasons"], ["reason-1"])
             with self.assertRaises(ValueError):
                 record_sim_attempt(
                     bounded_p,
@@ -479,6 +536,27 @@ class TestStats(unittest.TestCase):
             {"hit3": 70.0}, {"hit3": 75.0}, (("hit3", "hit3", 2.0, "session hit@3"),)
         )
         self.assertEqual(len(floor_v), 1)
+        # Missing mappings, empty specs, missing keys, and invalid max_drop fail closed.
+        self.assertTrue(check_gen0_bias_band(None, {"fg_high": 0.2}, keys=("fg_high",), max_drift=0.5))
+        self.assertTrue(check_gen0_bias_band({"fg_high": 0.2}, {"fg_high": 0.2}, keys=(), max_drift=0.5))
+        self.assertTrue(check_gen0_bias_band({}, {"fg_high": 0.2}, keys=("fg_high",), max_drift=0.5))
+        self.assertTrue(
+            check_gen0_metric_floors(None, {"hit3": 75.0}, (("hit3", "hit3", 2.0, "session hit@3"),))
+        )
+        self.assertTrue(check_gen0_metric_floors({"hit3": 75.0}, {"hit3": 75.0}, ()))
+        self.assertTrue(
+            check_gen0_metric_floors({}, {"hit3": 75.0}, (("hit3", "hit3", 2.0, "session hit@3"),))
+        )
+        self.assertTrue(
+            check_gen0_metric_floors(
+                {"hit3": 75.0}, {"hit3": 75.0}, (("hit3", "hit3", -1.0, "session hit@3"),)
+            )
+        )
+        self.assertTrue(
+            check_gen0_metric_floors(
+                {"hit3": 75.0}, {"hit3": 75.0}, (("hit3", "hit3", float("nan"), "session hit@3"),)
+            )
+        )
 
         ev = sequential_e_value([1.0] * 14, p0=0.5, lamb=0.5, alpha=0.05)
         self.assertTrue(ev["reject_null"])
@@ -582,6 +660,25 @@ class TestCalibration(unittest.TestCase):
             self.assertFalse(drifted["rolled_back"])
             self.assertTrue(drifted["model_drifted"])
             self.assertEqual(sidecar_p.read_text(encoding="utf-8"), "eof_threshold=0.7700\n")
+
+            # External sidecar mutation during a passing smoke test with unchanged model must not report promotion.
+            sha_v2_pre = sha256_file(model_p)
+
+            def ext_sidecar_smoke(**_kw: object) -> bool:
+                sidecar_p.write_text("eof_threshold=0.8800\n", encoding="utf-8")
+                return True
+
+            ext_res = atomic_swap_with_rollback(
+                model_path=model_p,
+                sidecar_path=sidecar_p,
+                expected_model_sha256=sha_v2_pre,
+                new_sidecar_text="eof_threshold=0.6300\n",
+                smoke_fn=ext_sidecar_smoke,
+            )
+            self.assertFalse(ext_res["promoted"])
+            self.assertFalse(ext_res["rolled_back"])
+            self.assertFalse(ext_res["model_drifted"])
+            self.assertEqual(sidecar_p.read_text(encoding="utf-8"), "eof_threshold=0.8800\n")
 
             # M5: rollback restores non-UTF-8 bytes and original permissions without decoding.
             raw_sidecar = b"\x80\xff\xfe\x00binary-sidecar"
