@@ -243,10 +243,12 @@ def refine_threshold_continuous(
     base_threshold: float = 0.50,
 ) -> dict[str, Any]:
     """Continuous O(N log N) midpoint threshold sweep maximizing TP within FP budget."""
+    base_th = _require_finite_score(base_threshold, "base_threshold")
     if target_fp is not None:
-        fp_cap = int(target_fp)
-    elif max_fpr is not None and pass_scores:
-        fp_cap = int(float(max_fpr) * len(pass_scores))
+        fp_cap = int(_require_finite_score(target_fp, "target_fp"))
+    elif max_fpr is not None:
+        eff_fpr = _require_finite_score(max_fpr, "max_fpr")
+        fp_cap = int(eff_fpr * len(pass_scores)) if pass_scores else 0
     else:
         fp_cap = 0
     f_sorted = sorted(_require_finite_score(s, "fail_scores[]") for s in fail_scores)
@@ -255,7 +257,7 @@ def refine_threshold_continuous(
     cands = (
         [0.0, *(0.5 * (a + b) for a, b in zip(uniq, uniq[1:])), 1.0]
         if uniq
-        else [float(base_threshold)]
+        else [base_th]
     )
     nf = len(f_sorted)
     np_ = len(p_sorted)
@@ -271,12 +273,12 @@ def refine_threshold_continuous(
         if fp > fp_cap:
             continue
         tp = nf - fi
-        key = (tp, -fp, -abs(th - float(base_threshold)), th)
+        key = (tp, -fp, -abs(th - base_th), th)
         if best is None or key > best:
             best = key
     if best is None:
         return {
-            "threshold": round(float(base_threshold), 6),
+            "threshold": round(base_th, 6),
             "tp": 0,
             "fp": np_,
             "recall": 0.0,
@@ -301,13 +303,15 @@ def refine_2d_continuous(
     default_m: float = 1.40,
 ) -> dict[str, Any]:
     """Continuous O(N log N) 2D `(p, m)` threshold sweep via Fenwick prefix sums."""
-    fp_cap = int(target_fp)
+    def_p = _require_finite_score(default_p, "default_p")
+    def_m = _require_finite_score(default_m, "default_m")
+    fp_cap = int(_require_finite_score(target_fp, "target_fp"))
     if fp_cap < 0:
-        return {"p": default_p, "m": default_m, "tp": 0, "fp": len(pass_pairs), "continuous": True}
+        return {"p": def_p, "m": def_m, "tp": 0, "fp": len(pass_pairs), "continuous": True}
     f_pts = [(_require_finite_score(p, "fail_pairs[].p"), _require_finite_score(m, "fail_pairs[].m")) for p, m in fail_pairs]
     p_pts = [(_require_finite_score(p, "pass_pairs[].p"), _require_finite_score(m, "pass_pairs[].m")) for p, m in pass_pairs]
     if not f_pts and not p_pts:
-        return {"p": default_p, "m": default_m, "tp": 0, "fp": 0, "continuous": True}
+        return {"p": def_p, "m": def_m, "tp": 0, "fp": 0, "continuous": True}
     all_m = sorted({m for _, m in f_pts} | {m for _, m in p_pts})
     m_count = len(all_m)
     m_rev_idx = {val: m_count - 1 - i for i, val in enumerate(all_m)}
@@ -320,7 +324,7 @@ def refine_2d_continuous(
     bit_fail = _FenwickTree(m_count)
     bit_pass = _FenwickTree(m_count)
     best: tuple[int, int, float, float] | None = None
-    best_pm = (default_p, default_m)
+    best_pm = (def_p, def_m)
     for p_th in sorted(by_p.keys(), reverse=True):
         f_revs, p_revs = by_p[p_th]
         for rev in f_revs:
@@ -336,7 +340,7 @@ def refine_2d_continuous(
         r_fp_hi = min(r_max, bit_pass.find_last_le(fp_min))
         m_lo = m_count - 1 - r_fp_hi
         m_hi = m_count - 1 - r_min_tp
-        pos = bisect_left(all_m, default_m, m_lo, m_hi + 1)
+        pos = bisect_left(all_m, def_m, m_lo, m_hi + 1)
         if pos <= m_lo:
             m_th = all_m[m_lo]
         elif pos > m_hi:
@@ -344,13 +348,13 @@ def refine_2d_continuous(
         else:
             cand_hi = all_m[pos]
             cand_lo = all_m[pos - 1]
-            m_th = cand_lo if abs(cand_lo - default_m) <= abs(cand_hi - default_m) else cand_hi
-        key = (tp_here, -fp_min, -abs(p_th - default_p), -abs(m_th - default_m))
+            m_th = cand_lo if abs(cand_lo - def_m) <= abs(cand_hi - def_m) else cand_hi
+        key = (tp_here, -fp_min, -abs(p_th - def_p), -abs(m_th - def_m))
         if best is None or key > best:
             best = key
             best_pm = (p_th, m_th)
     if best is None:
-        return {"p": default_p, "m": default_m, "tp": 0, "fp": len(p_pts), "continuous": True}
+        return {"p": def_p, "m": def_m, "tp": 0, "fp": len(p_pts), "continuous": True}
     tp, neg_fp, _, _ = best
     return {
         "p": round(best_pm[0], 6),

@@ -177,7 +177,8 @@ def sequential_e_value(
         raise ValueError(f"p0 must be in (0, 1), got {p0!r}")
     if not (0.0 < float(alpha) < 1.0):
         raise ValueError(f"alpha must be in (0, 1), got {alpha!r}")
-    bet = max(0.0, min(0.95 / max(float(p0), 1.0 - float(p0)), float(lamb)))
+    eff_lamb = validate_finite_float(lamb, "lamb")
+    bet = max(0.0, min(0.95 / max(float(p0), 1.0 - float(p0)), eff_lamb))
     log_e = 0.0
     for raw in outcomes:
         val = float(raw)

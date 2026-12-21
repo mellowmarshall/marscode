@@ -117,10 +117,22 @@ install_rsi_core() {
   local rsi_target="$rsi_lib/marscode_rsi"
   local rsi_marker=".marscode-rsi-managed"
   if [ -L "$rsi_target" ]; then
-    local rsi_link_dest
+    local rsi_link_dest rsi_releases_real rsi_link_real
     rsi_link_dest=$(readlink "$rsi_target" || true)
+    rsi_releases_real="$rsi_releases"
+    rsi_link_real="$rsi_link_dest"
+    if command -v realpath >/dev/null 2>&1; then
+      rsi_releases_real=$(realpath -m "$rsi_releases" 2>/dev/null || realpath "$rsi_releases" 2>/dev/null || printf '%s' "$rsi_releases")
+      rsi_link_real=$(realpath -m "$rsi_target" 2>/dev/null || realpath "$rsi_target" 2>/dev/null || printf '%s' "$rsi_link_dest")
+    fi
     case "$rsi_link_dest" in
-      "$rsi_releases"/*) ;;
+      *"/../"* | *"/.." | "../"* | "..")
+        printf 'ci-marscode-cli.sh: warning: skipped marscode_rsi: kept %s (unmanaged symlink to %s, not installed by MarsCode); remove it to let MarsCode install marscode_rsi.\n' "$rsi_target" "$rsi_link_dest"
+        return 0
+        ;;
+    esac
+    case "$rsi_link_real" in
+      "$rsi_releases_real"/* | "$rsi_releases"/*) ;;
       *)
         printf 'ci-marscode-cli.sh: warning: skipped marscode_rsi: kept %s (unmanaged symlink to %s, not installed by MarsCode); remove it to let MarsCode install marscode_rsi.\n' "$rsi_target" "$rsi_link_dest"
         return 0
@@ -143,6 +155,7 @@ install_rsi_core() {
   if [ -e "$rsi_target" ] && [ ! -L "$rsi_target" ]; then
     mv "$rsi_target" "$rsi_releases/marscode_rsi.legacy.$$.$(date +%s)"
   fi
+  rm -f "$rsi_link_tmp"
   ln -s "$rsi_stage" "$rsi_link_tmp"
   mv -T "$rsi_link_tmp" "$rsi_target" 2>/dev/null || { rm -f "$rsi_link_tmp"; ln -sfn "$rsi_stage" "$rsi_target"; }
   rsi_current=$(readlink "$rsi_target" || true)

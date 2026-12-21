@@ -216,6 +216,7 @@ def collect_rsi_evidence(
         ev = payload.get("evaluation") if isinstance(payload, dict) else None
         ev_tier = _as_strict_int(ev.get("tier", tier), tier) if isinstance(ev, dict) else None
         ev_mods = _as_strict_int(ev.get("moduleCount", 0), 0) if isinstance(ev, dict) else None
+        ev_layers = ev.get("layersVerified") if isinstance(ev, dict) else None
         if (
             rc == 0
             and isinstance(payload, dict)
@@ -224,10 +225,11 @@ def collect_rsi_evidence(
             and ev_tier in (1, 2, 3)
             and ev_mods is not None
             and ev_mods >= 0
+            and (ev_layers is None or isinstance(ev_layers, list))
         ):
             tier = int(ev_tier)
             regime = str(ev.get("regime", regime))
-            layers_verified = [str(lbl) for lbl in (ev.get("layersVerified") or [])]
+            layers_verified = [str(lbl) for lbl in (ev_layers or [])]
             anti_clean = bool(ev.get("antiPlaybookClean", False))
             module_count = int(ev_mods)
             rsi_check_ok = True
@@ -243,7 +245,24 @@ def collect_rsi_evidence(
                 }
             )
 
-    declared_tests = list(test_files) if test_files is not None else [str(x) for x in (manifest.get("tests") or [])]
+    if test_files is not None:
+        declared_tests = list(test_files)
+    else:
+        raw_tests = manifest.get("tests")
+        if raw_tests is None:
+            declared_tests = []
+        elif isinstance(raw_tests, list):
+            declared_tests = [str(x) for x in raw_tests]
+        else:
+            declared_tests = []
+            checks.append(
+                {
+                    "name": "manifest-tests",
+                    "status": "fail",
+                    "durationMs": 1,
+                    "detail": "manifest.tests must be a list",
+                }
+            )
     tests_passed = 0
     for rel in declared_tests:
         target = repo_root / rel

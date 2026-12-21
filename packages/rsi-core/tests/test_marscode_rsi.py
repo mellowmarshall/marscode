@@ -343,6 +343,9 @@ class TestStats(unittest.TestCase):
         self.assertEqual(len(inf_band), 1)
         with self.assertRaises(ValueError):
             confidence_sequence_bounds([float("nan"), 0.5])
+        # N3: non-finite lamb fails closed instead of clamping to the maximum bet.
+        with self.assertRaises(ValueError):
+            sequential_e_value([0.8], lamb=float("nan"))
 
 
 class TestCalibration(unittest.TestCase):
@@ -440,7 +443,17 @@ class TestCalibration(unittest.TestCase):
             with self.assertRaises(ValueError):
                 refine_threshold_continuous([float("nan"), 0.5], [0.2])
             with self.assertRaises(ValueError):
+                refine_threshold_continuous([0.5], [0.2], base_threshold=float("nan"))
+            with self.assertRaises(ValueError):
+                refine_threshold_continuous([0.5], [0.2], target_fp=float("inf"))  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                refine_threshold_continuous([0.5], [0.2], max_fpr=float("inf"))
+            with self.assertRaises(ValueError):
                 refine_2d_continuous([(0.8, float("inf"))], [(0.2, 1.0)])
+            with self.assertRaises(ValueError):
+                refine_2d_continuous([(0.8, 1.0)], [(0.2, 1.0)], target_fp=float("inf"))  # type: ignore[arg-type]
+            with self.assertRaises(ValueError):
+                refine_2d_continuous([(0.8, 1.0)], [(0.2, 1.0)], default_p=float("nan"))
 
     def test_continuous_1d_and_2d_fenwick_match_brute_force(self) -> None:
         res_1d = refine_threshold_continuous([0.512, 0.518, 0.72], [0.501, 0.505], target_fp=0)
@@ -591,6 +604,18 @@ class TestAuditor(unittest.TestCase):
             )
             self.assertEqual(bad_rcpt["status"], "fail")
             self.assertTrue(any(c["name"] == "manifest" for c in bad_rcpt["checks"]))
+
+            # R1: non-list manifest.tests produces a fail receipt instead of TypeError.
+            bad_tests_manifest = root / "bad_tests_rsi.json"
+            bad_tests_manifest.write_text(json.dumps({"tier": 2, "regime": "small-model", "tests": 5}), encoding="utf-8")
+            bad_tests_rcpt = collect_rsi_evidence(
+                root,
+                manifest_rel="bad_tests_rsi.json",
+                playbook_bin=str(fake_pb),
+                tree="deadbeef",
+            )
+            self.assertEqual(bad_tests_rcpt["status"], "fail")
+            self.assertTrue(any(c["name"] == "manifest-tests" for c in bad_tests_rcpt["checks"]))
 
 
 if __name__ == "__main__":
