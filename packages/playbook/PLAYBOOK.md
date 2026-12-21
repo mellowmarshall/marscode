@@ -165,3 +165,11 @@ The playbook does **not** run checks, lint source files, or scan code itself. Fo
 - **16.3 Mandatory private denylist:** Host guards and `ship-queue` enforce the host-local private denylist (`§16.3`) fail-closed before posting prose or pushing commits to public or hygiene-enforced repositories.
 - **16.4 Hygiene-enforced private repos:** Private repositories opted into hygiene enforcement (`§16.5`) run the same generic and denylist checks as public repositories while allowing their own repository slug.
 - **16.5 Text & tree choke coverage (`§16.8`):** `gh` shims, `git push` content scans, MCP PR/issue handlers, and `ship-queue` house hygiene share `@t3tools/hygiene` and fail closed on unreadable inputs or missing denylists; hygiene prose violations are Tier-1 self-fix refusals (rewrite with neutral placeholders, zero owner modals).
+
+---
+
+## 17. Recursive Self-Improvement (RSI)
+
+- **17.1 Mandatory for AI/ML/RSI repos:** Any repository containing AI/ML model training, fine-tuning, distillation, local model weights/inference, or RSI loop code must declare `contracts.rsi` in `playbook.json` with a committed `rsi.json` manifest (`marscode-rsi/v1`) and may not opt out with `{"none": ...}` without an owner waiver.
+- **17.2 Layered invariants (`L0–L7`) and Anti-Playbook:** Conform to the full specification in `RSI_PLAYBOOK.md` (fault-tolerant pinned execution and receipts, data provenance/symmetry and judge SLA, sealed holdout ledger and sequential/anchor-floor gating, `Δφ` calibration fast path before `Δθ`, interference-controlled adaptation, structured SIM + reject ledger, adaptive search, read-only governance locks, and zero banned dead knobs).
+- **17.3 Evidence:** `playbook rsi-check` passes cleanly on the committed `rsi.json` and referenced modules, and CI emits a fresh `playbook-evidence/v1` receipt at `.playbook/evidence/rsi.json` recording `tier`, `regime`, `layersVerified`, `antiPlaybookClean`, `moduleCount`, and `testsPassed`.

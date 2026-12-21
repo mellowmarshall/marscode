@@ -2,6 +2,11 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { contractSettings, loadDeclaration } from "@t3tools/playbook/declaration";
+import { detectAiWork } from "@t3tools/playbook/rsiDetect";
+import { evaluateRsiManifest } from "@t3tools/playbook/rsiEvaluate";
+import { loadRsiManifest, RSI_MANIFEST } from "@t3tools/playbook/rsiSchema";
+
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import { git, gitOut } from "./gitQueries.ts";
 import { gitNet, originDefault } from "./originHead.ts";
@@ -284,6 +289,31 @@ export async function runInitDoctor(
     if (isExecutable(steps) && (await bashSyntaxOk(run, steps))) {
       t.pass(`${SHIP_STEPS} executable and syntax valid`);
     } else t.failed(`${SHIP_STEPS} not executable or syntax invalid`);
+  }
+
+  const aiWork = detectAiWork(wt);
+  if (aiWork.hasAiWork) {
+    const decl = loadDeclaration(wt);
+    const rsiSettings = contractSettings(decl.data, "rsi");
+    const manifestRel =
+      typeof rsiSettings.file === "string" && rsiSettings.file.trim()
+        ? rsiSettings.file.trim()
+        : RSI_MANIFEST;
+    const loadedRsi = loadRsiManifest(wt, manifestRel);
+    if (loadedRsi.data === null || loadedRsi.errors.length > 0) {
+      t.failed(
+        `AI/ML/RSI work detected (${aiWork.signals.length} signal(s)) without valid ${manifestRel}: run 'playbook rsi-init' (§17)`,
+      );
+    } else {
+      const rsiEval = evaluateRsiManifest(wt, loadedRsi.data);
+      if (rsiEval.errors.length > 0) {
+        t.failed(
+          `RSI contract has ${rsiEval.errors.length} violation(s): ${rsiEval.errors[0]!.message} (run 'playbook rsi-check')`,
+        );
+      } else {
+        t.pass(`RSI contract valid (Tier ${rsiEval.tier}, ${rsiEval.moduleCount} module(s))`);
+      }
+    }
   }
   return t.summary();
 }

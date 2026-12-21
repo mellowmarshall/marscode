@@ -17,7 +17,7 @@ export interface CheckResult {
 const EXIT_PASS = 0;
 export const EXIT_FAIL = 1;
 export const EXIT_USAGE = 2;
-const EXIT_UNPROVEN = 3;
+export const EXIT_UNPROVEN = 3;
 
 const MAX_LINES = 10;
 

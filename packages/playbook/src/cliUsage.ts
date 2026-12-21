@@ -18,6 +18,9 @@ export const USAGE = `usage: playbook [-C DIR] <command>
                                                   one record per declared contract change
   ci-files [--rev REV]                            the CI files the size checks exempt (PLAYBOOK §3), one per line
   ci-probes [--json]                              run the declared CI planner on each probe diff and judge its selection (PLAYBOOK §14)
+  rsi-check [--tier 1|2|3] [--evidence] [--json]  audit rsi.json, L0-L7 invariants, and Anti-Playbook bans (PLAYBOOK §17)
+  rsi-init [--tier 1|2|3] [--regime R] [--dry-run] [--force]
+                                                  scaffold rsi.json, contracts.rsi, and RSI evidence emitter starter
   stats [--side S] [--by G] [--source S] [--repo R] [--lab L] [--days N] [--include-bypasses] [--json]
                                                   review verdict statistics
   version                                         print the host playbook version
@@ -47,6 +50,10 @@ export const SUBCOMMAND_USAGE: Readonly<Record<string, string>> = {
     "usage: playbook [-C DIR] ci-files [--rev REV]\n  the CI files the size checks exempt (PLAYBOOK §3), one per line (default rev: HEAD)",
   "ci-probes":
     "usage: playbook [-C DIR] ci-probes [--json]\n  run ci.planner (changed paths on stdin, one per line) once for each ci.probes diff and fail a selection over its limits; --json prints the probes[] the ci receipt records",
+  "rsi-check":
+    "usage: playbook [-C DIR] rsi-check [--tier 1|2|3] [--evidence] [--json]\n  audit rsi.json, L0-L7 invariants, module ceilings, and Anti-Playbook bans (§17)",
+  "rsi-init":
+    "usage: playbook [-C DIR] rsi-init [--tier 1|2|3] [--regime small-model|llm-post-train|harness] [--dry-run] [--force]\n  scaffold rsi.json, contracts.rsi in playbook.json, and scripts/playbook/rsi_evidence.py",
   stats:
     "usage: playbook stats [--side S] [--by G] [--source S] [--repo R] [--lab L] [--days N] [--include-bypasses] [--json]\n  show review verdict statistics",
   version: "usage: playbook version\n  print the host playbook version",

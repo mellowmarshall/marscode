@@ -263,6 +263,9 @@
         },
         "docs": {
           "$ref": "#/$defs/docsContract"
+        },
+        "rsi": {
+          "$ref": "#/$defs/rsiContract"
         }
       }
     }
@@ -452,6 +455,33 @@
         },
         "admin": {
           "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "rsiContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Recursive Self-Improvement (RSI) contract (§17): required for any repository with AI/ML training, distillation, local weights/inference, or RSI loop code.",
+      "properties": {
+        "none": {
+          "$ref": "#/$defs/reason"
+        },
+        "file": {
+          "$ref": "#/$defs/path"
+        },
+        "evidence": {
+          "$ref": "#/$defs/path"
+        },
+        "tier": {
+          "type": "integer",
+          "enum": [1, 2, 3]
+        },
+        "regime": {
+          "type": "string",
+          "enum": ["small-model", "llm-post-train", "harness"]
+        },
+        "exceptions": {
+          "$ref": "#/$defs/exceptions"
         }
       }
     }

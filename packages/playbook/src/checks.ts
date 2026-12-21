@@ -33,6 +33,7 @@ import { judgeIssueBacked, trackedFileScope } from "./exceptionApproval.ts";
 import type { IssueLookup } from "./exceptionIssues.ts";
 import { declarationRatchet, reportedCommandChanges } from "./ratchet.ts";
 import { exitCodeFor, failed, passed, unproven, type CheckResult } from "./result.ts";
+import { checkRsiContract } from "./rsiCheck.ts";
 import { checkRustBuildHygiene } from "./rustBuildCheck.ts";
 import { checkShipDeployDeclaration } from "./shipDeployCheck.ts";
 import { isRecord } from "./strictJson.ts";
@@ -218,6 +219,18 @@ export async function runCheck(options: CheckOptions): Promise<CheckReport> {
       continue;
     }
     const raw = contractsOf(head)[name];
+    if (name === "rsi") {
+      results.push(
+        ...checkRsiContract({
+          root,
+          raw,
+          evidenceDir,
+          explicitlyRequested: wanted !== null,
+          env: options.env,
+        }),
+      );
+      continue;
+    }
     if (raw === undefined) {
       results.push(
         unproven(
