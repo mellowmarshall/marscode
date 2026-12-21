@@ -109,10 +109,67 @@ install_design_scan() {
   printf 'ci-marscode-cli.sh: installed %s\n' "$scan_dest"
 }
 
+install_rsi_core() {
+  local src="$script_dir/../../packages/rsi-core/marscode_rsi"
+  [ "$name" = playbook ] && [ -f "$src/__init__.py" ] || return 0
+  local rsi_lib="$HOME/.local/lib/marscode-rsi"
+  local rsi_releases="$rsi_lib/.releases"
+  local rsi_target="$rsi_lib/marscode_rsi"
+  local rsi_marker=".marscode-rsi-managed"
+  if [ -L "$rsi_target" ]; then
+    local rsi_link_dest rsi_releases_real rsi_link_real
+    rsi_link_dest=$(readlink "$rsi_target" || true)
+    rsi_releases_real="$rsi_releases"
+    rsi_link_real="$rsi_link_dest"
+    if command -v realpath >/dev/null 2>&1; then
+      rsi_releases_real=$(realpath -m "$rsi_releases" 2>/dev/null || realpath "$rsi_releases" 2>/dev/null || printf '%s' "$rsi_releases")
+      rsi_link_real=$(realpath -m "$rsi_target" 2>/dev/null || realpath "$rsi_target" 2>/dev/null || printf '%s' "$rsi_link_dest")
+    fi
+    case "$rsi_link_dest" in
+      *"/../"* | *"/.." | "../"* | "..")
+        printf 'ci-marscode-cli.sh: warning: skipped marscode_rsi: kept %s (unmanaged symlink to %s, not installed by MarsCode); remove it to let MarsCode install marscode_rsi.\n' "$rsi_target" "$rsi_link_dest"
+        return 0
+        ;;
+    esac
+    case "$rsi_link_real" in
+      "$rsi_releases_real"/* | "$rsi_releases"/*) ;;
+      *)
+        printf 'ci-marscode-cli.sh: warning: skipped marscode_rsi: kept %s (unmanaged symlink to %s, not installed by MarsCode); remove it to let MarsCode install marscode_rsi.\n' "$rsi_target" "$rsi_link_dest"
+        return 0
+        ;;
+    esac
+  elif [ -e "$rsi_target" ] && { [ ! -d "$rsi_target" ] || [ ! -f "$rsi_target/$rsi_marker" ]; }; then
+    printf 'ci-marscode-cli.sh: warning: skipped marscode_rsi: kept %s (unmanaged entry, not installed by MarsCode); remove it to let MarsCode install marscode_rsi.\n' "$rsi_target"
+    return 0
+  fi
+  mkdir -p "$rsi_releases"
+  local rsi_stage rsi_link_tmp rsi_current
+  rsi_stage=$(mktemp -d "$rsi_releases/marscode_rsi.XXXXXX")
+  rsi_link_tmp="$rsi_lib/.marscode_rsi.link.$$"
+  if ! cp "$src"/*.py "$rsi_stage/"; then
+    rm -rf "$rsi_stage"
+    return 1
+  fi
+  chmod 644 "$rsi_stage"/*.py
+  printf 'installed-by-marscode\n' > "$rsi_stage/$rsi_marker"
+  if [ -e "$rsi_target" ] && [ ! -L "$rsi_target" ]; then
+    mv "$rsi_target" "$rsi_releases/marscode_rsi.legacy.$$.$(date +%s)"
+  fi
+  rm -f "$rsi_link_tmp"
+  ln -s "$rsi_stage" "$rsi_link_tmp"
+  mv -T "$rsi_link_tmp" "$rsi_target" 2>/dev/null || { rm -f "$rsi_link_tmp"; ln -sfn "$rsi_stage" "$rsi_target"; }
+  rsi_current=$(readlink "$rsi_target" || true)
+  find "$rsi_releases" -mindepth 1 -maxdepth 1 -name 'marscode_rsi.*' -mmin +10 -print | while IFS= read -r old; do
+    [ "$old" = "$rsi_current" ] || rm -rf "$old"
+  done
+  printf 'ci-marscode-cli.sh: installed %s\n' "$rsi_target"
+}
+
 if [ -d "$bin" ] || { [ -e "$bin" ] && [ ! -L "$bin" ] && [ ! -f "$bin" ]; }; then
   printf 'ci-marscode-cli.sh: warning: skipped %s: kept %s (not a regular file, not installed by MarsCode); remove it to let MarsCode install its %s.\n' \
     "$name" "$bin" "$name"
   install_design_scan
+  install_rsi_core
   exit 0
 fi
 
@@ -130,6 +187,7 @@ if [ "$name" != playbook ]; then
       printf 'ci-marscode-cli.sh: warning: skipped %s: kept %s (%s, not installed by MarsCode) because %s%s; remove it to let MarsCode install its %s.\n' \
         "$name" "$bin" "$foreign" "$problem" "${what:+ (the check: $what)}" "$name"
       install_design_scan
+      install_rsi_core
       exit 0
     fi
   fi
@@ -163,3 +221,4 @@ done
 printf 'ci-marscode-cli.sh: installed %s\n' "$bin_dir/$name"
 
 install_design_scan
+install_rsi_core

@@ -30,11 +30,15 @@ export const splitTests = (tests: Iterable<string>) => {
   };
 };
 
-// Tests that read a doc; a changed doc has no test beside it to select them.
-export const docReaderTests = (files: ReadonlyArray<string>) =>
-  files.includes("docs/user/t3-connect-troubleshooting.md")
+// Tests that read a doc or non-JS package; a changed file there has no test beside it to select them.
+export const docReaderTests = (files: ReadonlyArray<string>) => [
+  ...(files.includes("docs/user/t3-connect-troubleshooting.md")
     ? ["apps/server/src/cloud/ConnectReachability.test.ts"]
-    : [];
+    : []),
+  ...(files.some((file) => file.startsWith("packages/rsi-core/"))
+    ? ["scripts/ship/rsi-core.test.ts", "scripts/ship/marscode-sync-rsi-core.test.ts"]
+    : []),
+];
 
 // Changed test files, and the test files beside a changed source file
 // (foo.ts -> foo.test.ts, foo.browser.test.tsx). Vitest's import-graph

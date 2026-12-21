@@ -29,6 +29,8 @@ const EXTRA_OWNERS = [
   [/^native\/libghostty-vt\//, ["@t3tools/web"]],
   // apps/server/src/cloud/ConnectReachability.test.ts checks the guide's headings.
   [/^docs\/user\/t3-connect-troubleshooting\.md$/, ["t3"]],
+  // scripts/ship/rsi-core.test.ts and marscode-sync-rsi-core.test.ts test and install packages/rsi-core.
+  [/^packages\/rsi-core\//, ["@t3tools/scripts"]],
 ];
 const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 

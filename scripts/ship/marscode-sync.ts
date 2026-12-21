@@ -25,7 +25,7 @@ import {
   saveSyncState,
   stageShipQueueVersion,
 } from "./marscode-sync-install.ts";
-import { syncInstalledDesignScan } from "./marscode-sync-design-scan.ts";
+import { syncPlaybookSidecars } from "./marscode-sync-rsi-core.ts";
 import { loadCiHostsForSync, runCiHostsSync } from "./marscode-sync-ci-hosts.ts";
 import { isExistingManagedBinary, parityFingerprint } from "./marscode-sync-parity.ts";
 import { buildDesktopArtifactEnv, prependPathDirs } from "./marscode-sync-desktop-env.ts";
@@ -78,13 +78,14 @@ export function runSync(options: SyncCliOptions): void {
     VP_GIT_HOOKS: "0",
   };
 
-  // Every sync: a missing design scan comes back, and an older one of ours is replaced, from a
-  // bundle that outlives the worktree's clean (built when there is none).
   const syncDesignScan = (): void =>
-    syncInstalledDesignScan({
-      places: { worktree: syncWorktree, dataRoot: options.dataRoot, libDir: options.libDir },
+    syncPlaybookSidecars({
+      worktree: syncWorktree,
+      primary: options.primary,
+      dataRoot: options.dataRoot,
+      libDir: options.libDir,
       prefix: options.prefix,
-      build: () => {
+      buildDesignScan: () => {
         ensureWarmWorktree(options.primary, syncWorktree, headSha);
         runChecked("vp", ["run", "--filter", "@t3tools/playbook", "build:bundle"], {
           cwd: syncWorktree,

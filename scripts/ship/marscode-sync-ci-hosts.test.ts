@@ -68,6 +68,7 @@ describe("marscode-sync-ci-hosts", () => {
 
   it("diff-gates CI host sync on playbook, runlog, host-guards, and infra/ci-host paths", () => {
     expect(matchesCiHostPayloadSource("packages/playbook/src/checks.ts")).toBe(true);
+    expect(matchesCiHostPayloadSource("packages/rsi-core/marscode_rsi/stats.py")).toBe(true);
     expect(matchesCiHostPayloadSource("packages/runlog/src/cli.ts")).toBe(true);
     expect(matchesCiHostPayloadSource("packages/host-guards/src/hook.ts")).toBe(true);
     expect(matchesCiHostPayloadSource("infra/ci-host/ci-marscode-cli.sh")).toBe(true);

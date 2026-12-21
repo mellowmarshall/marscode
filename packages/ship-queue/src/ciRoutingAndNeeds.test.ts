@@ -482,6 +482,7 @@ describe("host probe, availability, and MarsCode payload sync", () => {
     expect(paths).toContain("packages/guard-protocol");
     expect(paths).toContain("packages/host-guards");
     expect(paths).toContain("packages/playbook");
+    expect(paths).toContain("packages/rsi-core");
 
     // Create a tiny real git repo with infra/ci-host and verify syncCiHostPayload archives and pipes base64 tar.
     const fakeRepo = mkTempDir("sq-syncrepo-");
