@@ -56,7 +56,6 @@ const SECTION_CONTRACT_MAP: Readonly<Record<number, ReadonlyArray<string>>> = {
   13: ["tools"],
   14: ["ci"],
   15: ["docs"],
-  17: ["rsi"],
 };
 const ALWAYS_ENFORCED_SECTIONS = new Set([0, 1, 2]);
 

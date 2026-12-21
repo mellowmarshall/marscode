@@ -35,9 +35,6 @@ const PLAYBOOK_SECTIONS: ReadonlyArray<readonly [number, string]> = [
   [14, "CI standards and execution tiers"],
   [15, "Product docs"],
 ];
-const OPTIONAL_PLAYBOOK_SECTIONS: ReadonlyArray<readonly [number, string]> = [
-  [17, "Recursive Self-Improvement (RSI)"],
-];
 const REVIEWER_BULLET = "- **2.2 The reviewer";
 // Rule label: bold lead with optional leading N.M item number, without closing colon or period.
 const RULE_LABEL_RE = /^ *- \*\*(?:\d+\.\d+\s+)?(.+?)[:.]?\*\*/gm;
@@ -142,11 +139,7 @@ export function playbookStandards(text: string, bypasses: Bypasses): string {
   if (problems.length > 0) throw new PromptSourceError({ detail: problems.join("; ") });
   const sections = playbookSections(text);
   const out: string[] = [];
-  const allSections = [
-    ...PLAYBOOK_SECTIONS,
-    ...OPTIONAL_PLAYBOOK_SECTIONS.filter(([num, title]) => sections.has(`${num}|${title}`)),
-  ];
-  for (const [num, title] of allSections) {
+  for (const [num, title] of PLAYBOOK_SECTIONS) {
     const body = sections.get(`${num}|${title}`)!;
     const whole = num !== 2 ? sectionBypassReason(bypasses, num) : null;
     if (whole) {

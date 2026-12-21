@@ -30,7 +30,6 @@ const BUNDLED_PACKAGE_CANDIDATES: ReadonlyArray<string> = [
   "packages/guard-protocol",
   "packages/host-guards",
   "packages/playbook",
-  "packages/rsi-core",
 ];
 
 const GUARD_SHIMMED_TOOLS: ReadonlySet<string> = new Set([

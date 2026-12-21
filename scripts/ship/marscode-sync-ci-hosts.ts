@@ -15,7 +15,6 @@ const CI_HOST_EXACT_FILES = new Set(["pnpm-lock.yaml", "vite.config.ts", "tsconf
 const CI_HOST_PREFIXES = [
   "infra/ci-host/",
   "packages/playbook/",
-  "packages/rsi-core/",
   "packages/runlog/",
   "packages/host-guards/",
   "packages/guard-protocol/",
