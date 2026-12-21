@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 import type { CliIo } from "./cli.ts";
-import { DECLARATION, renderDeclaration } from "./declaration.ts";
+import { DECLARATION, optedOut, renderDeclaration } from "./declaration.ts";
 import { EXIT_FAIL, EXIT_USAGE } from "./result.ts";
 import { RSI_MANIFEST, RSI_SCHEMA, type RsiRegime, type RsiTier } from "./rsiSchema.ts";
 import { isRecord, parseStrictJson } from "./strictJson.ts";
@@ -186,6 +186,7 @@ const RSI_EMITTER_TEMPLATE = `#!/usr/bin/env python3
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -265,9 +266,10 @@ def main() -> int:
     tree = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD^{tree}"], text=True).strip()
     total_ms = sum(int(c["durationMs"]) for c in checks)
     overall_ok = check_ok and all_tests_ok and tests_passed >= 1
-    out_dir = root / ".playbook" / "evidence"
+    env_dir = os.environ.get("PLAYBOOK_EVIDENCE_DIR", "").strip()
+    out_dir = Path(env_dir) if env_dir else root / ".playbook" / "evidence"
     out_dir.mkdir(parents=True, exist_ok=True)
-    receipt = {
+    receipt: dict[str, object] = {
         "schema": "playbook-evidence/v1",
         "section": "rsi",
         "status": "pass" if overall_ok else "fail",
@@ -283,6 +285,9 @@ def main() -> int:
             "testsPassed": tests_passed,
         },
     }
+    job_id = os.environ.get("PLAYBOOK_EVIDENCE_JOB", "").strip()
+    if job_id:
+        receipt["jobId"] = job_id
     (out_dir / "rsi.json").write_text(json.dumps(receipt, indent=2) + "\\n", encoding="utf-8")
     return 0 if overall_ok else 1
 
@@ -330,7 +335,7 @@ export function scaffoldRsi(root: string, options: ScaffoldRsiOptions): Scaffold
       const parsed = rawPb !== null ? parseStrictJson(rawPb) : null;
       if (isRecord(parsed) && isRecord(parsed.contracts)) {
         const currentRsi = parsed.contracts.rsi;
-        if (currentRsi === undefined || force) {
+        if (currentRsi === undefined || optedOut(currentRsi) || force) {
           const next = {
             ...parsed,
             contracts: {

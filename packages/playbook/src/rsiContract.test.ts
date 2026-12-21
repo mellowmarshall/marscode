@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- RSI contract, detector, evaluator, ratchet, and CLI tests over real temp git repos.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -10,6 +11,7 @@ import { runCheck } from "./checks.ts";
 import { runPlaybookCli } from "./cli.ts";
 import { assertSupportedSchema } from "./declarationSchema.ts";
 import { declarationRatchet } from "./ratchet.ts";
+import { resolveTree } from "./git.ts";
 import { detectAiWork } from "./rsiDetect.ts";
 import { evaluateRsiManifest } from "./rsiEvaluate.ts";
 import { loadRsiManifest, type RsiManifest } from "./rsiSchema.ts";
@@ -504,5 +506,76 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
     };
     const evClamp = evaluateRsiManifest(repo.root, clampedTier1);
     expect(evClamp.errors.some((e) => e.message.includes("exceeds Tier 1 limit (5)"))).toBe(true);
+  });
+
+  it("upgrades contracts.rsi.none on playbook rsi-init without --force and honors PLAYBOOK_EVIDENCE_DIR/JOB in the generated emitter", async () => {
+    const repo = makeFixtureRepo("pb-rsi-upgrade-");
+    repo.commit("empty");
+    const pbInit = await runCli(repo.root, ["init"]);
+    expect(pbInit.code).toBe(0);
+    const beforeDecl = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(repo.root, "playbook.json"), "utf8"),
+    ) as { contracts: { rsi: Record<string, unknown> } };
+    expect("none" in beforeDecl.contracts.rsi).toBe(true);
+
+    const rsiInit2 = await runCli(repo.root, [
+      "rsi-init",
+      "--tier",
+      "2",
+      "--regime",
+      "small-model",
+    ]);
+    expect(rsiInit2.code).toBe(0);
+    const afterDecl = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(repo.root, "playbook.json"), "utf8"),
+    ) as { contracts: { rsi: Record<string, unknown> } };
+    expect(afterDecl.contracts.rsi).toEqual({
+      file: "rsi.json",
+      evidence: ".playbook/evidence/rsi.json",
+      tier: 2,
+      regime: "small-model",
+    });
+
+    const rsiInit3 = await runCli(repo.root, ["rsi-init", "--tier", "3"]);
+    expect(rsiInit3.code).toBe(0);
+    const keptDecl = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(repo.root, "playbook.json"), "utf8"),
+    ) as { contracts: { rsi: Record<string, unknown> } };
+    expect(keptDecl.contracts.rsi.tier).toBe(2);
+
+    repo.commit("scaffolded rsi");
+    const headTree = resolveTree(repo.root, "HEAD");
+    expect(headTree).not.toBeNull();
+    const extDir = NodeFS.mkdtempSync(NodePath.join(NodePath.dirname(repo.root), "pb-rsi-ev-"));
+    try {
+      NodeChildProcess.spawnSync(
+        "python3",
+        [NodePath.join(repo.root, "scripts/playbook/rsi_evidence.py")],
+        {
+          cwd: repo.root,
+          env: {
+            ...process.env,
+            PLAYBOOK_EVIDENCE_DIR: extDir,
+            PLAYBOOK_EVIDENCE_JOB: "job-4131-test",
+          },
+          encoding: "utf8",
+        },
+      );
+      const extReceiptPath = NodePath.join(extDir, "rsi.json");
+      expect(NodeFS.existsSync(extReceiptPath)).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(repo.root, ".playbook/evidence/rsi.json"))).toBe(
+        false,
+      );
+      const receipt = JSON.parse(NodeFS.readFileSync(extReceiptPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      expect(receipt.schema).toBe("playbook-evidence/v1");
+      expect(receipt.section).toBe("rsi");
+      expect(receipt.jobId).toBe("job-4131-test");
+      expect(receipt.tree).toBe(headTree);
+    } finally {
+      NodeFS.rmSync(extDir, { recursive: true, force: true });
+    }
   });
 });
