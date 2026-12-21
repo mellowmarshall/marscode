@@ -91,14 +91,15 @@ describe("IdleCompactionService scheduled tasks", () => {
       });
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.make({
-            id: EventId.make("scheduled-completed"),
-            type: "run.updated",
-            threadId,
-            runId,
-            occurredAt: at(),
-            payload: data.runs[0]!,
-          }),
+          streamReactorEvents: () =>
+            Stream.make({
+              id: EventId.make("scheduled-completed"),
+              type: "run.updated",
+              threadId,
+              runId,
+              occurredAt: at(),
+              payload: data.runs[0]!,
+            }),
           dispatch: () =>
             Effect.sync(() => {
               dispatches++;

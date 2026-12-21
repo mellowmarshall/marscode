@@ -32,6 +32,7 @@ export class AntigravityUsage extends Context.Service<
       readonly instances: ReadonlyArray<ProviderUsageInstance<AntigravitySettings>>;
       readonly unreadInstanceIds: ReadonlyArray<ProviderInstanceId>;
       readonly windowStartMs: number;
+      readonly retentionCutoffMs?: number;
     }) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError>;
   }
 >()("t3/provider/Drivers/AntigravityUsage") {}
@@ -116,6 +117,7 @@ const make = Effect.gen(function* () {
     instances,
     unreadInstanceIds,
     windowStartMs,
+    retentionCutoffMs = 0,
   }) {
     // No allowed instance means nothing to count, not even T3's own Antigravity profiles.
     if (instances.length === 0) return [];
@@ -163,9 +165,12 @@ const make = Effect.gen(function* () {
     }
     const nowMs = yield* Clock.currentTimeMillis;
     const sqliteIndex = getSqliteIndex(nowMs);
-    const result = yield* readAntigravityUsage([...conversationDirs], windowStartMs, cache).pipe(
-      Effect.provideService(Path.Path, path),
-    );
+    const result = yield* readAntigravityUsage(
+      [...conversationDirs],
+      windowStartMs,
+      cache,
+      retentionCutoffMs,
+    ).pipe(Effect.provideService(Path.Path, path));
     if (sqliteIndex !== null) {
       const upserts = new Map<string, AntigravityCachedPayload>();
       const deletes = new Set<string>();
@@ -203,9 +208,10 @@ const make = Effect.gen(function* () {
       const failed = result.errors.some(
         (error) => error === dir || error.startsWith(`${dir}${path.sep}`),
       );
+      const dirFiles = result.files.filter((file) => file.root === dir);
       scanned.push({
         dir,
-        files: !exists && !failed ? null : result.files.filter((file) => file.root === dir),
+        files: !exists && !failed && dirFiles.length === 0 ? null : dirFiles,
         status: failed ? "partial" : "ok",
         ...(failed ? { message: "Some Antigravity history could not be read." } : {}),
       });
@@ -222,7 +228,7 @@ export const antigravityUsageReader: ProviderUsageReader<AntigravitySettings, An
   kind: "scan",
   provider: "antigravity",
   rateModel: antigravityRateModel,
-  scan: ({ instances, settings, windowStartMs }) => {
+  scan: ({ instances, settings, windowStartMs, retentionCutoffMs }) => {
     const read = new Set(instances.map(({ instanceId }) => instanceId));
     const unreadInstanceIds = Object.entries(settings.providerInstances)
       .filter(
@@ -232,7 +238,9 @@ export const antigravityUsageReader: ProviderUsageReader<AntigravitySettings, An
       )
       .map(([id]) => ProviderInstanceId.make(id));
     return AntigravityUsage.pipe(
-      Effect.flatMap((usage) => usage.scan({ instances, unreadInstanceIds, windowStartMs })),
+      Effect.flatMap((usage) =>
+        usage.scan({ instances, unreadInstanceIds, windowStartMs, retentionCutoffMs }),
+      ),
     );
   },
 };

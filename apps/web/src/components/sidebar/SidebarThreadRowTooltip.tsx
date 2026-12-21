@@ -1,5 +1,6 @@
 import { useAtomMount } from "@effect/atom-react";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import {
   formatWorkingDurationLabel,
   resolveThreadProviderStack,
@@ -25,7 +26,6 @@ import type { MessageResolver } from "../../i18n/messages";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { useEnvironmentQuery } from "../../state/query";
 import { vcsBranchRevalidation, vcsEnvironment } from "../../state/vcs";
-import { formatRelativeTime } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
 import { resolveLocalCheckoutBranchMismatch } from "../BranchToolbar.logic";
@@ -58,12 +58,6 @@ export type SidebarProviderEntry = Pick<
   | "models"
 >;
 
-function compactSidebarTimeLabel(timestamp: string, nowMs: number, resolve: MessageResolver) {
-  const parts = formatRelativeTime(timestamp, nowMs, resolve);
-  if (parts === null) return "";
-  return parts.suffix === null ? resolve(msg({ context: "relative time" })`now`) : parts.value;
-}
-
 export function PendingSyncLabel() {
   return (
     <SharedTooltipTrigger
@@ -86,7 +80,7 @@ export function RelativeTimeLabel(props: { timestamp: string | null }) {
   const m = useMessages();
   return props.timestamp === null
     ? null
-    : compactSidebarTimeLabel(props.timestamp, Date.parse(`${nowMinute}:00.000Z`), m);
+    : formatCompactRelativeTime(props.timestamp, m, Date.parse(`${nowMinute}:00.000Z`));
 }
 
 export function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {

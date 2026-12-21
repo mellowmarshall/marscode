@@ -10,6 +10,7 @@ import type * as DateTime from "effect/DateTime";
 
 import {
   removeVisibleItem,
+  replaceById,
   replaceProjectionArrayItem,
   shouldShowLocalTurnItem,
   upsertVisibleTurnItem,
@@ -90,7 +91,7 @@ function applyTurnItemTextDelta(
 
   const partialTimeline = options?.partialTimeline === true;
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
-  const turnItems = replaceProjectionArrayItem(projection.turnItems, itemIndex, nextItem);
+  const turnItems = replaceById(projection.turnItems, itemIndex, nextItem);
   const next = { ...projection, updatedAt: input.occurredAt, turnItems };
   const rows = projection.visibleTurnItems;
   for (let visibleIndex = rows.length - 1; visibleIndex >= 0; visibleIndex -= 1) {
@@ -143,7 +144,7 @@ export function applyOrchestrationV2ThreadTextDelta(
         updatedAt: messageUpdatedAt,
         streaming: delta.done === true ? false : existing.streaming,
       };
-      const messages = replaceProjectionArrayItem(projection.messages, messageIndex, nextMessage);
+      const messages = replaceById(projection.messages, messageIndex, nextMessage);
       const nextProjection: OrchestrationV2ThreadProjection = {
         ...projection,
         updatedAt: delta.occurredAt,
@@ -197,7 +198,7 @@ export function applyOrchestrationV2ThreadTextDelta(
         ...existing,
         markdown: `${existing.markdown}${delta.chunk}`,
       };
-      const plans = replaceProjectionArrayItem(projection.plans, planIndex, nextPlan);
+      const plans = replaceById(projection.plans, planIndex, nextPlan);
       const nextProjection: OrchestrationV2ThreadProjection = {
         ...projection,
         updatedAt: delta.occurredAt,

@@ -1,3 +1,4 @@
+import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
 import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react";
 import { isAnyPluginEnabled } from "@t3tools/client-runtime/state/plugins";
@@ -36,11 +37,7 @@ export function useHasMcpGatewayEnvironment() {
   return (
     hasFailures ||
     environments.some(
-      ({ serverConfig }) =>
-        serverConfig !== null &&
-        (serverConfig.settings.mcpGatewayEnabled ||
-          serverConfig.settings.disabledAgentMcpServers.length > 0 ||
-          Object.keys(serverConfig.settings.mcpServers).length > 0),
+      ({ serverConfig }) => serverConfig !== null && hasToolsSettings(serverConfig.settings),
     )
   );
 }
