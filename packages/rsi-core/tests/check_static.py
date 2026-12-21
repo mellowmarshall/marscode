@@ -25,6 +25,15 @@ def _iter_py_files(base: Path) -> list[Path]:
 
 def _default_file_age_days(path: Path) -> float | None:
     try:
+        shallow = subprocess.run(
+            ["git", "-C", str(path.parent), "rev-parse", "--is-shallow-repository"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if shallow.returncode != 0 or shallow.stdout.strip() == "true":
+            return None
         proc = subprocess.run(
             ["git", "-C", str(path.parent), "log", "--diff-filter=A", "--format=%ct", "-1", "--", path.name],
             capture_output=True,
