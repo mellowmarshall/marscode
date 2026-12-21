@@ -17,7 +17,32 @@ export interface AiWorkDetection {
 
 const SKIP_DIRS = new Set([".git", "node_modules", "target", ".venv", "venv", "dist", "build"]);
 const MAX_MANIFEST_BYTES = 256 * 1024;
-const MAX_WALK_FILES = 20_000;
+const MAX_WALK_FILES = 2_000;
+const MAX_MANIFEST_READS = 64;
+const MAX_SIGNALS = 20;
+
+const AI_PATHSPECS: ReadonlyArray<string> = [
+  ":(glob)**/rsi.json",
+  ":(glob)**/holdout_ledger.json",
+  ":(glob)**/scripts/rsi/**",
+  ":(glob)**/rsi_*",
+  ":(glob)**/rsi-*",
+  ":(glob)**/train_*",
+  ":(glob)**/train-*",
+  ":(glob)**/finetune*",
+  ":(glob)**/distill*",
+  ":(glob)**/*.gguf",
+  ":(glob)**/*.cerno",
+  ":(glob)**/*.safetensors",
+  ":(glob)**/*.onnx",
+  ":(glob)**/*.pt",
+  ":(glob)**/*.pth",
+  ":(glob)**/*.ckpt",
+  ":(glob)**/pyproject.toml",
+  ":(glob)**/requirements*.txt",
+  ":(glob)**/Cargo.toml",
+  ":(glob)**/package.json",
+];
 
 const AI_FILE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?:^|\/)rsi\.json$/, "RSI manifest"],
@@ -53,6 +78,8 @@ const ROOT_SKIP_PREFIXES = /^(?:\.repos|packages\/playbook)\//;
 const FIXTURE_CODE_SEGMENTS = /(?:^|\/)(?:__fixtures__|fixtures|testdata)\//;
 const MANIFEST_OR_MODEL_RE =
   /(?:^|\/)(?:pyproject\.toml|requirements.*\.txt|Cargo\.toml|package\.json|rsi\.json|holdout_ledger\.json)$|\.(?:gguf|cerno|safetensors|onnx|pt|pth|ckpt)$/;
+const DEP_MANIFEST_RE =
+  /(?:^|\/)(?:pyproject\.toml|requirements.*\.txt|Cargo\.toml|package\.json)$/;
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)test_[^/]+\.py$/;
 
 function normalizeRel(filePath: string): string {
@@ -60,13 +87,21 @@ function normalizeRel(filePath: string): string {
 }
 
 function listRepoFiles(root: string): ReadonlyArray<string> {
-  const res = git(root, ["ls-files", "--cached", "--others", "--exclude-standard"]);
+  const res = git(root, [
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "--",
+    ...AI_PATHSPECS,
+  ]);
   if (res.code === 0) {
-    return res.stdout.split(/\r?\n/).map(normalizeRel).filter(Boolean);
+    return res.stdout.split(/\r?\n/).map(normalizeRel).filter(Boolean).slice(0, MAX_WALK_FILES);
   }
   const files: string[] = [];
   const stack = [root];
-  while (stack.length > 0 && files.length < MAX_WALK_FILES) {
+  let inspected = 0;
+  while (stack.length > 0 && inspected < MAX_WALK_FILES) {
     const dir = stack.pop()!;
     let entries: NodeFS.Dirent[];
     try {
@@ -75,6 +110,8 @@ function listRepoFiles(root: string): ReadonlyArray<string> {
       continue;
     }
     for (const entry of entries) {
+      if (inspected >= MAX_WALK_FILES) break;
+      inspected++;
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) stack.push(NodePath.join(dir, entry.name));
       } else if (entry.isFile()) {
@@ -180,6 +217,7 @@ export function detectAiWork(root: string): AiWorkDetection {
   const files = listRepoFiles(root);
   const signals: AiWorkSignal[] = [];
   const seen = new Set<string>();
+  const manifests: string[] = [];
 
   for (const rel of files) {
     if (ROOT_SKIP_PREFIXES.test(rel)) continue;
@@ -199,9 +237,24 @@ export function detectAiWork(root: string): AiWorkDetection {
         break;
       }
     }
-    if (signals.length >= 20) break;
-    detectManifestDeps(root, rel, signals);
-    if (signals.length >= 20) break;
+    if (signals.length >= MAX_SIGNALS) break;
+    if (DEP_MANIFEST_RE.test(rel)) manifests.push(rel);
+  }
+
+  if (signals.length < MAX_SIGNALS) {
+    manifests.sort((a, b) => {
+      const aPkg = NodePath.posix.basename(a) === "package.json" ? 1 : 0;
+      const bPkg = NodePath.posix.basename(b) === "package.json" ? 1 : 0;
+      if (aPkg !== bPkg) return aPkg - bPkg;
+      const aDepth = a.split("/").length;
+      const bDepth = b.split("/").length;
+      if (aDepth !== bDepth) return aDepth - bDepth;
+      return a.localeCompare(b);
+    });
+    const limit = Math.min(manifests.length, MAX_MANIFEST_READS);
+    for (let i = 0; i < limit && signals.length < MAX_SIGNALS; i++) {
+      detectManifestDeps(root, manifests[i]!, signals);
+    }
   }
 
   return { hasAiWork: signals.length > 0, signals };

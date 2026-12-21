@@ -33,8 +33,8 @@ export interface CheckRsiInput {
  */
 export function checkRsiContract(input: CheckRsiInput): ReadonlyArray<CheckResult> {
   const { root, raw, evidenceDir, explicitlyRequested, env } = input;
-  const detection = detectAiWork(root);
   if (raw === undefined) {
+    const detection = detectAiWork(root);
     if (!detection.hasAiWork) {
       return explicitlyRequested
         ? [passed("rsi", "not applicable: no AI/ML/RSI work detected")]
@@ -54,6 +54,7 @@ export function checkRsiContract(input: CheckRsiInput): ReadonlyArray<CheckResul
     ];
   }
   if (optedOut(raw)) {
+    const detection = detectAiWork(root);
     if (!detection.hasAiWork) {
       return [passed("rsi", `not applicable: ${String((raw as { none: unknown }).none)}`)];
     }

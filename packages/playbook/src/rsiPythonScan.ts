@@ -7,6 +7,7 @@ import type { RsiFinding } from "./rsiEvaluate.ts";
 import { referencedManifestPaths, type RsiManifest } from "./rsiSchema.ts";
 import { isRecord } from "./strictJson.ts";
 
+const MAX_SOURCE_LOC = 500;
 const DEAD_FLOAT_KNOBS = [
   "anchor_l2",
   "ewc_lambda",
@@ -53,35 +54,62 @@ const SKIP_WALK_DIRS = new Set([
   "__pycache__",
 ]);
 
-export function listRsiModules(root: string, manifest: RsiManifest): ReadonlyArray<string> {
+export const MAX_WALK_ENTRIES = 2_000;
+
+export interface RsiModuleDiscovery {
+  readonly modules: ReadonlyArray<string>;
+  readonly truncated: boolean;
+  readonly walkLimitHit: boolean;
+}
+
+export function listRsiModules(
+  root: string,
+  manifest: RsiManifest,
+  maxModules: number,
+): RsiModuleDiscovery {
   const refSet = new Set(referencedManifestPaths(manifest));
   const testSet = new Set(manifest.tests);
-  const codeRefs = [...refSet].filter((rel) => !testSet.has(rel));
+  const codeRefs = [...refSet].filter((rel) => !testSet.has(rel)).toSorted();
+  if (codeRefs.length > maxModules) {
+    return { modules: codeRefs, truncated: true, walkLimitHit: false };
+  }
   const dir = (manifest.rsiDir ?? NodePath.posix.dirname(manifest.entrypoint)).replace(/\/+$/, "");
-  if (!dir || dir === ".") return codeRefs.toSorted();
+  if (!dir || dir === ".") return { modules: codeRefs, truncated: false, walkLimitHit: false };
   const realRoot = NodeFS.realpathSync(root);
   const abs = NodePath.join(realRoot, dir);
   let rootStat: NodeFS.Stats;
   try {
     rootStat = NodeFS.lstatSync(abs);
   } catch {
-    return codeRefs.toSorted();
+    return { modules: codeRefs, truncated: false, walkLimitHit: false };
   }
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return codeRefs.toSorted();
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return { modules: codeRefs, truncated: false, walkLimitHit: false };
+  }
   const dedicatedRsiDir = /(?:^|\/)rsi$/i.test(dir);
   const modules = new Set<string>(codeRefs);
   const stack: Array<{ readonly absDir: string; readonly relDir: string }> = [
     { absDir: abs, relDir: dir },
   ];
-  while (stack.length > 0) {
+  let inspected = 0;
+  let truncated = false;
+  let walkLimitHit = false;
+  while (stack.length > 0 && !truncated && !walkLimitHit) {
     const { absDir, relDir } = stack.pop()!;
     let entries: NodeFS.Dirent[];
     try {
-      entries = NodeFS.readdirSync(absDir, { withFileTypes: true });
+      entries = NodeFS.readdirSync(absDir, { withFileTypes: true }).toSorted((a, b) =>
+        a.name.localeCompare(b.name),
+      );
     } catch {
       continue;
     }
     for (const entry of entries) {
+      if (inspected >= MAX_WALK_ENTRIES) {
+        walkLimitHit = true;
+        break;
+      }
+      inspected++;
       if (entry.isSymbolicLink()) continue;
       const childAbs = NodePath.join(absDir, entry.name);
       const childRel = NodePath.posix.join(relDir, entry.name);
@@ -97,10 +125,93 @@ export function listRsiModules(root: string, manifest: RsiManifest): ReadonlyArr
       if (!/\.(?:py|ts|js|rs)$/.test(name)) continue;
       if (dedicatedRsiDir || /^rsi[_-]/.test(name)) {
         modules.add(childRel);
+        if (modules.size > maxModules) {
+          truncated = true;
+          break;
+        }
       }
     }
   }
-  return [...modules].toSorted();
+  return { modules: [...modules].toSorted(), truncated, walkLimitHit };
+}
+
+export function validateRsiDir(root: string, manifest: RsiManifest, findings: RsiFinding[]): void {
+  if (!manifest.rsiDir) return;
+  const realRoot = NodeFS.realpathSync(root);
+  const normDir = manifest.rsiDir.replace(/^\.\//, "").replace(/\/+$/, "");
+  const normEntry = manifest.entrypoint.replace(/^\.\//, "");
+  const dirAbs = NodePath.join(realRoot, normDir);
+  let dirOk = false;
+  try {
+    const st = NodeFS.lstatSync(dirAbs);
+    const realDir = st.isDirectory() ? NodeFS.realpathSync(dirAbs) : "";
+    dirOk =
+      !st.isSymbolicLink() &&
+      st.isDirectory() &&
+      (realDir === realRoot || realDir.startsWith(`${realRoot}${NodePath.sep}`));
+  } catch {
+    dirOk = false;
+  }
+  if (!dirOk) {
+    findings.push({
+      layer: "Structure",
+      severity: "fail",
+      file: "rsi.json",
+      line: null,
+      message: `rsiDir '${manifest.rsiDir}' must be a real directory inside the repository`,
+      fix: "set rsiDir to an existing non-symlink directory inside the repo",
+    });
+  } else if (!normEntry.startsWith(`${normDir}/`)) {
+    findings.push({
+      layer: "Structure",
+      severity: "fail",
+      file: "rsi.json",
+      line: null,
+      message: `entrypoint '${manifest.entrypoint}' is outside declared rsiDir '${manifest.rsiDir}'`,
+      fix: "set rsiDir to the directory containing entrypoint",
+    });
+  }
+}
+
+export function checkModuleSizes(
+  root: string,
+  modules: ReadonlyArray<string>,
+  excepted: ReadonlySet<string>,
+  findings: RsiFinding[],
+): void {
+  const realRoot = NodeFS.realpathSync(root);
+  for (const rel of modules) {
+    if (excepted.has(rel)) continue;
+    try {
+      const st = NodeFS.lstatSync(NodePath.join(realRoot, rel));
+      if (st.isFile() && st.size > 1024 * 1024) {
+        findings.push({
+          layer: "Structure",
+          severity: "fail",
+          file: rel,
+          line: null,
+          message: `RSI module exceeds 1 MiB scan ceiling (${st.size} bytes)`,
+          fix: "split large RSI modules along domain seams under 500 LOC and 1 MiB",
+        });
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    const text = readRepoFile(root, rel);
+    if (!text) continue;
+    const loc = text.split(/\r?\n/).length;
+    if (loc > MAX_SOURCE_LOC) {
+      findings.push({
+        layer: "Structure",
+        severity: "fail",
+        file: rel,
+        line: loc,
+        message: `RSI module exceeds 500 LOC ceiling (${loc} lines)`,
+        fix: "split along domain seams to <= 500 LOC or declare a scoped size exception with an open issue",
+      });
+    }
+  }
 }
 
 export function validateReferencedFiles(

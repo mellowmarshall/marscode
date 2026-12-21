@@ -1,15 +1,17 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Deterministic static evaluator auditing L0-L7 RSI invariants across repo source files.
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import {
+  checkModuleSizes,
   findUnwrappedPythonTimeouts,
   lineNumberOf,
   listRsiModules,
+  MAX_WALK_ENTRIES,
   readRepoFile,
   scanAntiPlaybookKnobs,
   sizeExceptions,
   validateReferencedFiles,
+  validateRsiDir,
 } from "./rsiPythonScan.ts";
 import { requiredLayersForTier, type RsiManifest } from "./rsiSchema.ts";
 
@@ -33,7 +35,6 @@ export interface RsiEvaluation {
   readonly warnings: ReadonlyArray<RsiFinding>;
 }
 
-const MAX_SOURCE_LOC = 500;
 const SIM_REQUIRED_KEYS = [
   "problem_id",
   "pre_predicted",
@@ -335,46 +336,12 @@ function checkL3L5L7(root: string, manifest: RsiManifest, findings: RsiFinding[]
 export function evaluateRsiManifest(root: string, manifest: RsiManifest): RsiEvaluation {
   const findings: RsiFinding[] = [];
   const excepted = sizeExceptions(root);
-  const realRoot = NodeFS.realpathSync(root);
   validateReferencedFiles(root, manifest, findings);
+  validateRsiDir(root, manifest, findings);
 
-  if (manifest.rsiDir) {
-    const normDir = manifest.rsiDir.replace(/^\.\//, "").replace(/\/+$/, "");
-    const normEntry = manifest.entrypoint.replace(/^\.\//, "");
-    const dirAbs = NodePath.join(realRoot, normDir);
-    let dirOk = false;
-    try {
-      const st = NodeFS.lstatSync(dirAbs);
-      const realDir = st.isDirectory() ? NodeFS.realpathSync(dirAbs) : "";
-      dirOk =
-        !st.isSymbolicLink() &&
-        st.isDirectory() &&
-        (realDir === realRoot || realDir.startsWith(`${realRoot}${NodePath.sep}`));
-    } catch {
-      dirOk = false;
-    }
-    if (!dirOk) {
-      findings.push({
-        layer: "Structure",
-        severity: "fail",
-        file: "rsi.json",
-        line: null,
-        message: `rsiDir '${manifest.rsiDir}' must be a real directory inside the repository`,
-        fix: "set rsiDir to an existing non-symlink directory inside the repo",
-      });
-    } else if (!normEntry.startsWith(`${normDir}/`)) {
-      findings.push({
-        layer: "Structure",
-        severity: "fail",
-        file: "rsi.json",
-        line: null,
-        message: `entrypoint '${manifest.entrypoint}' is outside declared rsiDir '${manifest.rsiDir}'`,
-        fix: "set rsiDir to the directory containing entrypoint",
-      });
-    }
-  }
-
-  const modules = listRsiModules(root, manifest);
+  const tierDefault = manifest.tier === 1 ? 5 : manifest.tier === 2 ? 25 : 30;
+  const maxModules = Math.min(manifest.maxModules ?? tierDefault, tierDefault);
+  const { modules, truncated, walkLimitHit } = listRsiModules(root, manifest, maxModules);
   if (modules.length === 0) {
     findings.push({
       layer: "Structure",
@@ -385,18 +352,34 @@ export function evaluateRsiManifest(root: string, manifest: RsiManifest): RsiEva
       fix: "point rsiDir and layer module fields at real source files",
     });
   }
-  const tierDefault = manifest.tier === 1 ? 5 : manifest.tier === 2 ? 25 : 30;
-  const maxModules = Math.min(manifest.maxModules ?? tierDefault, tierDefault);
-  if (modules.length > maxModules) {
+  const overCap = modules.length > maxModules || truncated;
+  if (overCap || walkLimitHit) {
     findings.push({
       layer: "Structure",
       severity: "fail",
       file: manifest.rsiDir ?? NodePath.posix.dirname(manifest.entrypoint),
       line: null,
-      message: `RSI module count (${modules.length}) exceeds Tier ${manifest.tier} limit (${maxModules})`,
-      fix: "prune dead RSI modules and consolidate helpers to stay within the module budget",
+      message: overCap
+        ? `RSI module count (${truncated ? `>${maxModules}` : modules.length}) exceeds Tier ${manifest.tier} limit (${maxModules})`
+        : `RSI directory scan exceeded ${MAX_WALK_ENTRIES}-entry cap`,
+      fix: overCap
+        ? "prune dead RSI modules and consolidate helpers to stay within the module budget"
+        : "narrow rsiDir to the RSI module directory and remove extraneous files",
     });
-  } else if (manifest.tier === 2 && modules.length > 15) {
+    const errors = findings.filter((f) => f.severity === "fail");
+    const warnings = findings.filter((f) => f.severity === "warn");
+    return {
+      tier: manifest.tier,
+      regime: manifest.regime,
+      moduleCount: modules.length,
+      layersVerified: [],
+      antiPlaybookClean: false,
+      findings,
+      errors,
+      warnings,
+    };
+  }
+  if (manifest.tier === 2 && modules.length > 15) {
     findings.push({
       layer: "Structure",
       severity: "warn",
@@ -407,38 +390,7 @@ export function evaluateRsiManifest(root: string, manifest: RsiManifest): RsiEva
     });
   }
 
-  for (const rel of modules) {
-    if (excepted.has(rel)) continue;
-    try {
-      const st = NodeFS.lstatSync(NodePath.join(realRoot, rel));
-      if (st.isFile() && st.size > 1024 * 1024) {
-        findings.push({
-          layer: "Structure",
-          severity: "fail",
-          file: rel,
-          line: null,
-          message: `RSI module exceeds 1 MiB scan ceiling (${st.size} bytes)`,
-          fix: "split large RSI modules along domain seams under 500 LOC and 1 MiB",
-        });
-        continue;
-      }
-    } catch {
-      continue;
-    }
-    const text = readRepoFile(root, rel);
-    if (!text) continue;
-    const loc = text.split(/\r?\n/).length;
-    if (loc > MAX_SOURCE_LOC) {
-      findings.push({
-        layer: "Structure",
-        severity: "fail",
-        file: rel,
-        line: loc,
-        message: `RSI module exceeds 500 LOC ceiling (${loc} lines)`,
-        fix: "split along domain seams to <= 500 LOC or declare a scoped size exception with an open issue",
-      });
-    }
-  }
+  checkModuleSizes(root, modules, excepted, findings);
 
   checkL0(root, manifest, modules, findings);
   checkL1(root, manifest, findings);

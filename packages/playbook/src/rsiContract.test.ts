@@ -578,4 +578,83 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
       NodeFS.rmSync(extDir, { recursive: true, force: true });
     }
   });
+
+  it("stops RSI evaluation early past maxModules and prioritizes non-package.json manifests in bounded detection", () => {
+    const capRepo = makeFixtureRepo("pb-rsi-cap-");
+    capRepo.write("scripts/rsi/runner.py", "def run(): pass\n");
+    capRepo.write("scripts/rsi/curate.py", "def cur(): pass\n");
+    capRepo.write("scripts/rsi/gate.py", "def gate(): pass\n");
+    capRepo.write("scripts/rsi/stats.py", "def st(): pass\n");
+    capRepo.write("scripts/rsi/mem.py", "def mem(): pass\n");
+    capRepo.write("scripts/rsi/extra1.py", "def e1(): pass\n");
+    capRepo.write("scripts/rsi/extra2.py", "def e2(): pass\n");
+    capRepo.write("scripts/rsi/z_evil.py", "ewc_lambda = 0.0\n");
+    capRepo.write("scripts/rsi/test_rsi.py", "def test_ok(): pass\n");
+    const tier1Manifest: RsiManifest = {
+      schema: "marscode-rsi/v1",
+      tier: 1,
+      regime: "small-model",
+      entrypoint: "scripts/rsi/runner.py",
+      rsiDir: "scripts/rsi",
+      layers: {
+        l0_execution: {
+          runnerModule: "scripts/rsi/runner.py",
+          atomicPromote: true,
+          timeoutHandling: true,
+          contentHashing: true,
+        },
+        l1_data: {
+          curationModule: "scripts/rsi/curate.py",
+          groupSplitKey: "session_id",
+          dataAccumulation: true,
+        },
+        l2_eval: {
+          gateModule: "scripts/rsi/gate.py",
+          statsModule: "scripts/rsi/stats.py",
+          holdoutLedger: "holdout_ledger.json",
+          maxHoldoutCandidates: 2,
+          fixedAnchorSuites: ["anchor_v1"],
+          statMethod: "bootstrap",
+          minPositives: 10,
+          cumulativeAnchorFloor: false,
+          untunedFallback: true,
+        },
+        l5_memory: {
+          memoryModule: "scripts/rsi/mem.py",
+          attemptLedger: "sim_memory.json",
+          recordsRejects: true,
+          compactTopK: 8,
+        },
+      },
+      antiPlaybook: {
+        noDeadRegularizers: true,
+        noUnboundedBiasRatchet: true,
+        noMtimeOrSizeHash: true,
+        noSameFamilyJudge: true,
+        noSyntheticReplacement: true,
+        noCoarseBitmaskGrid: true,
+      },
+      tests: ["scripts/rsi/test_rsi.py"],
+    };
+    capRepo.writeJson("rsi.json", tier1Manifest);
+    capRepo.commit("over cap");
+    const ev = evaluateRsiManifest(capRepo.root, tier1Manifest);
+    expect(ev.moduleCount).toBeLessThanOrEqual(6);
+    expect(ev.antiPlaybookClean).toBe(false);
+    expect(ev.layersVerified).toEqual([]);
+    expect(ev.errors.some((e) => e.message.includes("exceeds Tier 1 limit (5)"))).toBe(true);
+    expect(ev.errors.some((e) => e.message.includes("ewc_lambda"))).toBe(false);
+
+    const manyPkgRepo = makeFixtureRepo("pb-rsi-manypkg-");
+    for (let i = 0; i < 75; i++) {
+      manyPkgRepo.writeJson(`packages/pkg-${String(i).padStart(2, "0")}/package.json`, {
+        name: `pkg-${i}`,
+      });
+    }
+    manyPkgRepo.write("pyproject.toml", '[project]\ndependencies = ["torch>=2.5"]\n');
+    manyPkgRepo.commit("many packages");
+    const det = detectAiWork(manyPkgRepo.root);
+    expect(det.hasAiWork).toBe(true);
+    expect(det.signals.some((s) => s.file === "pyproject.toml")).toBe(true);
+  });
 });
