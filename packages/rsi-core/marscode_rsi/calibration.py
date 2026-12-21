@@ -255,7 +255,7 @@ def refine_threshold_continuous(
     p_sorted = sorted(_require_finite_score(s, "pass_scores[]") for s in pass_scores)
     uniq = sorted({*f_sorted, *p_sorted})
     cands = (
-        [0.0, *(0.5 * (a + b) for a, b in zip(uniq, uniq[1:])), 1.0]
+        [0.0, *(0.5 * (a + b) for a, b in zip(uniq, uniq[1:], strict=False)), 1.0]
         if uniq
         else [base_th]
     )

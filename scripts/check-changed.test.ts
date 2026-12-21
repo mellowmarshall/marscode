@@ -110,6 +110,9 @@ describe("check:changed", () => {
     assert.deepStrictEqual(docReaderTests(["docs/user/t3-connect-troubleshooting.md"]), [
       "apps/server/src/cloud/ConnectReachability.test.ts",
     ]);
+    assert.deepStrictEqual(docReaderTests(["packages/rsi-core/marscode_rsi/stats.py"]), [
+      "packages/playbook/src/rsiCore.test.ts",
+    ]);
     assert.deepStrictEqual(decide(["docs/user/install.md"], packages, false).affected, []);
   });
   it.effect(

@@ -6,11 +6,15 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .locks_and_io import acquire_flock, atomic_write_json, backup_corrupt_file, utc_now_iso
+from .locks_and_io import acquire_flock, atomic_write_json, utc_now_iso
 
 HOLDOUT_LEDGER_SCHEMA = "marscode-holdout-ledger/v1"
 DEFAULT_MAX_HOLDOUT_CEILING = 2
 _MAX_HISTORY_ITEMS = 50
+
+
+class HoldoutLedgerError(RuntimeError):
+    """Raised when an existing holdout ledger cannot be read or fails schema integrity checks."""
 
 
 def _lock_path(path: Path) -> Path:
@@ -43,6 +47,26 @@ def _empty_ledger(*, max_holdout_candidates: int, schema: str) -> dict[str, Any]
     }
 
 
+def _require_ledger_int(raw: dict[str, Any], key: str, *, default: int, min_value: int) -> int:
+    if key not in raw:
+        return default
+    val = raw[key]
+    if isinstance(val, bool) or not isinstance(val, int) or val < min_value:
+        raise HoldoutLedgerError(
+            f"corrupt holdout ledger: {key} must be int >= {min_value}, got {val!r}"
+        )
+    return val
+
+
+def _require_ledger_list(raw: dict[str, Any], key: str) -> list[Any]:
+    if key not in raw or raw[key] is None:
+        return []
+    val = raw[key]
+    if not isinstance(val, list):
+        raise HoldoutLedgerError(f"corrupt holdout ledger: {key} must be a list, got {val!r}")
+    return val
+
+
 def _normalize_ledger(
     raw: Any,
     *,
@@ -50,35 +74,40 @@ def _normalize_ledger(
     schema: str,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        return _empty_ledger(max_holdout_candidates=max_holdout_candidates, schema=schema)
-    legacy_hashes = sorted({str(x) for x in raw.get("test_text_hashes", []) if str(x).strip()})
-    query_hashes = sorted({str(x) for x in raw.get("test_query_hashes", []) if str(x).strip()})
-    turn_hashes = sorted({str(x) for x in raw.get("test_turn_hashes", []) if str(x).strip()})
-    gen_raw = raw.get("holdout_generation", 1)
-    gen = max(1, int(gen_raw)) if isinstance(gen_raw, int) and not isinstance(gen_raw, bool) else 1
-    tested_raw = raw.get("holdout_candidates_tested_since_promotion", 0)
-    tested = (
-        max(0, int(tested_raw))
-        if isinstance(tested_raw, int) and not isinstance(tested_raw, bool)
-        else 0
+        raise HoldoutLedgerError("corrupt holdout ledger: root must be a JSON object")
+    legacy_hashes = sorted(
+        {str(x) for x in _require_ledger_list(raw, "test_text_hashes") if str(x).strip()}
     )
-    stored_raw = raw.get("max_holdout_candidates")
-    if isinstance(stored_raw, int) and not isinstance(stored_raw, bool) and stored_raw >= 1:
-        effective_limit = min(stored_raw, max_holdout_candidates)
+    query_hashes = sorted(
+        {str(x) for x in _require_ledger_list(raw, "test_query_hashes") if str(x).strip()}
+    )
+    turn_hashes = sorted(
+        {str(x) for x in _require_ledger_list(raw, "test_turn_hashes") if str(x).strip()}
+    )
+    session_ids = sorted(
+        {str(x) for x in _require_ledger_list(raw, "test_session_ids") if str(x).strip()}
+    )
+    cycle_ids = [str(x) for x in _require_ledger_list(raw, "tested_cycle_ids") if str(x).strip()]
+    reset_history = [x for x in _require_ledger_list(raw, "reset_history") if isinstance(x, dict)]
+    gen = _require_ledger_int(raw, "holdout_generation", default=1, min_value=1)
+    tested = _require_ledger_int(
+        raw, "holdout_candidates_tested_since_promotion", default=0, min_value=0
+    )
+    if "max_holdout_candidates" in raw:
+        stored_limit = _require_ledger_int(raw, "max_holdout_candidates", default=1, min_value=1)
+        effective_limit = min(stored_limit, max_holdout_candidates)
     else:
         effective_limit = max_holdout_candidates
     out: dict[str, Any] = {
         "schema": schema,
         "holdout_generation": gen,
-        "test_session_ids": sorted(
-            {str(x) for x in raw.get("test_session_ids", []) if str(x).strip()}
-        ),
+        "test_session_ids": session_ids,
         "test_query_hashes": query_hashes,
         "test_turn_hashes": turn_hashes,
         "holdout_candidates_tested_since_promotion": tested,
         "max_holdout_candidates": effective_limit,
-        "tested_cycle_ids": [str(x) for x in raw.get("tested_cycle_ids", []) if str(x).strip()],
-        "reset_history": [x for x in raw.get("reset_history", []) if isinstance(x, dict)],
+        "tested_cycle_ids": cycle_ids,
+        "reset_history": reset_history,
         "updated_at": str(raw.get("updated_at", "")),
     }
     if legacy_hashes:
@@ -95,16 +124,16 @@ def _load_unlocked(
     max_holdout_candidates: int,
     schema: str,
 ) -> dict[str, Any]:
-    if not path.is_file():
+    if not path.exists() and not path.is_symlink():
         return _empty_ledger(max_holdout_candidates=max_holdout_candidates, schema=schema)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        backup_corrupt_file(path)
-        return _empty_ledger(max_holdout_candidates=max_holdout_candidates, schema=schema)
+    except (OSError, ValueError) as exc:
+        raise HoldoutLedgerError(
+            f"corrupt or unreadable holdout ledger at {path}: {exc}"
+        ) from exc
     if not isinstance(raw, dict):
-        backup_corrupt_file(path)
-        return _empty_ledger(max_holdout_candidates=max_holdout_candidates, schema=schema)
+        raise HoldoutLedgerError(f"corrupt holdout ledger at {path}: root must be a JSON object")
     return _normalize_ledger(raw, max_holdout_candidates=max_holdout_candidates, schema=schema)
 
 
@@ -115,9 +144,9 @@ def load_holdout_ledger(
     max_ceiling: int = DEFAULT_MAX_HOLDOUT_CEILING,
     schema: str = HOLDOUT_LEDGER_SCHEMA,
 ) -> dict[str, Any]:
-    """Load the holdout ledger under flock, backing up corrupt JSON instead of crashing."""
+    """Load the holdout ledger under flock, failing closed on corrupt or unreadable state."""
     limit = validate_max_holdout_candidates(max_holdout_candidates, max_ceiling=max_ceiling)
-    if not path.is_file():
+    if not path.exists() and not path.is_symlink():
         return _empty_ledger(max_holdout_candidates=limit, schema=schema)
     with acquire_flock(_lock_path(path)):
         return _load_unlocked(path, max_holdout_candidates=limit, schema=schema)

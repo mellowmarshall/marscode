@@ -158,7 +158,7 @@ def collect_rsi_evidence(
         )
 
     parsed_tier = _as_strict_int(manifest.get("tier", 2), 2)
-    tier = parsed_tier if parsed_tier in (1, 2, 3) else 2
+    tier: int = parsed_tier if isinstance(parsed_tier, int) and parsed_tier in (1, 2, 3) else 2
     if manifest_ok and parsed_tier not in (1, 2, 3):
         manifest_ok = False
         checks.append(

@@ -26,6 +26,7 @@ from .hashing import (
 from .holdout_ledger import (
     DEFAULT_MAX_HOLDOUT_CEILING,
     HOLDOUT_LEDGER_SCHEMA,
+    HoldoutLedgerError,
     can_test_holdout_candidate,
     load_holdout_ledger,
     record_holdout_candidate_test,
@@ -48,6 +49,7 @@ from .locks_and_io import (
 from .sim_memory import (
     DEFAULT_SIM_MEMORY_FILENAME,
     MAX_ATTEMPTS_PER_PROBLEM,
+    MAX_PROBLEM_GROUPS,
     SIM_REQUIRED_KEYS,
     load_sim_memory,
     query_top_k,
@@ -75,7 +77,9 @@ __all__ = [
     "DEFAULT_SIM_MEMORY_FILENAME",
     "EVIDENCE_SCHEMA",
     "HOLDOUT_LEDGER_SCHEMA",
+    "HoldoutLedgerError",
     "MAX_ATTEMPTS_PER_PROBLEM",
+    "MAX_PROBLEM_GROUPS",
     "SIM_REQUIRED_KEYS",
     "__version__",
     "acquire_flock",

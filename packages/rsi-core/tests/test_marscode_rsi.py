@@ -9,6 +9,7 @@ import random
 import stat
 import tempfile
 import threading
+from typing import Any, cast
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +34,7 @@ from marscode_rsi.hashing import (
     sha256_file,
 )
 from marscode_rsi.holdout_ledger import (
+    HoldoutLedgerError,
     can_test_holdout_candidate,
     load_holdout_ledger,
     record_holdout_candidate_test,
@@ -52,6 +54,7 @@ from marscode_rsi.locks_and_io import (
     utc_now_iso,
 )
 from marscode_rsi.sim_memory import (
+    MAX_PROBLEM_GROUPS,
     SIM_REQUIRED_KEYS,
     load_sim_memory,
     query_top_k,
@@ -181,10 +184,28 @@ class TestHoldoutLedger(unittest.TestCase):
                     validate_max_holdout_candidates(bad)
             self.assertEqual(validate_max_holdout_candidates(2), 2)
 
-            ledger_p.write_text("{corrupt", encoding="utf-8")
-            recovered = load_holdout_ledger(ledger_p)
-            self.assertEqual(recovered["holdout_candidates_tested_since_promotion"], 0)
-            self.assertTrue(any(p.name.endswith(".bak") for p in Path(td).iterdir()))
+            # Corrupt JSON, non-object JSON, and corrupt critical fields must fail closed without backup/reset.
+            for bad_payload in (
+                "{corrupt",
+                json.dumps(["not-an-object"]),
+                json.dumps({"holdout_candidates_tested_since_promotion": "bad"}),
+                json.dumps({"holdout_generation": 0}),
+                json.dumps({"max_holdout_candidates": True}),
+                json.dumps({"test_session_ids": "nope"}),
+            ):
+                ledger_p.write_text(bad_payload, encoding="utf-8")
+                with self.assertRaises(HoldoutLedgerError):
+                    load_holdout_ledger(ledger_p)
+                with self.assertRaises(HoldoutLedgerError):
+                    can_test_holdout_candidate(ledger_p)
+                with self.assertRaises(HoldoutLedgerError):
+                    record_holdout_candidate_test(ledger_p, "blocked-cycle")
+                with self.assertRaises(HoldoutLedgerError):
+                    update_holdout_ledger(ledger_p, {"s-x"}, {"q-x"})
+                with self.assertRaises(HoldoutLedgerError):
+                    reset_holdout_budget(ledger_p, "attempted reset")
+                self.assertEqual(ledger_p.read_text(encoding="utf-8"), bad_payload)
+                self.assertFalse(any(p.name.endswith(".bak") for p in Path(td).iterdir()))
 
             ledger_p.write_text(json.dumps({"test_text_hashes": ["legacy1"]}), encoding="utf-8")
             updated = update_holdout_ledger(ledger_p, {"s1"}, {"q1"}, {"t1"})
@@ -219,9 +240,11 @@ class TestHoldoutLedger(unittest.TestCase):
             # Fixed ceiling rejects >2 and non-int strings with ValueError, and preserves stricter stored limit.
             for bad in (1000, "x", True, 0):
                 with self.assertRaises(ValueError):
-                    load_holdout_ledger(ledger_p, max_holdout_candidates=bad)  # type: ignore[arg-type]
+                    load_holdout_ledger(ledger_p, max_holdout_candidates=cast(Any, bad))
                 with self.assertRaises(ValueError):
-                    record_holdout_candidate_test(ledger_p, "c-bad", max_holdout_candidates=bad)  # type: ignore[arg-type]
+                    record_holdout_candidate_test(
+                        ledger_p, "c-bad", max_holdout_candidates=cast(Any, bad)
+                    )
             strict_p = Path(td) / "strict_ledger.json"
             strict_p.write_text(json.dumps({"max_holdout_candidates": 1}), encoding="utf-8")
             self.assertEqual(load_holdout_ledger(strict_p, max_holdout_candidates=2)["max_holdout_candidates"], 1)
@@ -288,6 +311,45 @@ class TestSimMemory(unittest.TestCase):
             self.assertEqual(summary["forced"], 1)
             rollups = summarize_problem_counts(sim_p, k=2)
             self.assertEqual(rollups[0]["problem_id"], "gate:drift")
+            self.assertEqual(rollups[1]["problem_id"], "daily")
+
+            # Bounded problem groups evict the least-recently-seen problem group.
+            self.assertGreaterEqual(MAX_PROBLEM_GROUPS, 1)
+            bounded_p = Path(td) / "sim_bounded.json"
+            for pid, cid, ts in (
+                ("p-old", "c10", "2026-12-01T00:00:00Z"),
+                ("p-mid", "c11", "2026-12-10T00:00:00Z"),
+                ("p-new", "c12", "2026-12-20T00:00:00Z"),
+            ):
+                record_sim_attempt(
+                    bounded_p,
+                    cycle_id=cid,
+                    problem_id=pid,
+                    status="rejected",
+                    accepted=False,
+                    pre_predicted=False,
+                    post_fixed=False,
+                    missed=True,
+                    failure_tag="drift",
+                    timestamp_utc=ts,
+                    max_problem_groups=2,
+                )
+            bounded_doc = load_sim_memory(bounded_p)
+            self.assertEqual(sorted(bounded_doc["problems"].keys()), ["p-mid", "p-new"])
+            self.assertEqual([r["cycle_id"] for r in query_top_k(bounded_p, k=2)], ["c12", "c11"])
+            with self.assertRaises(ValueError):
+                record_sim_attempt(
+                    bounded_p,
+                    cycle_id="c-bad",
+                    problem_id="p-bad",
+                    status="rejected",
+                    accepted=False,
+                    pre_predicted=False,
+                    post_fixed=False,
+                    missed=False,
+                    failure_tag="bad",
+                    max_problem_groups=0,
+                )
 
 
 class TestStats(unittest.TestCase):
@@ -445,13 +507,13 @@ class TestCalibration(unittest.TestCase):
             with self.assertRaises(ValueError):
                 refine_threshold_continuous([0.5], [0.2], base_threshold=float("nan"))
             with self.assertRaises(ValueError):
-                refine_threshold_continuous([0.5], [0.2], target_fp=float("inf"))  # type: ignore[arg-type]
+                refine_threshold_continuous([0.5], [0.2], target_fp=cast(Any, float("inf")))
             with self.assertRaises(ValueError):
                 refine_threshold_continuous([0.5], [0.2], max_fpr=float("inf"))
             with self.assertRaises(ValueError):
                 refine_2d_continuous([(0.8, float("inf"))], [(0.2, 1.0)])
             with self.assertRaises(ValueError):
-                refine_2d_continuous([(0.8, 1.0)], [(0.2, 1.0)], target_fp=float("inf"))  # type: ignore[arg-type]
+                refine_2d_continuous([(0.8, 1.0)], [(0.2, 1.0)], target_fp=cast(Any, float("inf")))
             with self.assertRaises(ValueError):
                 refine_2d_continuous([(0.8, 1.0)], [(0.2, 1.0)], default_p=float("nan"))
 

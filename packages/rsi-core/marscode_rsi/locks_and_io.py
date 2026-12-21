@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
@@ -115,7 +115,7 @@ def atomic_symlink(target: str, link_path: Path) -> None:
 
 
 @contextmanager
-def acquire_flock(lock_path: Path, *, blocking: bool = True) -> Iterator[None]:
+def acquire_flock(lock_path: Path, *, blocking: bool = True) -> Generator[None, None, None]:
     """Acquire an exclusive advisory `fcntl.flock` on `lock_path`."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     flags = fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB)

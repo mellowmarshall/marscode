@@ -51,5 +51,5 @@ def rel_paths_digest(root: Path, rel_paths: Sequence[str]) -> str:
     """Compute a deterministic SHA-256 over sorted relative paths and file SHA-256 digests."""
     hasher = hashlib.sha256()
     for rel in sorted(rel_paths):
-        hasher.update(f"{rel}\0{sha256_file(root / rel)}\n".encode("utf-8"))
+        hasher.update(f"{rel}\0{sha256_file(root / rel)}\n".encode())
     return hasher.hexdigest()
