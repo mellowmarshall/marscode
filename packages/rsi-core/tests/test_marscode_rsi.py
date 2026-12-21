@@ -34,6 +34,7 @@ from marscode_rsi.hashing import (
     sha256_file,
 )
 from marscode_rsi.holdout_ledger import (
+    HOLDOUT_LEDGER_SCHEMA,
     HoldoutLedgerError,
     can_test_holdout_candidate,
     load_holdout_ledger,
@@ -184,15 +185,63 @@ class TestHoldoutLedger(unittest.TestCase):
                     validate_max_holdout_candidates(bad)
             self.assertEqual(validate_max_holdout_candidates(2), 2)
 
-            # Corrupt JSON, non-object JSON, and corrupt critical fields must fail closed without backup/reset.
+            # Corrupt JSON, non-object JSON, incompatible schema, missing counter/limit, and corrupt fields fail closed.
             for bad_payload in (
                 "{corrupt",
                 json.dumps(["not-an-object"]),
-                json.dumps({"holdout_candidates_tested_since_promotion": "bad"}),
-                json.dumps({"holdout_generation": 0}),
-                json.dumps({"max_holdout_candidates": True}),
-                json.dumps({"test_session_ids": "nope"}),
-                json.dumps({"test_query_hashes": None}),
+                json.dumps({}),
+                json.dumps(
+                    {
+                        "schema": "other/v99",
+                        "holdout_candidates_tested_since_promotion": 0,
+                        "max_holdout_candidates": 2,
+                    }
+                ),
+                json.dumps({"schema": HOLDOUT_LEDGER_SCHEMA, "max_holdout_candidates": 2}),
+                json.dumps(
+                    {
+                        "schema": HOLDOUT_LEDGER_SCHEMA,
+                        "holdout_candidates_tested_since_promotion": 0,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "schema": HOLDOUT_LEDGER_SCHEMA,
+                        "holdout_candidates_tested_since_promotion": "bad",
+                        "max_holdout_candidates": 2,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "schema": HOLDOUT_LEDGER_SCHEMA,
+                        "holdout_generation": -1,
+                        "holdout_candidates_tested_since_promotion": 0,
+                        "max_holdout_candidates": 2,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "schema": HOLDOUT_LEDGER_SCHEMA,
+                        "holdout_candidates_tested_since_promotion": 0,
+                        "max_holdout_candidates": True,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "schema": HOLDOUT_LEDGER_SCHEMA,
+                        "holdout_candidates_tested_since_promotion": 0,
+                        "max_holdout_candidates": 2,
+                        "test_session_ids": "nope",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "schema": HOLDOUT_LEDGER_SCHEMA,
+                        "holdout_candidates_tested_since_promotion": 0,
+                        "max_holdout_candidates": 2,
+                        "test_query_hashes": None,
+                    }
+                ),
             ):
                 ledger_p.write_text(bad_payload, encoding="utf-8")
                 with self.assertRaises(HoldoutLedgerError):
@@ -208,7 +257,17 @@ class TestHoldoutLedger(unittest.TestCase):
                 self.assertEqual(ledger_p.read_text(encoding="utf-8"), bad_payload)
                 self.assertFalse(any(p.name.endswith(".bak") for p in Path(td).iterdir()))
 
-            ledger_p.write_text(json.dumps({"test_text_hashes": ["legacy1"]}), encoding="utf-8")
+            ledger_p.write_text(
+                json.dumps(
+                    {
+                        "schema": HOLDOUT_LEDGER_SCHEMA,
+                        "holdout_candidates_tested_since_promotion": 0,
+                        "max_holdout_candidates": 2,
+                        "test_text_hashes": ["legacy1"],
+                    }
+                ),
+                encoding="utf-8",
+            )
             updated = update_holdout_ledger(ledger_p, {"s1"}, {"q1"}, {"t1"})
             self.assertEqual(updated["test_text_hashes"], ["legacy1"])
             self.assertEqual(updated["test_session_ids"], ["s1"])
@@ -247,11 +306,32 @@ class TestHoldoutLedger(unittest.TestCase):
                         ledger_p, "c-bad", max_holdout_candidates=cast(Any, bad)
                     )
             strict_p = Path(td) / "strict_ledger.json"
-            strict_p.write_text(json.dumps({"max_holdout_candidates": 1}), encoding="utf-8")
+            strict_p.write_text(
+                json.dumps(
+                    {
+                        "schema": HOLDOUT_LEDGER_SCHEMA,
+                        "holdout_candidates_tested_since_promotion": 0,
+                        "max_holdout_candidates": 1,
+                    }
+                ),
+                encoding="utf-8",
+            )
             self.assertEqual(load_holdout_ledger(strict_p, max_holdout_candidates=2)["max_holdout_candidates"], 1)
             record_holdout_candidate_test(strict_p, "only-one", max_holdout_candidates=2)
             with self.assertRaises(RuntimeError):
                 record_holdout_candidate_test(strict_p, "too-many", max_holdout_candidates=2)
+
+            custom_p = Path(td) / "custom_ledger.json"
+            custom_schema = "custom-holdout/v1"
+            update_holdout_ledger(custom_p, {"s1"}, {"q1"}, schema=custom_schema)
+            self.assertEqual(load_holdout_ledger(custom_p, schema=custom_schema)["schema"], custom_schema)
+            ok_custom, _ = can_test_holdout_candidate(custom_p, schema=custom_schema)
+            self.assertTrue(ok_custom)
+            record_holdout_candidate_test(custom_p, "cc-1", schema=custom_schema)
+            reset_holdout_candidates_on_promotion(custom_p, "m-2", schema=custom_schema)
+            reset_holdout_budget(custom_p, "rotate", schema=custom_schema)
+            with self.assertRaises(HoldoutLedgerError):
+                load_holdout_ledger(custom_p)
 
 
 class TestSimMemory(unittest.TestCase):
@@ -695,6 +775,119 @@ class TestAuditor(unittest.TestCase):
             )
             self.assertEqual(bad_tests_rcpt["status"], "fail")
             self.assertTrue(any(c["name"] == "manifest-tests" for c in bad_tests_rcpt["checks"]))
+
+
+class TestStaticAudit(unittest.TestCase):
+    def _write_pkg(
+        self,
+        root: Path,
+        modules: dict[str, str],
+        tests: dict[str, str] | None = None,
+    ) -> tuple[Path, Path]:
+        pkg_dir = root / "sample_pkg"
+        tests_dir = root / "tests"
+        pkg_dir.mkdir(parents=True)
+        tests_dir.mkdir(parents=True)
+        for name, body in modules.items():
+            (pkg_dir / name).write_text(body, encoding="utf-8")
+        for name, body in (tests or {}).items():
+            (tests_dir / name).write_text(body, encoding="utf-8")
+        return pkg_dir, tests_dir
+
+    def test_reachability_dead_chains_constants_and_staged_module_gating(self) -> None:
+        import importlib.util
+
+        static_path = Path(__file__).resolve().parent / "check_static.py"
+        spec = importlib.util.spec_from_file_location("check_static", static_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        audit_package = cast(Any, mod).audit_package
+
+        with tempfile.TemporaryDirectory() as td:
+            pkg, tests = self._write_pkg(
+                Path(td),
+                {
+                    "__init__.py": 'from .core import entry\n__version__ = "1.0"\n__all__ = ["__version__", "entry"]\n',
+                    "core.py": "from .helper import used\ndef entry(): return used()\n",
+                    "helper.py": "def used(): return 1\n",
+                },
+            )
+            self.assertEqual(
+                audit_package(pkg, tests, file_age_days_fn=lambda _p: 99.0, issue_is_open_fn=lambda _n: False),
+                [],
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            pkg, tests = self._write_pkg(
+                Path(td),
+                {
+                    "__init__.py": 'from .core import entry\n__all__ = ["entry"]\n',
+                    "core.py": (
+                        "DEAD_CONST = 7\n"
+                        "def entry(): return 1\n"
+                        "def _a(): return _b()\n"
+                        "def _b(): return 2\n"
+                        "def _loop(): return _loop()\n"
+                    ),
+                },
+                {"test_dead.py": "from sample_pkg.core import _a\n"},
+            )
+            errs = audit_package(pkg, tests, file_age_days_fn=lambda _p: 1.0, issue_is_open_fn=lambda _n: True)
+            joined = "\n".join(errs)
+            self.assertIn("DEAD_CONST", joined)
+            self.assertIn("'_a'", joined)
+            self.assertIn("'_b'", joined)
+            self.assertIn("'_loop'", joined)
+
+        with tempfile.TemporaryDirectory() as td:
+            pkg, tests = self._write_pkg(
+                Path(td),
+                {
+                    "__init__.py": 'from .core import entry\n__all__ = ["entry"]\n',
+                    "core.py": "def entry(): return 1\n",
+                    "orphan.py": "def stale(): return 2\n",
+                },
+            )
+            self.assertTrue(
+                any("orphan.py" in e for e in audit_package(pkg, tests, file_age_days_fn=lambda _p: 15.0))
+            )
+            self.assertEqual(
+                audit_package(pkg, tests, file_age_days_fn=lambda _p: 3.0),
+                [],
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            pkg, tests = self._write_pkg(
+                Path(td),
+                {
+                    "__init__.py": 'from .core import entry\n__all__ = ["entry"]\n',
+                    "core.py": "def entry(): return 1\n",
+                    "staged.py": "# staged: #984\ndef wip(): return 2\n",
+                },
+            )
+            self.assertEqual(
+                audit_package(pkg, tests, file_age_days_fn=lambda _p: 30.0, issue_is_open_fn=lambda n: n == 984),
+                [],
+            )
+            self.assertTrue(
+                any(
+                    "staged.py" in e
+                    for e in audit_package(pkg, tests, file_age_days_fn=lambda _p: 30.0, issue_is_open_fn=lambda _n: False)
+                )
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            pkg, tests = self._write_pkg(
+                Path(td),
+                {
+                    "__init__.py": 'from .core import entry\n__all__ = ["entry"]\n',
+                    "core.py": "import requests\ndef entry(): return requests\n",
+                },
+            )
+            self.assertTrue(
+                any("non-stdlib import 'requests'" in e for e in audit_package(pkg, tests, file_age_days_fn=lambda _p: 1.0))
+            )
 
 
 if __name__ == "__main__":
