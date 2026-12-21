@@ -192,6 +192,7 @@ class TestHoldoutLedger(unittest.TestCase):
                 json.dumps({"holdout_generation": 0}),
                 json.dumps({"max_holdout_candidates": True}),
                 json.dumps({"test_session_ids": "nope"}),
+                json.dumps({"test_query_hashes": None}),
             ):
                 ledger_p.write_text(bad_payload, encoding="utf-8")
                 with self.assertRaises(HoldoutLedgerError):
@@ -350,6 +351,22 @@ class TestSimMemory(unittest.TestCase):
                     failure_tag="bad",
                     max_problem_groups=0,
                 )
+
+            nonlist_p = Path(td) / "sim_nonlist.json"
+            nonlist_p.write_text(json.dumps({"schema_version": 1, "problems": {"p1": 5}}), encoding="utf-8")
+            self.assertEqual(summarize_sim_memory(nonlist_p)["total_attempts"], 0)
+            record_sim_attempt(
+                nonlist_p,
+                cycle_id="c-rec",
+                problem_id="p1",
+                status="rejected",
+                accepted=False,
+                pre_predicted=False,
+                post_fixed=False,
+                missed=True,
+                failure_tag="drift",
+            )
+            self.assertEqual(summarize_sim_memory(nonlist_p)["total_attempts"], 1)
 
 
 class TestStats(unittest.TestCase):

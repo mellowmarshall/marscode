@@ -118,7 +118,8 @@ def record_sim_attempt(
     with acquire_flock(_lock_path(path)):
         doc = _load_unlocked(path)
         problems: dict[str, list[dict[str, Any]]] = doc["problems"]
-        bucket = list(problems.get(pid) or [])
+        raw_bucket = problems.get(pid)
+        bucket = list(raw_bucket) if isinstance(raw_bucket, list) else []
         bucket.append(entry)
         if len(bucket) > max_per_problem:
             bucket = bucket[-max_per_problem:]
@@ -181,6 +182,8 @@ def summarize_sim_memory(path: Path) -> dict[str, Any]:
     total = accepted = rejected = skipped = errored = forced = 0
     tags: dict[str, int] = {}
     for bucket in (doc.get("problems") or {}).values():
+        if not isinstance(bucket, list):
+            continue
         for row in bucket:
             if not isinstance(row, dict):
                 continue

@@ -59,7 +59,7 @@ def _require_ledger_int(raw: dict[str, Any], key: str, *, default: int, min_valu
 
 
 def _require_ledger_list(raw: dict[str, Any], key: str) -> list[Any]:
-    if key not in raw or raw[key] is None:
+    if key not in raw:
         return []
     val = raw[key]
     if not isinstance(val, list):
