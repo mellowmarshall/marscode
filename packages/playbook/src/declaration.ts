@@ -34,7 +34,6 @@ export const CONTRACT_NAMES = [
   "maps",
   "tools",
   "docs",
-  "rsi",
 ] as const;
 export type ContractName = (typeof CONTRACT_NAMES)[number];
 
@@ -124,6 +123,7 @@ const RETIRED_SETTINGS: ReadonlyMap<string, string> = new Map(
 
 const RETIRED_CONTRACTS: Readonly<Record<string, string>> = {
   junk: "tracked junk is the ship queue's house stage in every repo; delete contracts.junk",
+  rsi: "removed: RSI contracts live outside playbook; delete contracts.rsi",
 };
 
 export type DeclarationData = Readonly<Record<string, unknown>>;

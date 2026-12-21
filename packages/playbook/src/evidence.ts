@@ -15,7 +15,6 @@ import { readReceiptCandidate, type EvidenceSourceInput } from "./evidenceSource
 import { hasTrackedChanges, resolveCommit, resolveTree } from "./git.ts";
 import { parseHostIpcFactor } from "./hostIpcFactor.ts";
 import { failed, passed, unproven, type CheckResult } from "./result.ts";
-import { validateRsiEvidenceSpecifics } from "./rsiEvidence.ts";
 import { isRecord } from "./strictJson.ts";
 
 export const EVIDENCE_SCHEMA = "playbook-evidence/v1";
@@ -431,7 +430,6 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
     errors.push(...adaptive);
   }
   if (section === "size") validateSizeSpecifics(measurements, errors);
-  if (section === "rsi") validateRsiEvidenceSpecifics(measurements, settings, errors);
 
   if (status === "unproven" && errors.length === 0) {
     const why =

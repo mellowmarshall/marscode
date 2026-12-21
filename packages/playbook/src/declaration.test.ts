@@ -8,6 +8,7 @@ import schemaJson from "../schema/playbook.schema.json" with { type: "json" };
 import { normalizeExceptions } from "./bypass.ts";
 import { runCheck } from "./checks.ts";
 import { loadDeclaration, parseDeclarationText, validateDeclaration } from "./declaration.ts";
+import { MINIMAL_DECLARATION } from "./declarationMinimal.ts";
 import { assertSupportedSchema, SchemaKeywordError } from "./declarationSchema.ts";
 import { repoName } from "./git.ts";
 import { declarationRatchet } from "./ratchet.ts";
@@ -83,6 +84,32 @@ describe("playbook.json parsing", () => {
     const base = parseDeclarationText(text, { base: true });
     expect(base.errors).toEqual([]);
     expect(base.data?.version).toBeUndefined();
+  });
+
+  it("refuses retired contracts.rsi in head, strips it from base, and omits it from minimal init", () => {
+    const text = JSON.stringify({
+      contracts: {
+        ...evidenceDeclaration().contracts,
+        rsi: {
+          file: "rsi.json",
+          evidence: ".playbook/evidence/rsi.json",
+          tier: 2,
+          regime: "small-model",
+        },
+      },
+    });
+    const head = parseDeclarationText(text);
+    expect(
+      head.errors.some((e) =>
+        e.startsWith(
+          "contracts.rsi: removed: RSI contracts live outside playbook; delete contracts.rsi",
+        ),
+      ),
+    ).toBe(true);
+    const base = parseDeclarationText(text, { base: true });
+    expect(base.errors).toEqual([]);
+    expect((base.data?.contracts as Record<string, unknown> | undefined)?.rsi).toBeUndefined();
+    expect("rsi" in MINIMAL_DECLARATION.contracts).toBe(false);
   });
 
   it("reports duplicate keys and bad JSON as not valid JSON", () => {
