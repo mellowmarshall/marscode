@@ -14,6 +14,7 @@ import { declarationRatchet } from "./ratchet.ts";
 import { resolveTree } from "./git.ts";
 import { detectAiWork } from "./rsiDetect.ts";
 import { evaluateRsiManifest } from "./rsiEvaluate.ts";
+import { listRsiModules } from "./rsiPythonScan.ts";
 import { loadRsiManifest, type RsiManifest } from "./rsiSchema.ts";
 import {
   cleanupTempDirs,
@@ -440,7 +441,6 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
       ...manifest,
       rsiDir: "other",
       entrypoint: "other/run.py",
-      maxModules: 40,
       tests: [],
       layers: {
         ...manifest.layers,
@@ -454,10 +454,9 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
       { contracts: { rsi: { file: "rsi.json", tier: 2 } } },
       { contracts: { rsi: { file: "rsi.json", tier: 2 } } },
       () => JSON.stringify(ratWeak),
-      () => JSON.stringify({ ...manifest, maxModules: 25 }),
+      () => JSON.stringify(manifest),
     );
     expect(ratRes.problems.some((p) => p.includes("rsiDir changed"))).toBe(true);
-    expect(ratRes.problems.some((p) => p.includes("maxModules raised"))).toBe(true);
     expect(ratRes.problems.some((p) => p.includes("judge removed"))).toBe(true);
     expect(ratRes.problems.some((p) => p.includes("minPositives lowered"))).toBe(true);
     expect(ratRes.problems.some((p) => p.includes("pinnedBackend removed"))).toBe(true);
@@ -478,7 +477,7 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
     ).toBe(true);
   });
 
-  it("rejects file-as-rsiDir, scans nested subdirs, clamps maxModules to tier default, and fails >1 MiB files", () => {
+  it("rejects file-as-rsiDir, scans nested subdirs, and fails >1 MiB files", () => {
     const { repo, manifest } = writeValidTier2RsiRepo();
     repo.write("scripts/rsi/nested/evil.py", "ewc_lambda = 0.0\n");
     const bigLine = `${"x".repeat(1200)}\n`;
@@ -498,14 +497,6 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
     const fileAsDir: RsiManifest = { ...manifest, rsiDir: "scripts/rsi/runner.py" };
     const evFileDir = evaluateRsiManifest(repo.root, fileAsDir);
     expect(evFileDir.errors.some((e) => e.message.includes("real directory"))).toBe(true);
-
-    const clampedTier1: RsiManifest = {
-      ...manifest,
-      tier: 1,
-      maxModules: 50,
-    };
-    const evClamp = evaluateRsiManifest(repo.root, clampedTier1);
-    expect(evClamp.errors.some((e) => e.message.includes("exceeds Tier 1 limit (5)"))).toBe(true);
   });
 
   it("upgrades contracts.rsi.none on playbook rsi-init without --force and honors PLAYBOOK_EVIDENCE_DIR/JOB in the generated emitter", async () => {
@@ -579,71 +570,40 @@ describe("RSI contract schema, detector, evaluator, and ratchet", () => {
     }
   });
 
-  it("stops RSI evaluation early past maxModules and prioritizes non-package.json manifests in bounded detection", () => {
-    const capRepo = makeFixtureRepo("pb-rsi-cap-");
-    capRepo.write("scripts/rsi/runner.py", "def run(): pass\n");
-    capRepo.write("scripts/rsi/curate.py", "def cur(): pass\n");
-    capRepo.write("scripts/rsi/gate.py", "def gate(): pass\n");
-    capRepo.write("scripts/rsi/stats.py", "def st(): pass\n");
-    capRepo.write("scripts/rsi/mem.py", "def mem(): pass\n");
-    capRepo.write("scripts/rsi/extra1.py", "def e1(): pass\n");
-    capRepo.write("scripts/rsi/extra2.py", "def e2(): pass\n");
+  it("allows 30+ focused <=500 LOC Tier-2 modules without warnings, bounds listRsiModules discovery, and prioritizes non-package.json manifests", () => {
+    const { repo, manifest } = writeValidTier2RsiRepo();
+    for (let i = 0; i < 20; i++) {
+      repo.write(
+        `scripts/rsi/seam_${String(i).padStart(2, "0")}.py`,
+        `def fn_${i}():\n    return ${i}\n`,
+      );
+    }
+    repo.commit("32 modules");
+    const evMany = evaluateRsiManifest(repo.root, manifest);
+    expect(evMany.moduleCount).toBe(32);
+    expect(evMany.errors).toEqual([]);
+    expect(evMany.warnings).toEqual([]);
+    expect(evMany.antiPlaybookClean).toBe(true);
+
+    const bounded = listRsiModules(repo.root, manifest, 15);
+    expect(bounded.truncated).toBe(true);
+    expect(bounded.modules.length).toBe(16);
+
+    const { repo: capRepo, manifest: capManifest } = writeValidTier2RsiRepo();
+    for (let i = 0; i < 201; i++) {
+      capRepo.write(
+        `scripts/rsi/m_${String(i).padStart(3, "0")}.py`,
+        `def m_${i}():\n    return ${i}\n`,
+      );
+    }
     capRepo.write("scripts/rsi/z_evil.py", "ewc_lambda = 0.0\n");
-    capRepo.write("scripts/rsi/test_rsi.py", "def test_ok(): pass\n");
-    const tier1Manifest: RsiManifest = {
-      schema: "marscode-rsi/v1",
-      tier: 1,
-      regime: "small-model",
-      entrypoint: "scripts/rsi/runner.py",
-      rsiDir: "scripts/rsi",
-      layers: {
-        l0_execution: {
-          runnerModule: "scripts/rsi/runner.py",
-          atomicPromote: true,
-          timeoutHandling: true,
-          contentHashing: true,
-        },
-        l1_data: {
-          curationModule: "scripts/rsi/curate.py",
-          groupSplitKey: "session_id",
-          dataAccumulation: true,
-        },
-        l2_eval: {
-          gateModule: "scripts/rsi/gate.py",
-          statsModule: "scripts/rsi/stats.py",
-          holdoutLedger: "holdout_ledger.json",
-          maxHoldoutCandidates: 2,
-          fixedAnchorSuites: ["anchor_v1"],
-          statMethod: "bootstrap",
-          minPositives: 10,
-          cumulativeAnchorFloor: false,
-          untunedFallback: true,
-        },
-        l5_memory: {
-          memoryModule: "scripts/rsi/mem.py",
-          attemptLedger: "sim_memory.json",
-          recordsRejects: true,
-          compactTopK: 8,
-        },
-      },
-      antiPlaybook: {
-        noDeadRegularizers: true,
-        noUnboundedBiasRatchet: true,
-        noMtimeOrSizeHash: true,
-        noSameFamilyJudge: true,
-        noSyntheticReplacement: true,
-        noCoarseBitmaskGrid: true,
-      },
-      tests: ["scripts/rsi/test_rsi.py"],
-    };
-    capRepo.writeJson("rsi.json", tier1Manifest);
-    capRepo.commit("over cap");
-    const ev = evaluateRsiManifest(capRepo.root, tier1Manifest);
-    expect(ev.moduleCount).toBeLessThanOrEqual(6);
-    expect(ev.antiPlaybookClean).toBe(false);
-    expect(ev.layersVerified).toEqual([]);
-    expect(ev.errors.some((e) => e.message.includes("exceeds Tier 1 limit (5)"))).toBe(true);
-    expect(ev.errors.some((e) => e.message.includes("ewc_lambda"))).toBe(false);
+    const evCap = evaluateRsiManifest(capRepo.root, capManifest);
+    expect(evCap.antiPlaybookClean).toBe(false);
+    expect(evCap.layersVerified).toEqual([]);
+    expect(evCap.errors.some((e) => e.message.includes("exceeded 200-module safety ceiling"))).toBe(
+      true,
+    );
+    expect(evCap.errors.some((e) => e.message.includes("ewc_lambda"))).toBe(false);
 
     const manyPkgRepo = makeFixtureRepo("pb-rsi-manypkg-");
     for (let i = 0; i < 75; i++) {

@@ -28,7 +28,6 @@ export interface RsiManifest {
   readonly regime: RsiRegime;
   readonly entrypoint: string;
   readonly rsiDir?: string | undefined;
-  readonly maxModules?: number | undefined;
   readonly layers: {
     readonly l0_execution: {
       readonly runnerModule: string;

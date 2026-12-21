@@ -13,7 +13,6 @@
     "regime": { "type": "string", "enum": ["small-model", "llm-post-train", "harness"] },
     "entrypoint": { "$ref": "#/$defs/path" },
     "rsiDir": { "$ref": "#/$defs/path" },
-    "maxModules": { "type": "integer", "minimum": 1, "maximum": 50 },
     "layers": {
       "type": "object",
       "additionalProperties": false,

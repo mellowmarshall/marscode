@@ -55,6 +55,7 @@ const SKIP_WALK_DIRS = new Set([
 ]);
 
 export const MAX_WALK_ENTRIES = 2_000;
+export const MAX_SCAN_MODULES = 200;
 
 export interface RsiModuleDiscovery {
   readonly modules: ReadonlyArray<string>;
@@ -65,12 +66,12 @@ export interface RsiModuleDiscovery {
 export function listRsiModules(
   root: string,
   manifest: RsiManifest,
-  maxModules: number,
+  scanLimit: number = MAX_SCAN_MODULES,
 ): RsiModuleDiscovery {
   const refSet = new Set(referencedManifestPaths(manifest));
   const testSet = new Set(manifest.tests);
   const codeRefs = [...refSet].filter((rel) => !testSet.has(rel)).toSorted();
-  if (codeRefs.length > maxModules) {
+  if (codeRefs.length > scanLimit) {
     return { modules: codeRefs, truncated: true, walkLimitHit: false };
   }
   const dir = (manifest.rsiDir ?? NodePath.posix.dirname(manifest.entrypoint)).replace(/\/+$/, "");
@@ -125,7 +126,7 @@ export function listRsiModules(
       if (!/\.(?:py|ts|js|rs)$/.test(name)) continue;
       if (dedicatedRsiDir || /^rsi[_-]/.test(name)) {
         modules.add(childRel);
-        if (modules.size > maxModules) {
+        if (modules.size > scanLimit) {
           truncated = true;
           break;
         }
