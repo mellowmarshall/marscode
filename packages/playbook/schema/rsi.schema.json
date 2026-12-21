@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:marscode:schema:rsi",
+  "title": "RSI loop contract manifest (marscode-rsi/v1)",
+  "description": "Declares the repository's Recursive Self-Improvement (RSI) tier, regime, L0-L7 implementation bindings, Anti-Playbook compliance, and verification test files.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "tier", "regime", "entrypoint", "layers", "antiPlaybook", "tests"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "schema": { "type": "string", "enum": ["marscode-rsi/v1"] },
+    "tier": { "type": "integer", "enum": [1, 2, 3] },
+    "regime": { "type": "string", "enum": ["small-model", "llm-post-train", "harness"] },
+    "entrypoint": { "$ref": "#/$defs/path" },
+    "rsiDir": { "$ref": "#/$defs/path" },
+    "maxModules": { "type": "integer", "minimum": 1, "maximum": 50 },
+    "layers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["l0_execution", "l1_data", "l2_eval", "l5_memory"],
+      "properties": {
+        "l0_execution": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["runnerModule", "atomicPromote", "timeoutHandling", "contentHashing"],
+          "properties": {
+            "runnerModule": { "$ref": "#/$defs/path" },
+            "remoteModule": { "$ref": "#/$defs/path" },
+            "promoteModule": { "$ref": "#/$defs/path" },
+            "atomicPromote": { "type": "boolean" },
+            "timeoutHandling": { "type": "boolean" },
+            "contentHashing": { "type": "boolean" },
+            "pinnedBackend": { "type": "string", "minLength": 1 },
+            "auditorModule": { "$ref": "#/$defs/path" }
+          }
+        },
+        "l1_data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["curationModule", "groupSplitKey", "dataAccumulation"],
+          "properties": {
+            "curationModule": { "$ref": "#/$defs/path" },
+            "prunerModule": { "$ref": "#/$defs/path" },
+            "groupSplitKey": { "type": "string", "minLength": 1 },
+            "dataAccumulation": { "type": "boolean" },
+            "judge": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["module", "crossFamily", "pruneOnSkip", "maxBacklog", "maxAgeDays"],
+              "properties": {
+                "module": { "$ref": "#/$defs/path" },
+                "crossFamily": { "type": "boolean" },
+                "pruneOnSkip": { "type": "boolean" },
+                "maxBacklog": { "type": "integer", "minimum": 0 },
+                "maxAgeDays": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        },
+        "l2_eval": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "gateModule",
+            "statsModule",
+            "holdoutLedger",
+            "maxHoldoutCandidates",
+            "fixedAnchorSuites",
+            "statMethod",
+            "minPositives",
+            "untunedFallback"
+          ],
+          "properties": {
+            "gateModule": { "$ref": "#/$defs/path" },
+            "statsModule": { "$ref": "#/$defs/path" },
+            "holdoutLedger": { "$ref": "#/$defs/path" },
+            "phase1aScreen": { "$ref": "#/$defs/path" },
+            "maxHoldoutCandidates": { "type": "integer", "minimum": 1, "maximum": 10 },
+            "fixedAnchorSuites": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "statMethod": {
+              "type": "string",
+              "enum": ["bootstrap", "mcnemar", "e_value", "confidence_sequence"]
+            },
+            "minPositives": { "type": "integer", "minimum": 1 },
+            "cumulativeAnchorFloor": { "type": "boolean" },
+            "untunedFallback": { "type": "boolean" }
+          }
+        },
+        "l3_router": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["calibrationFastPath", "biasAnchorMode", "calibrationReplayMin"],
+          "properties": {
+            "calibrationFastPath": { "$ref": "#/$defs/path" },
+            "configModule": { "$ref": "#/$defs/path" },
+            "biasAnchorMode": { "type": "string", "enum": ["gen0-clamped", "none"] },
+            "calibrationReplayMin": { "type": "integer", "minimum": 0 },
+            "sufficiencyGated": { "type": "boolean" }
+          }
+        },
+        "l4_adaptation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["trainModule", "mergeStrategy", "interferenceControl"],
+          "properties": {
+            "trainModule": { "$ref": "#/$defs/path" },
+            "mergeStrategy": { "type": "string", "minLength": 1 },
+            "interferenceControl": { "type": "string", "minLength": 1 },
+            "sharedBackboneMultiSeed": { "type": "boolean" }
+          }
+        },
+        "l5_memory": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["memoryModule", "attemptLedger", "recordsRejects"],
+          "properties": {
+            "memoryModule": { "$ref": "#/$defs/path" },
+            "attemptLedger": { "type": "string", "minLength": 1 },
+            "recordsRejects": { "type": "boolean" },
+            "compactTopK": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "l6_search": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["singleExplorerDefault", "continuousSweeps"],
+          "properties": {
+            "replayModule": { "$ref": "#/$defs/path" },
+            "singleExplorerDefault": { "type": "boolean" },
+            "continuousSweeps": { "type": "boolean" },
+            "failureTaxonomy": { "type": "boolean" }
+          }
+        },
+        "l7_governance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["readOnlyLockedPaths", "editableMetaPaths"],
+          "properties": {
+            "readOnlyLockedPaths": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/path" }
+            },
+            "editableMetaPaths": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/path" }
+            }
+          }
+        }
+      }
+    },
+    "antiPlaybook": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "noDeadRegularizers",
+        "noUnboundedBiasRatchet",
+        "noMtimeOrSizeHash",
+        "noSameFamilyJudge",
+        "noSyntheticReplacement",
+        "noCoarseBitmaskGrid"
+      ],
+      "properties": {
+        "noDeadRegularizers": { "type": "boolean" },
+        "noUnboundedBiasRatchet": { "type": "boolean" },
+        "noMtimeOrSizeHash": { "type": "boolean" },
+        "noSameFamilyJudge": { "type": "boolean" },
+        "noSyntheticReplacement": { "type": "boolean" },
+        "noCoarseBitmaskGrid": { "type": "boolean" }
+      }
+    },
+    "tests": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/path" }
+    }
+  },
+  "$defs": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*\\.\\.)[^\\0]+$"
+    }
+  }
+}

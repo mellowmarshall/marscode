@@ -13,6 +13,7 @@ export const MINIMAL_DECLARATION = {
     fleet: { none: "no deployed infrastructure yet" },
     optimization: { none: "nothing to budget: no route, job or action" },
     tools: { evidence: ".playbook/evidence/tools.json" },
+    rsi: { none: "no AI/ML model training, inference, or RSI loop yet" },
   },
   ci: {
     evidence: ".playbook/evidence/ci.json",

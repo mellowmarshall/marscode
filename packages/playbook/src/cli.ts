@@ -28,6 +28,8 @@ import { cmdIntentAudit, cmdIntentDiff } from "./intentCommands.ts";
 import { gateBase, repoName, repoRoot } from "./git.ts";
 import { cmdPrimitives } from "./primitivesCli.ts";
 import { EXIT_FAIL, EXIT_USAGE, renderResult } from "./result.ts";
+import { cmdRsiCheck } from "./rsiCheck.ts";
+import { cmdRsiInit } from "./rsiInit.ts";
 import { aggregateReviewStats, sortRecordsNewestFirst } from "./statsAggregate.ts";
 import {
   collectReviewRecords,
@@ -477,6 +479,8 @@ export async function runPlaybookCli(argv: ReadonlyArray<string>, io: CliIo): Pr
     if (cmd === "intent-audit") return cmdIntentAudit(root, rest, io);
     if (cmd === "ci-files") return cmdCiFiles(root, rest, io);
     if (cmd === "ci-probes") return await cmdCiProbes(root, rest, io);
+    if (cmd === "rsi-check") return cmdRsiCheck(root, rest, io);
+    if (cmd === "rsi-init") return cmdRsiInit(root, rest, io);
   } catch (cause) {
     io.err(`playbook ${cmd}: ${cause instanceof Error ? cause.message : String(cause)}`);
     return EXIT_USAGE;

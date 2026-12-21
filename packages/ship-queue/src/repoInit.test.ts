@@ -264,4 +264,40 @@ describe("ship-queue init", () => {
     expect(good.out).toMatch(/doctor summary: \d+ passed, 0 failed, \d+ warning\(s\)\n$/);
     expect(good.code).toBe(0);
   });
+
+  it("auto-scaffolds rsi.json when AI/ML/RSI work is present and fails --doctor until valid", async () => {
+    const sb = makeSandbox();
+    const repo = sb.seed("sample-owner/ai-repo");
+    const lanes = NodePath.join(sb.tmp, "ai-lanes");
+    NodeFS.mkdirSync(NodePath.join(repo, "scripts/rsi"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(repo, "scripts/rsi/cycle.py"), "pass\n");
+    const initRes = await init(sb, ["--worktree-root", lanes, "--ci-entry", "true", repo]);
+    expect(initRes.code).toBe(0);
+    expect(NodeFS.existsSync(NodePath.join(repo, "rsi.json"))).toBe(true);
+    expect(initRes.out).toContain("playbook rsi-check");
+    const doc = await init(sb, ["--doctor", repo]);
+    expect(doc.code).toBe(1);
+    expect(doc.out).toContain("AI/ML/RSI work detected");
+
+    const custom = '{"schema":"marscode-rsi/v1","tier":3}\n';
+    NodeFS.writeFileSync(NodePath.join(repo, "rsi.json"), custom);
+    const forced = await init(sb, [
+      "--force",
+      "--worktree-root",
+      lanes,
+      "--ci-entry",
+      "true",
+      repo,
+    ]);
+    expect(forced.code).toBe(0);
+    expect(NodeFS.readFileSync(NodePath.join(repo, "rsi.json"), "utf8")).toBe(custom);
+
+    NodeFS.writeFileSync(
+      NodePath.join(repo, "playbook.json"),
+      JSON.stringify({ contracts: { rsi: { file: "config/custom-rsi.json" } } }),
+    );
+    const docCustom = await init(sb, ["--doctor", repo]);
+    expect(docCustom.code).toBe(1);
+    expect(docCustom.out).toContain("config/custom-rsi.json");
+  });
 });

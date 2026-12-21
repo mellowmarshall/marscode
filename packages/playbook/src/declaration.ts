@@ -34,6 +34,7 @@ export const CONTRACT_NAMES = [
   "maps",
   "tools",
   "docs",
+  "rsi",
 ] as const;
 export type ContractName = (typeof CONTRACT_NAMES)[number];
 

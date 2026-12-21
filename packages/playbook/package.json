@@ -82,6 +82,22 @@
       "types": "./src/ratchet.ts",
       "import": "./src/ratchet.ts"
     },
+    "./rsiDetect": {
+      "types": "./src/rsiDetect.ts",
+      "import": "./src/rsiDetect.ts"
+    },
+    "./rsiEvaluate": {
+      "types": "./src/rsiEvaluate.ts",
+      "import": "./src/rsiEvaluate.ts"
+    },
+    "./rsiInit": {
+      "types": "./src/rsiInit.ts",
+      "import": "./src/rsiInit.ts"
+    },
+    "./rsiSchema": {
+      "types": "./src/rsiSchema.ts",
+      "import": "./src/rsiSchema.ts"
+    },
     "./statsAggregate": {
       "types": "./src/statsAggregate.ts",
       "import": "./src/statsAggregate.ts"

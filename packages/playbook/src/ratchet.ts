@@ -5,6 +5,7 @@
  */ import { adaptiveCiProblems, isDeclaredAdaptive } from "./ciAdaptiveRatchet.ts";
 import { contractsOf, optedOut, type DeclarationData } from "./declaration.ts";
 import { exceptionIssueRefs, type IssueRef } from "./exceptionIssues.ts";
+import { rsiManifestRatchetProblems } from "./rsiRatchet.ts";
 import { isRecord } from "./strictJson.ts";
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -382,6 +383,9 @@ export function declarationRatchet(
         fileScope,
       ),
     );
+    if (name === "rsi") {
+      problems.push(...rsiManifestRatchetProblems(asRecord(old), asRecord(next), read, readBase));
+    }
   }
   if (isRecord(head.ci) && (!isRecord(base.ci) || optedOut(base.ci))) {
     checkScopedExceptions("ci.exceptions", [], head.ci.exceptions, { problems });
