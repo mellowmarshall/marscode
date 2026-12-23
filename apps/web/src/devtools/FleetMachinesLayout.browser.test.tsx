@@ -33,7 +33,7 @@ const hosts = mergeFleetHosts({
     state: "running",
   })),
   localSessions: [],
-  localAlerts: [],
+  localAlerts: [{ name: "tool drift", state: "firing", detail: "missing playwright-webkit@*" }],
   localWorktrees: null,
   nodes: { "host-b": { status: "online", host: { name: "host-b", cpus: 8, cpu_pct: 4 } } },
   hostsReport: unprobedReport,
@@ -73,6 +73,7 @@ describe("FleetMachinesView layout", () => {
       </TooltipProvider>,
     );
     await expect.element(screen.getByText("job 0", { exact: true })).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("missing playwright-webkit@*");
 
     const load = document.querySelector<HTMLElement>('[data-testid="fleet-load-panel"]')!;
     const localhosts = document.querySelector<HTMLElement>(

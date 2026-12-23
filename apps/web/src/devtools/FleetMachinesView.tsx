@@ -21,7 +21,6 @@ import {
 } from "./devtoolsStore";
 import { refreshSharedDevdeck } from "./devtoolsStreams";
 import {
-  FleetHostAlertsBanner,
   FleetHostProblemBanner,
   FleetOfflineBanner,
   FleetOfflineJobsFallback,
@@ -390,15 +389,12 @@ export function FleetMachinesView({
         ) : null}
 
         {selectedHost ? (
-          <>
-            <FleetHostProblemBanner
-              host={selectedHost}
-              busyKeys={busyKeys}
-              onProvisionHost={(h) => void handleProvisionHost(h)}
-              onCheckHosts={() => void handleCheckHosts()}
-            />
-            <FleetHostAlertsBanner host={selectedHost} />
-          </>
+          <FleetHostProblemBanner
+            host={selectedHost}
+            busyKeys={busyKeys}
+            onProvisionHost={(h) => void handleProvisionHost(h)}
+            onCheckHosts={() => void handleCheckHosts()}
+          />
         ) : null}
 
         {reportBanner ? (
