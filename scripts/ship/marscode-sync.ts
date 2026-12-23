@@ -14,16 +14,15 @@ import {
   listChangedFilesBetween,
   resolveHeadSha,
 } from "./marscode-sync-host-git.ts";
+import { installNodeClis, stageShipQueueVersion } from "./marscode-sync-cli-install.ts";
 import {
   acquireSyncLock,
-  installNodeClis,
   ensureWarmWorktree,
   findCommandOnPath,
   readSyncState,
   runChecked,
   runCmd,
   saveSyncState,
-  stageShipQueueVersion,
 } from "./marscode-sync-install.ts";
 import { syncInstalledDesignScan } from "./marscode-sync-design-scan.ts";
 import { loadCiHostsForSync, runCiHostsSync } from "./marscode-sync-ci-hosts.ts";

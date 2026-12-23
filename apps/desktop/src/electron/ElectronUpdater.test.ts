@@ -121,12 +121,25 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const path = yield* Path.Path;
         const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-appimage-install-" });
         const appImagePath = path.join(dir, "T3-Code.AppImage");
-        const stagedPath = path.join(dir, "T3-Code-1.0.1.AppImage");
+        const pendingDir = path.join(dir, "pending");
+        const stagedPath = path.join(pendingDir, "T3-Code-1.0.1.AppImage");
+        const probeScriptPath = path.join(dir, "relaunch-probe.sh");
         const fdReportPath = path.join(dir, "relaunched-fds.txt");
         const envReportPath = path.join(dir, "relaunched-env.txt");
-        yield* fileSystem.writeFileString(appImagePath, "old AppImage");
+        const oldBytes = Buffer.concat([
+          Buffer.from([0x7f, 0x45, 0x4c, 0x46]),
+          Buffer.from("old AppImage"),
+        ]);
+        const newBytes = Buffer.concat([
+          Buffer.from([0x7f, 0x45, 0x4c, 0x46]),
+          Buffer.from("new AppImage"),
+        ]);
+        yield* fileSystem.makeDirectory(pendingDir, { recursive: true });
+        yield* fileSystem.writeFile(appImagePath, oldBytes);
+        yield* fileSystem.writeFile(stagedPath, newBytes);
+        yield* fileSystem.chmod(stagedPath, 0o755);
         yield* fileSystem.writeFileString(
-          stagedPath,
+          probeScriptPath,
           [
             "#!/bin/sh",
             `ls /proc/self/fd > '${fdReportPath}'`,
@@ -134,7 +147,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
             "",
           ].join("\n"),
         );
-        yield* fileSystem.chmod(stagedPath, 0o755);
+        yield* fileSystem.chmod(probeScriptPath, 0o755);
 
         yield* Effect.acquireRelease(
           Effect.sync(() => {
@@ -164,13 +177,19 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         // Chromium files without O_CLOEXEC. Node cannot hold such a descriptor, so the
         // relaunch runs with fd 7 opened that way to stand in for them.
         const relaunched = yield* Deferred.make<void>();
+        let relaunchedTarget: string | undefined;
         const realSpawn = childProcess.spawn;
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             childProcess.spawn = (command, args, options) => {
+              relaunchedTarget = args[args.length - 1];
+              const execArgs =
+                relaunchedTarget === appImagePath
+                  ? [...args.slice(0, -1), probeScriptPath]
+                  : [...args];
               const child = realSpawn(
                 "bash",
-                ["-c", 'exec 7</dev/null; exec "$@"', "leaky-parent", command, ...args],
+                ["-c", 'exec 7</dev/null; exec "$@"', "leaky-parent", command, ...execArgs],
                 options,
               );
               child.once("exit", () => Deferred.doneUnsafe(relaunched, Effect.void));
@@ -189,6 +208,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         yield* electronUpdater.quitAndInstall({ isSilent: true, isForceRunAfter: true });
         yield* Deferred.await(relaunched);
 
+        assert.strictEqual(relaunchedTarget, appImagePath);
+        assert.deepEqual(Buffer.from(yield* fileSystem.readFile(appImagePath)), newBytes);
+        assert.strictEqual(yield* fileSystem.exists(stagedPath), false);
         const descriptors = (yield* fileSystem.readFileString(fdReportPath)).trim().split("\n");
         assert.notInclude(
           descriptors,
@@ -203,6 +225,48 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           "GSETTINGS_SCHEMA_DIR=<unset>",
           "APPIMAGE_SILENT_INSTALL=true",
         ]);
+      }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
+    );
+
+    it.live("preserves the existing AppImage when the staged update is empty or non-ELF", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-appimage-invalid-" });
+        const appImagePath = path.join(dir, "T3-Code.AppImage");
+        const stagedPath = path.join(dir, "T3-Code-corrupt.AppImage");
+        const oldBytes = Buffer.concat([
+          Buffer.from([0x7f, 0x45, 0x4c, 0x46]),
+          Buffer.from("working AppImage"),
+        ]);
+        yield* fileSystem.writeFile(appImagePath, oldBytes);
+        yield* fileSystem.chmod(appImagePath, 0o755);
+        yield* fileSystem.writeFile(stagedPath, new Uint8Array(0));
+
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            vi.stubEnv("APPIMAGE", appImagePath);
+          }),
+          () => Effect.sync(() => vi.unstubAllEnvs()),
+        );
+
+        autoUpdater.logger = null;
+        Object.assign(autoUpdater, {
+          quitAndInstallCalled: false,
+          downloadedUpdateHelper: {
+            file: stagedPath,
+            downloadedFileInfo: { isAdminRightsRequired: false },
+          },
+        });
+
+        const errors: Array<unknown> = [];
+        const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+        yield* electronUpdater.on("error", (err) => errors.push(err));
+        yield* electronUpdater.quitAndInstall({ isSilent: true, isForceRunAfter: true });
+
+        assert.strictEqual(errors.length, 1);
+        assert.deepEqual(Buffer.from(yield* fileSystem.readFile(appImagePath)), oldBytes);
+        assert.strictEqual(yield* fileSystem.exists(stagedPath), true);
       }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
     );
   },

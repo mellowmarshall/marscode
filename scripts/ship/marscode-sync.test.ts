@@ -7,7 +7,14 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { parseCliArgs } from "./marscode-sync-cli.ts";
 import { buildDesktopArtifactEnv, parseGlibcVersionFromLdd } from "./marscode-sync-desktop-env.ts";
-import { acquireSyncLock, runCmd, validateAndSwapAppImage } from "./marscode-sync-install.ts";
+import {
+  acquireSyncLock,
+  fsyncDirSync,
+  fsyncFileSync,
+  runCmd,
+  validateAndSwapAppImage,
+  writeFileAtomic,
+} from "./marscode-sync-install.ts";
 import { parityFingerprint } from "./marscode-sync-parity.ts";
 import { APP_IMAGE_TARGET_ID, SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
 import {
@@ -448,5 +455,103 @@ describe("desktop build env & atomic AppImage swap", () => {
     });
     expect(res.status).toBe(0);
     expect(res.stdout.length).toBe(2_000_000);
+  });
+
+  it("fsyncs temp file before rename and parent dir after rename in validateAndSwapAppImage and writeFileAtomic", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "marscode-sync-fsync-"));
+    cleanups.push(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+
+    const filePath = NodePath.join(dir, "state.json");
+    const fileEvents: Array<string> = [];
+    const fdLabels = new Map<number, string>();
+    const trackedFs = {
+      openSync: ((path: NodeFS.PathLike, flags: NodeFS.OpenMode, mode?: NodeFS.Mode) => {
+        const fd = NodeFS.openSync(path, flags, mode);
+        const pathStr = String(path);
+        fdLabels.set(fd, pathStr === dir ? "dir" : NodePath.basename(pathStr));
+        return fd;
+      }) as typeof NodeFS.openSync,
+      fsyncSync: (fd: number) => {
+        fileEvents.push(`fsync:${fdLabels.get(fd) ?? "unknown"}`);
+        NodeFS.fsyncSync(fd);
+      },
+      renameSync: (oldPath: NodeFS.PathLike, newPath: NodeFS.PathLike) => {
+        fileEvents.push(
+          `rename:${NodePath.basename(String(oldPath))}->${NodePath.basename(String(newPath))}`,
+        );
+        NodeFS.renameSync(oldPath, newPath);
+      },
+      closeSync: (fd: number) => {
+        fdLabels.delete(fd);
+        NodeFS.closeSync(fd);
+      },
+    };
+
+    writeFileAtomic(filePath, '{"ok":true}\n', 0o644, trackedFs);
+    expect(fileEvents).toEqual([
+      `fsync:state.json.next.${process.pid}`,
+      `rename:state.json.next.${process.pid}->state.json`,
+      "fsync:dir",
+    ]);
+    expect(NodeFS.readFileSync(filePath, "utf8")).toBe('{"ok":true}\n');
+
+    const srcPath = NodePath.join(dir, "src.AppImage");
+    const destPath = NodePath.join(dir, "MarsCode-main.AppImage");
+    const shaPath = NodePath.join(dir, ".MarsCode-main.AppImage.sha");
+    NodeFS.writeFileSync(
+      srcPath,
+      Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from("APP")]),
+    );
+    fileEvents.length = 0;
+    validateAndSwapAppImage({
+      sourcePath: srcPath,
+      destPath,
+      shaPath,
+      sha: "deadbeef",
+      skipVersionProbe: true,
+      fsOps: trackedFs,
+    });
+    expect(fileEvents).toEqual([
+      `fsync:.MarsCode-main.AppImage.tmp.${process.pid}`,
+      `rename:.MarsCode-main.AppImage.tmp.${process.pid}->MarsCode-main.AppImage`,
+      "fsync:dir",
+      `fsync:.MarsCode-main.AppImage.sha.next.${process.pid}`,
+      `rename:.MarsCode-main.AppImage.sha.next.${process.pid}->.MarsCode-main.AppImage.sha`,
+      "fsync:dir",
+    ]);
+
+    const existing = NodePath.join(dir, "keep.txt");
+    NodeFS.writeFileSync(existing, "original");
+    expect(() =>
+      writeFileAtomic(existing, "replacement", 0o644, {
+        fsyncSync: () => {
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        },
+      }),
+    ).toThrow("ENOSPC");
+    expect(NodeFS.readFileSync(existing, "utf8")).toBe("original");
+    expect(NodeFS.existsSync(`${existing}.next.${process.pid}`)).toBe(false);
+
+    fsyncFileSync(existing);
+    for (const ignorable of ["EINVAL", "EROFS", "EBADF"] as const) {
+      expect(() =>
+        fsyncDirSync(dir, {
+          openSync: (() => 77) as unknown as typeof NodeFS.openSync,
+          fsyncSync: () => {
+            throw Object.assign(new Error(ignorable), { code: ignorable });
+          },
+          closeSync: () => undefined,
+        }),
+      ).not.toThrow();
+    }
+    expect(() =>
+      fsyncDirSync(dir, {
+        openSync: (() => 77) as unknown as typeof NodeFS.openSync,
+        fsyncSync: () => {
+          throw Object.assign(new Error("EIO"), { code: "EIO" });
+        },
+        closeSync: () => undefined,
+      }),
+    ).toThrow("EIO");
   });
 });
