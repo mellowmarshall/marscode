@@ -22,6 +22,7 @@ export interface SelfNodeSources {
   readonly hostSampler: NativeHostSampler;
   readonly servers: ReadonlyArray<FleetServerItem>;
   readonly sessions: ReadonlyArray<FleetSessionItem>;
+  readonly localAliases?: ReadonlyArray<string> | undefined;
 }
 
 /** The latest sampled host telemetry, or a coarse `node:os` reading before the first sample. */
@@ -36,6 +37,7 @@ export function buildLocalHostTelemetry(
   }
   return {
     name: hostname,
+    platform: hostSampler.getPlatform(),
     uptime_s: Math.max(0, Math.floor(NodeOS.uptime())),
     cpus: Math.max(1, NodeOS.cpus().length),
     cpu_hist: [],
@@ -61,12 +63,17 @@ export function buildSelfNodeState(
   const redact = options?.redactPeer ?? false;
   const servers = redact ? sources.servers.map(redactPeerServerItem) : sources.servers;
   const sessions = redact ? redactPeerSessions(sources.sessions) : sources.sessions;
+  const members =
+    !redact && sources.localAliases && sources.localAliases.length > 0
+      ? [...sources.localAliases]
+      : undefined;
   return {
     host,
     servers,
     ...(options?.includeSessions ? { sessions } : {}),
     status: "up",
     is_local: true,
+    ...(members ? { members } : {}),
     ...(latest?.power.power ? { power: latest.power.power } : {}),
     ...(latest?.power.powerSaver ? { power_saver: true } : {}),
     updated_at: host.ts,

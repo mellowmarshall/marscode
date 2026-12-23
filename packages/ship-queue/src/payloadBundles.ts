@@ -53,13 +53,14 @@ function dataRootOf(cacheDir: string): string | undefined {
     : undefined;
 }
 
-/** `<local data root>/ship-queue-ci/payload-bundles`, from the manifest's local (ssh: null) host. */
+/** `<local data root>/ship-queue-ci/payload-bundles` for a local CI host, or `~/.cache/marscode/ship-queue-ci/payload-bundles` on a remote-only workstation. */
 export function payloadBundleCacheDir(
   hosts: ReadonlyArray<CiHostEntry>,
   homeDir: string = NodeOS.homedir(),
 ): string | null {
   const local = hosts.find((h) => h.ssh === null);
-  return local ? NodePath.join(expandDataRoot(local.data_root, homeDir), ...CACHE_REL) : null;
+  if (local) return NodePath.join(expandDataRoot(local.data_root, homeDir), ...CACHE_REL);
+  return hosts.length > 0 ? NodePath.join(homeDir, ".cache", "marscode", ...CACHE_REL) : null;
 }
 
 /**
@@ -124,8 +125,9 @@ export async function buildPayloadBundles(input: {
     // Every payload file is copied by its exact path; a missing one fails the build.
     'for f in "${outputs[@]}"; do mkdir -p "$w/out/$(dirname "$f")" && cp "$f" "$w/out/$f"; done',
     'touch "$w/out/.complete"',
-    // A concurrent build of the same commit may have won the rename; either result is complete.
-    'mv -T "$w/out" "$cache/$sha" 2>/dev/null || [ -f "$cache/$sha/.complete" ]',
+    // Portable atomic directory publish (works on both BSD/macOS and GNU/Linux without GNU `mv -T`).
+    'if [ ! -e "$cache/$sha" ]; then mv_err=$(mv -n "$w/out" "$cache/$sha" 2>&1) || true; rm -rf "$cache/$sha/out" 2>/dev/null || true; if [ ! -f "$cache/$sha/.complete" ]; then [ -n "$mv_err" ] && printf "%s\\n" "$mv_err" >&2; exit 1; fi; fi',
+    '[ -f "$cache/$sha/.complete" ]',
     'ls -1t "$cache" | tail -n +"$((keep + 1))" | while IFS= read -r old; do rm -rf "${cache:?}/$old"; done',
   ].join("\n");
   const res = await run({

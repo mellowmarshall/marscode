@@ -333,8 +333,8 @@ export function validateCiHostsManifest(
     });
   }
 
-  if (localCount !== 1) {
-    errors.push(`exactly one host has ssh null (this host); found ${localCount}`);
+  if (localCount > 1) {
+    errors.push(`at most one host may have ssh null (this host); found ${localCount}`);
   }
 
   const rawToolchain =

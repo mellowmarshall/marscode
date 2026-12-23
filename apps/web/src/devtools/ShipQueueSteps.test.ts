@@ -1149,6 +1149,180 @@ describe("devdeckTypes & ThreadDevtoolsPanel helpers", () => {
     expect(remote?.problem).toBeNull();
   });
 
+  it("links the manifest local (ssh: null) probe to the local host when OS hostname differs, avoiding duplicate cards", () => {
+    const merged = mergeFleetHosts({
+      localHost: { name: "Laptop-Host.local", platform: "darwin", cpu_pct: 10, load1: 1.5 },
+      localServers: [],
+      localSessions: [],
+      localAlerts: [],
+      nodes: {
+        "Laptop-Host.local": {
+          status: "up",
+          is_local: true,
+          host: { name: "Laptop-Host.local", platform: "darwin", cpu_pct: 10, load1: 1.5 },
+        },
+        "linux-box": {
+          status: "up",
+          is_local: false,
+          host: { name: "linux-box", platform: "linux", cpu_pct: 5, load1: 0.4 },
+        },
+      },
+      hostsReport: {
+        report: {
+          hosts: [
+            {
+              name: "laptop-alias",
+              ssh: null,
+              reached: true,
+              platform: "darwin",
+              ci_off: false,
+            },
+            {
+              name: "linux-box",
+              ssh: "linux-box",
+              reached: true,
+              platform: "linux",
+              ci_off: false,
+            },
+          ],
+        },
+      },
+      shipPanel: null,
+    });
+
+    expect(merged.map((h) => h.id)).toEqual(["Laptop-Host.local", "linux-box"]);
+    expect(merged[0]?.probeHostName).toBe("laptop-alias");
+    expect(merged[0]?.platform).toBe("darwin");
+    expect(merged[1]?.probeHostName).toBe("linux-box");
+    expect(merged[1]?.platform).toBe("linux");
+  });
+
+  it("does not steal a remote peer node's ssh: null probe onto the local host and prefers live telemetry platform", () => {
+    const merged = mergeFleetHosts({
+      localHost: { name: "Laptop-Host.local", platform: "darwin", cpu_pct: 12 },
+      localServers: [],
+      localSessions: [],
+      localAlerts: [],
+      nodes: {
+        "Laptop-Host.local": {
+          status: "up",
+          is_local: true,
+          members: ["laptop-alias"],
+          host: { name: "Laptop-Host.local", platform: "darwin", cpu_pct: 12 },
+        },
+        "linux-box": {
+          status: "up",
+          is_local: false,
+          host: { name: "linux-box", platform: "linux", cpu_pct: 4 },
+        },
+      },
+      hostsReport: {
+        report: {
+          hosts: [
+            {
+              name: "linux-box",
+              ssh: null,
+              reached: true,
+              platform: "darwin",
+              ci_off: false,
+            },
+            {
+              name: "laptop-alias",
+              ssh: "laptop-alias",
+              reached: true,
+              platform: "darwin",
+              ci_off: false,
+            },
+          ],
+        },
+      },
+      shipPanel: null,
+    });
+
+    expect(merged.map((h) => h.id)).toEqual(["Laptop-Host.local", "linux-box"]);
+    expect(merged[0]?.probeHostName).toBe("laptop-alias");
+    expect(merged[0]?.platform).toBe("darwin");
+    expect(merged[1]?.probeHostName).toBe("linux-box");
+    expect(merged[1]?.platform).toBe("linux");
+
+    // Also ensure a remote node's `members` prevents the local fallback from stealing that probe.
+    const withRemoteMembers = mergeFleetHosts({
+      localHost: { name: "Laptop-Host.local", platform: "darwin", cpu_pct: 8 },
+      localServers: [],
+      localSessions: [],
+      localAlerts: [],
+      nodes: {
+        "Laptop-Host.local": {
+          status: "up",
+          is_local: true,
+          host: { name: "Laptop-Host.local", platform: "darwin", cpu_pct: 8 },
+        },
+        "remote-parent": {
+          status: "up",
+          is_local: false,
+          members: ["remote-guest"],
+          host: { name: "remote-parent", platform: "linux", cpu_pct: 4 },
+        },
+      },
+      hostsReport: {
+        report: {
+          hosts: [
+            {
+              name: "remote-guest",
+              ssh: null,
+              reached: true,
+              platform: "darwin",
+              ci_off: false,
+            },
+          ],
+        },
+      },
+      shipPanel: null,
+    });
+    expect(withRemoteMembers[0]?.probeHostName).toBeNull();
+    expect(withRemoteMembers[1]?.probeHostName).toBe("remote-guest");
+
+    // Multiple local aliases in `members` must all be consumed into the single local card,
+    // preferring the `ssh: null` probe rather than leaking a second local card.
+    const multiLocalAliases = mergeFleetHosts({
+      localHost: { name: "Mac.local", platform: "darwin", cpu_pct: 6 },
+      localServers: [],
+      localSessions: [],
+      localAlerts: [],
+      nodes: {
+        "Mac.local": {
+          status: "up",
+          is_local: true,
+          members: ["alias-ssh", "alias-null"],
+          host: { name: "Mac.local", platform: "darwin", cpu_pct: 6 },
+        },
+      },
+      hostsReport: {
+        report: {
+          hosts: [
+            {
+              name: "alias-ssh",
+              ssh: "alias-ssh",
+              reached: true,
+              platform: "darwin",
+              ci_off: false,
+            },
+            {
+              name: "alias-null",
+              ssh: null,
+              reached: true,
+              platform: "darwin",
+              ci_off: false,
+            },
+          ],
+        },
+      },
+      shipPanel: null,
+    });
+    expect(multiLocalAliases.map((h) => h.id)).toEqual(["Mac.local"]);
+    expect(multiLocalAliases[0]?.probeHostName).toBe("alias-null");
+  });
+
   it("classifies live states and status badge variants accurately", () => {
     expect(isShipQueueJobLive({ id: "a", state: "needs-root" })).toBe(true);
     expect(isShipQueueJobLive({ id: "b", state: "parked" })).toBe(true);

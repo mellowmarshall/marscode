@@ -93,6 +93,7 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
       queueRoot,
       manifestPath,
       hostExecDeps: {
+        homeDir: dir,
         nowMs: () => 1_700_000_000_000,
         runLocal: trackedRunner,
       },
@@ -116,6 +117,121 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
     const provRes = await ciHosts.provision("local");
     expect(provRes.ok).toBe(true);
     expect(spawnedCommands.some((c) => c.includes("ship-queue"))).toBe(false);
+  });
+
+  it("auto-resolves ~/Dev/marscode for stale-payload sync during manual provision when MARSCODE_ROOT is unset", async () => {
+    const dir = mkTempDir("t3-native-cihosts-payload-");
+    const queueRoot = NodePath.join(dir, "sq");
+    const stateFile = NodePath.join(dir, "hosts-check.json");
+    const manifestPath = NodePath.join(dir, "ci-hosts.json");
+    const marscodeDir = NodePath.join(dir, "Dev", "marscode");
+    NodeFS.mkdirSync(NodePath.join(marscodeDir, ".git"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(marscodeDir, "infra", "ci-host"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(marscodeDir, "infra", "ci-host", "ci-hosts.json"), "{}\n");
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [{ name: "local", ssh: null, role: "ci", data_root: "~/data" }],
+        toolchain: {
+          git: { version: ">=2.0", probe: "echo git version 2.45.0", install: null, base: true },
+        },
+      }),
+    );
+
+    const prevEnv = process.env.MARSCODE_ROOT;
+    delete process.env.MARSCODE_ROOT;
+    const targetSha = "a".repeat(40);
+    let sawRevParse = false;
+    let sawPayloadShaRead = false;
+    const progress: string[] = [];
+    try {
+      const ciHosts = new NativeCiHosts({
+        stateFile,
+        queueRoot,
+        manifestPath,
+        hostExecDeps: {
+          homeDir: dir,
+          nowMs: () => 1_700_000_000_000,
+          runLocal: async (input) => {
+            if (input.command === "git" && input.args.includes("rev-parse")) {
+              sawRevParse = true;
+              return { exitCode: 0, stdout: `${targetSha}\n`, stderr: "" };
+            }
+            const script = input.args[1] ?? "";
+            if (script.includes(".marscode-payload-sha")) {
+              sawPayloadShaRead = true;
+              return { exitCode: 0, stdout: `${targetSha}\n`, stderr: "" };
+            }
+            if (script.includes('printf "__os\\t%s\\n"')) {
+              return {
+                exitCode: 0,
+                stdout: "__os\tdarwin\n__arch\tarm64\n__home\t/Users/dev\ngit\t2.45.0\n",
+                stderr: "",
+              };
+            }
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        },
+      });
+
+      const res = await ciHosts.provision("local", (line) => progress.push(line));
+      expect(res.ok).toBe(true);
+      expect(sawRevParse).toBe(true);
+      expect(sawPayloadShaRead).toBe(true);
+      expect(progress.some((line) => line.includes("sync result=current"))).toBe(true);
+    } finally {
+      if (prevEnv !== undefined) process.env.MARSCODE_ROOT = prevEnv;
+    }
+  });
+
+  it("keeps strict sync-failure semantics when MARSCODE_ROOT is explicitly set", async () => {
+    const dir = mkTempDir("t3-native-cihosts-explicit-root-");
+    const queueRoot = NodePath.join(dir, "sq");
+    const stateFile = NodePath.join(dir, "hosts-check.json");
+    const manifestPath = NodePath.join(dir, "ci-hosts.json");
+    const badRoot = NodePath.join(dir, "broken-marscode");
+    NodeFS.mkdirSync(badRoot, { recursive: true });
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [{ name: "local", ssh: null, role: "ci", data_root: "~/data" }],
+        toolchain: {
+          git: { version: ">=2.0", probe: "echo git version 2.45.0", install: null, base: true },
+        },
+      }),
+    );
+
+    const prevEnv = process.env.MARSCODE_ROOT;
+    process.env.MARSCODE_ROOT = badRoot;
+    try {
+      const ciHosts = new NativeCiHosts({
+        stateFile,
+        queueRoot,
+        manifestPath,
+        hostExecDeps: {
+          homeDir: dir,
+          nowMs: () => 1_700_000_000_000,
+          runLocal: async (input) => {
+            if (input.command === "git") {
+              return { exitCode: 128, stdout: "", stderr: "not a git repository" };
+            }
+            return {
+              exitCode: 0,
+              stdout: "__os\tlinux\n__arch\tx86_64\n__home\t/home/dev\ngit\t2.45.0\n",
+              stderr: "",
+            };
+          },
+        },
+      });
+      const res = await ciHosts.provision("local");
+      expect(res.ok).toBe(false);
+      expect(res.message).toContain("sync result=failed");
+    } finally {
+      if (prevEnv !== undefined) process.env.MARSCODE_ROOT = prevEnv;
+      else delete process.env.MARSCODE_ROOT;
+    }
   });
 
   it("lists manifest hosts with their live CI state before any hosts check, so CI switches show", async () => {

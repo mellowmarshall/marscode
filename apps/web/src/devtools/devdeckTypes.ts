@@ -25,6 +25,7 @@ export interface DevdeckGpuInfo {
 
 export interface DevdeckHostTelemetry {
   readonly name?: string;
+  readonly platform?: string;
   readonly uptime_s?: number;
   readonly load1?: number;
   readonly cpus?: number;
@@ -559,6 +560,7 @@ export function mergeFleetHosts(input: {
   const findLinkedProbe = (
     name: string,
     members: ReadonlyArray<string>,
+    preferNullSsh = false,
   ): {
     readonly probe: DevdeckHostProbeReport | null;
     readonly shipHost: DevdeckShipHostCheck | null;
@@ -567,13 +569,19 @@ export function mergeFleetHosts(input: {
     let probe: DevdeckHostProbeReport | null = null;
     let shipHost: DevdeckShipHostCheck | null = null;
     for (const c of candidates) {
-      if (!probe && probeByName.has(c)) {
-        probe = probeByName.get(c) ?? null;
+      const candidateProbe = probeByName.get(c);
+      if (candidateProbe) {
         consumedProbes.add(c);
+        if (!probe || (preferNullSsh && probe.ssh !== null && candidateProbe.ssh === null)) {
+          probe = candidateProbe;
+        }
       }
       if (!shipHost && shipHostByName.has(c)) {
         shipHost = shipHostByName.get(c) ?? null;
       }
+    }
+    if (probe && shipHostByName.has(probe.name)) {
+      shipHost = shipHostByName.get(probe.name) ?? shipHost;
     }
     return { probe, shipHost };
   };
@@ -583,8 +591,34 @@ export function mergeFleetHosts(input: {
     input.localHost?.name ?? [...probeByName.values()].find((h) => h.ssh === null)?.name ?? null;
   if (localName) {
     const localNode = input.nodes[localName];
+    const localTelemetry = input.localHost ?? asTelemetry(localNode?.host);
     const members = localNode?.members ?? [];
-    const { probe, shipHost } = findLinkedProbe(localName, members);
+    let { probe, shipHost } = findLinkedProbe(localName, members, true);
+    if (!probe) {
+      // When the OS hostname differs from the manifest's local (`ssh: null`) host name
+      // (e.g. `laptop-host.local` vs `laptop-alias`), link that single local probe
+      // unless another remote DevDeck node (or its members) already represents it
+      // or its platform contradicts live telemetry.
+      const remoteNodeNames = new Set<string>();
+      for (const [nodeKey, node] of Object.entries(input.nodes)) {
+        if (nodeKey === localName) continue;
+        remoteNodeNames.add(nodeKey);
+        for (const member of node.members ?? []) remoteNodeNames.add(member);
+      }
+      const fallbackLocal =
+        [...probeByName.values()].find(
+          (p) =>
+            p.ssh === null &&
+            !consumedProbes.has(p.name) &&
+            !remoteNodeNames.has(p.name) &&
+            (!localTelemetry?.platform || !p.platform || p.platform === localTelemetry.platform),
+        ) ?? null;
+      if (fallbackLocal) {
+        probe = fallbackLocal;
+        consumedProbes.add(fallbackLocal.name);
+        shipHost = shipHost ?? shipHostByName.get(fallbackLocal.name) ?? null;
+      }
+    }
     const driftEntries: ReadonlyArray<DevdeckDriftEntry> = [
       ...(probe?.drift ?? []),
       ...(shipHost?.drift ?? []),
@@ -606,10 +640,10 @@ export function mergeFleetHosts(input: {
       hasDevdeckNode: Boolean(localNode),
       status: problem?.kind === "offline" ? "offline" : problem ? "degraded" : "online",
       problem,
-      platform: probe?.platform ?? "linux",
+      platform: localTelemetry?.platform ?? probe?.platform ?? "linux",
       ssh: null,
       note: localNode?.note ?? null,
-      telemetry: input.localHost ?? asTelemetry(localNode?.host),
+      telemetry: localTelemetry,
       power: localNode?.power ?? null,
       powerSaver: Boolean(localNode?.saving || localNode?.power_saver),
       members,
@@ -655,6 +689,7 @@ export function mergeFleetHosts(input: {
       : problem !== null
         ? "degraded"
         : "online";
+    const remoteTelemetry = asTelemetry(node.host);
     result.push({
       id: nodeKey,
       shortName: nodeKey,
@@ -663,10 +698,13 @@ export function mergeFleetHosts(input: {
       hasDevdeckNode: true,
       status,
       problem,
-      platform: probe?.platform ?? (members.length > 1 ? "darwin + linux" : "linux"),
+      platform:
+        remoteTelemetry?.platform ??
+        probe?.platform ??
+        (members.length > 1 ? "darwin + linux" : "linux"),
       ssh: node.ssh ?? probe?.ssh ?? shipHost?.where ?? null,
       note: node.note ?? null,
-      telemetry: asTelemetry(node.host),
+      telemetry: remoteTelemetry,
       power: node.power ?? null,
       powerSaver: Boolean(node.saving || node.power_saver),
       members,

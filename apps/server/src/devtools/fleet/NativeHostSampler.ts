@@ -293,6 +293,10 @@ export class NativeHostSampler {
     return this.latest;
   }
 
+  getPlatform(): NodeJS.Platform {
+    return this.platform;
+  }
+
   /** 30s-cadence CPU history aligned with `ship-queue/sq_route.py` (`NODE_SAMPLES=10` = 5 min). */
   getRouteCpuHist(): ReadonlyArray<number> {
     if (this.routeCpuHist.length > 0) return [...this.routeCpuHist];
@@ -470,6 +474,7 @@ export class NativeHostSampler {
 
     const host: FleetHostTelemetry = {
       name: this.hostname,
+      platform: this.platform,
       uptime_s: Math.max(0, Math.floor(NodeOS.uptime())),
       ...(load1 !== undefined ? { load1 } : {}),
       cpus: Math.max(1, cpus),

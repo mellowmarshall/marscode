@@ -18,6 +18,10 @@
       "types": "./src/ciHosts.ts",
       "import": "./src/ciHosts.ts"
     },
+    "./ciHostSync": {
+      "types": "./src/ciHostSync.ts",
+      "import": "./src/ciHostSync.ts"
+    },
     "./ciNeeds": {
       "types": "./src/ciNeeds.ts",
       "import": "./src/ciNeeds.ts"

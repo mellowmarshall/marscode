@@ -1,29 +1,30 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers, effecttsgo/global-fetch -- Multi-host fleet prober: T3 PeerLinks first (zero SSH), standard-Unix SSH fallback for unlinked CI hosts.
-import * as NodeChildProcess from "node:child_process";
+// oxlint-disable effecttsgo/global-date -- Multi-host fleet prober: T3 PeerLinks first (zero SSH), standard-Unix SSH fallback for unlinked CI hosts.
 import * as NodeOS from "node:os";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
+import { NODE_HIST_LEN, type CiHostManifestEntry, type FleetNodeState } from "./FleetTypes.ts";
 import {
-  NODE_HIST_LEN,
-  type CiHostManifestEntry,
-  type FleetDiskInfo,
-  type FleetGpuInfo,
-  type FleetHostTelemetry,
-  type FleetNodeState,
-  type FleetServerItem,
-} from "./FleetTypes.ts";
-import { sanitizeRemoteSessions } from "./FleetPeerWire.ts";
-import { parseRemoteProbeOutput, REMOTE_PROBE_SCRIPT } from "./RemoteProbeParser.ts";
+  defaultFetchPeerJson,
+  defaultRunSshProbe,
+  findMatchingPeer,
+  isLoopbackSelfProbe,
+  normalizePlatformName,
+  readLocalMachineId,
+  sameHostname,
+  sanitizePeerNodeState,
+  type PeerLinkCandidate,
+} from "./PeerNodeIdentity.ts";
+import {
+  extractRemoteProbeIdentity,
+  parseRemoteProbeOutput,
+  REMOTE_PROBE_SCRIPT,
+} from "./RemoteProbeParser.ts";
+
+export { sanitizePeerNodeState, type PeerLinkCandidate } from "./PeerNodeIdentity.ts";
 
 const PEER_FETCH_TIMEOUT_MS = 4_000;
-const SSH_PROBE_TIMEOUT_MS = 12_000;
 const ROUTE_HIST_INTERVAL_MS = 25_000;
-const SAFE_SSH_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/;
-
-export interface PeerLinkCandidate {
-  readonly environmentId: string;
-  readonly label: string;
-  readonly resolve: () => Promise<{ readonly url: string; readonly token: string } | null>;
-}
 
 export interface RemoteNodeProberDeps {
   readonly listPeerLinks?: (() => Promise<ReadonlyArray<PeerLinkCandidate>>) | undefined;
@@ -32,6 +33,8 @@ export interface RemoteNodeProberDeps {
     | undefined;
   readonly runSshProbe?: ((sshAlias: string, script: string) => Promise<string | null>) | undefined;
   readonly localUsername?: string | undefined;
+  readonly localPlatform?: NodeJS.Platform | undefined;
+  readonly localMachineId?: string | null | undefined;
 }
 
 function defaultLocalUsername(): string {
@@ -40,193 +43,6 @@ function defaultLocalUsername(): string {
   } catch {
     return "";
   }
-}
-
-// Installers commonly name a machine `<user>-<model>`, while peer labels often omit the user.
-function normalizeToken(raw: string, userPrefix: string): string {
-  const lower = raw.trim().toLowerCase();
-  return (userPrefix && lower.startsWith(userPrefix) ? lower.slice(userPrefix.length) : lower)
-    .replace(/\.local$/, "")
-    .replace(/(?:[\s_-]+wsl)+$/, "")
-    .replace(/[^a-z0-9]+/g, "");
-}
-
-function finiteNum(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function numArray(value: unknown): ReadonlyArray<number> {
-  if (!Array.isArray(value)) return [];
-  return value.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
-}
-
-/**
- * Strictly validates and reconstructs a peer's `/api/devtools/fleet/self` response from
- * known primitives only so a malformed peer payload can never throw or inject unknown fields.
- */
-export function sanitizePeerNodeState(
-  raw: unknown,
-  entry: { readonly name: string; readonly ssh: string; readonly note?: string | undefined },
-): FleetNodeState | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  if (!rec.host || typeof rec.host !== "object" || Array.isArray(rec.host)) return null;
-  const h = rec.host as Record<string, unknown>;
-  const cpus = finiteNum(h.cpus);
-  if (typeof h.name !== "string" || !h.name.trim() || cpus === undefined || cpus <= 0) {
-    return null;
-  }
-
-  const memRec = h.mem && typeof h.mem === "object" ? (h.mem as Record<string, unknown>) : null;
-  const mem = {
-    used: Math.max(0, finiteNum(memRec?.used) ?? 0),
-    total: Math.max(0, finiteNum(memRec?.total) ?? 0),
-  };
-
-  const disks: FleetDiskInfo[] = [];
-  if (Array.isArray(h.disks)) {
-    for (const d of h.disks) {
-      if (!d || typeof d !== "object") continue;
-      const dr = d as Record<string, unknown>;
-      const total = finiteNum(dr.total);
-      const used = finiteNum(dr.used);
-      if (typeof dr.mount !== "string" || total === undefined || total <= 0) continue;
-      disks.push({
-        mount: dr.mount,
-        label: typeof dr.label === "string" && dr.label ? dr.label : dr.mount,
-        used: Math.max(0, used ?? 0),
-        total,
-      });
-    }
-  }
-
-  let gpu: FleetGpuInfo | undefined;
-  if (h.gpu && typeof h.gpu === "object" && !Array.isArray(h.gpu)) {
-    const gr = h.gpu as Record<string, unknown>;
-    const busyPct = finiteNum(gr.busy_pct);
-    const vramUsed = Math.max(0, finiteNum(gr.vram_used) ?? 0);
-    const vramTotal = Math.max(0, finiteNum(gr.vram_total) ?? 0);
-    const busyHist = numArray(gr.busy_hist);
-    if (busyPct !== undefined || vramTotal > 0) {
-      gpu = {
-        ...(busyPct !== undefined ? { busy_pct: busyPct } : {}),
-        ...(busyHist.length > 0 ? { busy_hist: busyHist } : {}),
-        vram_used: vramUsed,
-        vram_total: vramTotal,
-      };
-    }
-  }
-
-  const servers: FleetServerItem[] = [];
-  if (Array.isArray(rec.servers)) {
-    for (const s of rec.servers) {
-      if (!s || typeof s !== "object") continue;
-      const sr = s as Record<string, unknown>;
-      if (typeof sr.id !== "string" || !sr.id) continue;
-      const port = finiteNum(sr.port);
-      const cpuPct = finiteNum(sr.cpu_pct);
-      const memBytes = finiteNum(sr.mem_bytes);
-      const uptimeS = finiteNum(sr.uptime_s);
-      servers.push({
-        id: sr.id,
-        ...(typeof sr.project === "string" ? { project: sr.project } : {}),
-        ...(typeof sr.service === "string" ? { service: sr.service } : {}),
-        kind: typeof sr.kind === "string" ? sr.kind : "container",
-        state: typeof sr.state === "string" ? sr.state : "up",
-        ...(port !== undefined ? { port } : {}),
-        ...(cpuPct !== undefined ? { cpu_pct: cpuPct } : {}),
-        ...(memBytes !== undefined ? { mem_bytes: memBytes } : {}),
-        ...(uptimeS !== undefined ? { uptime_s: uptimeS } : {}),
-      });
-    }
-  }
-
-  const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-  const ts = typeof h.ts === "string" && h.ts.length >= 19 ? h.ts : nowIso;
-  const load1 = finiteNum(h.load1);
-  const cpuPct = finiteNum(h.cpu_pct);
-  const host: FleetHostTelemetry = {
-    name: entry.name,
-    uptime_s: Math.max(0, Math.floor(finiteNum(h.uptime_s) ?? 0)),
-    ...(load1 !== undefined ? { load1 } : {}),
-    cpus: Math.max(1, Math.floor(cpus)),
-    ...(cpuPct !== undefined ? { cpu_pct: cpuPct } : {}),
-    cpu_hist: numArray(h.cpu_hist),
-    mem,
-    disks,
-    ...(gpu ? { gpu } : {}),
-    ts,
-  };
-
-  const power = rec.power === "ac" || rec.power === "battery" ? rec.power : undefined;
-  return {
-    host,
-    servers,
-    sessions: sanitizeRemoteSessions(rec.sessions),
-    status: "up",
-    is_local: false,
-    ssh: entry.ssh,
-    ...(entry.note ? { note: entry.note } : {}),
-    ...(power ? { power } : {}),
-    ...(rec.power_saver === true ? { power_saver: true } : {}),
-    updated_at: ts,
-  };
-}
-
-async function defaultFetchJson(
-  url: string,
-  token: string,
-  timeoutMs: number,
-): Promise<unknown | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        accept: "application/json",
-        authorization: `Bearer ${token}`,
-      },
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function defaultRunSshProbe(sshAlias: string, script: string): Promise<string | null> {
-  if (!SAFE_SSH_ALIAS_RE.test(sshAlias)) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      "ssh",
-      [
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=5",
-        "-o",
-        "ServerAliveInterval=5",
-        "-o",
-        "ServerAliveCountMax=1",
-        "-T",
-        "--",
-        sshAlias,
-        script,
-      ],
-      { timeout: SSH_PROBE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
-      (err, stdout) => {
-        if (stdout && stdout.includes("---OS---")) {
-          resolve(stdout);
-          return;
-        }
-        resolve(err ? null : stdout || null);
-      },
-    );
-  });
 }
 
 const KICK_LEASE_MS = 12_000;
@@ -241,6 +57,8 @@ export class RemoteNodeProber {
   ) => Promise<unknown | null>;
   private readonly runSshProbe: (sshAlias: string, script: string) => Promise<string | null>;
   private readonly hostUserPrefix: string;
+  private readonly localPlatform: NodeJS.Platform;
+  private readonly localMachineId: string | null;
 
   private readonly cpuHistByHost = new Map<string, number[]>();
   private readonly routeCpuHistByHost = new Map<
@@ -249,19 +67,33 @@ export class RemoteNodeProber {
   >();
   private readonly gpuHistByHost = new Map<string, number[]>();
   private readonly lastNodeByHost = new Map<string, FleetNodeState>();
-  private readonly inflightByHost = new Map<string, Promise<FleetNodeState>>();
+  private readonly inflightByHost = new Map<string, Promise<FleetNodeState | null>>();
   private readonly kickedNodes = new Map<
     string,
     { readonly expiresAt: number; lastProbedAt: number }
   >();
+  private readonly localAliases = new Set<string>();
+  private readonly loopbackSelfAliases = new Set<string>();
+  private readonly knownPeerOnlyHosts = new Set<string>();
+  private lastLocalHostName = "";
   private knownManifestTargets: ReadonlySet<string> | null = null;
 
   constructor(deps: RemoteNodeProberDeps = {}) {
     this.listPeerLinks = deps.listPeerLinks;
-    this.fetchJson = deps.fetchJson ?? defaultFetchJson;
+    this.fetchJson = deps.fetchJson ?? defaultFetchPeerJson;
     this.runSshProbe = deps.runSshProbe ?? defaultRunSshProbe;
     const username = (deps.localUsername ?? defaultLocalUsername()).trim().toLowerCase();
     this.hostUserPrefix = username ? `${username}-` : "";
+    this.localPlatform = deps.localPlatform ?? HostProcess.Platform.defaultValue();
+    this.localMachineId =
+      deps.localMachineId !== undefined
+        ? deps.localMachineId
+        : readLocalMachineId(this.localPlatform);
+  }
+
+  /** Manifest host names identified as aliases of this local machine (e.g. `laptop-a` on `laptop-a.local`). */
+  getLocalAliases(): ReadonlyArray<string> {
+    return [...this.localAliases];
   }
 
   getCachedNodes(forRouting = false): Readonly<Record<string, FleetNodeState>> {
@@ -329,15 +161,15 @@ export class RemoteNodeProber {
   }
 
   private async tryPeerProbe(
-    entry: { readonly name: string; readonly ssh: string; readonly note?: string | undefined },
+    entry: {
+      readonly name: string;
+      readonly ssh?: string | undefined;
+      readonly note?: string | undefined;
+    },
     peers: ReadonlyArray<PeerLinkCandidate>,
+    strict = false,
   ): Promise<FleetNodeState | null> {
-    const normalize = (raw: string) => normalizeToken(raw, this.hostUserPrefix);
-    const wantedTokens = new Set([entry.name, entry.ssh].map(normalize).filter(Boolean));
-    const matched = peers.find((p) => {
-      const lbl = normalize(p.label);
-      return lbl && wantedTokens.has(lbl);
-    });
+    const matched = findMatchingPeer(entry, peers, this.hostUserPrefix, strict);
     if (!matched) return null;
     try {
       const resolved = await matched.resolve();
@@ -350,60 +182,127 @@ export class RemoteNodeProber {
     }
   }
 
-  async probeTarget(
+  private evictCachedHost(hostName: string): void {
+    this.lastNodeByHost.delete(hostName);
+    this.cpuHistByHost.delete(hostName);
+    this.routeCpuHistByHost.delete(hostName);
+    this.gpuHistByHost.delete(hostName);
+  }
+
+  private buildOfflineState(entry: {
+    readonly name: string;
+    readonly ssh: string;
+    readonly note?: string | undefined;
+  }): FleetNodeState {
+    const prev = this.lastNodeByHost.get(entry.name);
+    const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+    return {
+      host: prev?.host ?? {
+        name: entry.name,
+        uptime_s: 0,
+        cpus: 1,
+        cpu_hist: this.cpuHistByHost.get(entry.name) ?? [],
+        mem: { used: 0, total: 0 },
+        disks: [],
+        ts: nowIso,
+      },
+      servers: prev?.servers ?? [],
+      sessions: [],
+      status: "offline",
+      is_local: false,
+      ...(entry.ssh ? { ssh: entry.ssh } : {}),
+      ...(entry.note ? { note: entry.note } : {}),
+      error: entry.ssh
+        ? `Unreachable via T3 peer link and SSH (${entry.ssh})`
+        : "Unreachable via T3 peer link",
+      updated_at: nowIso,
+    };
+  }
+
+  private probeTargetInternal(
     entry: { readonly name: string; readonly ssh: string; readonly note?: string | undefined },
-    peers?: ReadonlyArray<PeerLinkCandidate>,
-  ): Promise<FleetNodeState> {
+    peers: ReadonlyArray<PeerLinkCandidate> | null | undefined,
+    localHostName: string | undefined,
+  ): Promise<FleetNodeState | null> {
     const existing = this.inflightByHost.get(entry.name);
     if (existing) return existing;
 
-    const promise = (async (): Promise<FleetNodeState> => {
+    const promise = (async (): Promise<FleetNodeState | null> => {
       const isPruned = () =>
         this.knownManifestTargets !== null && !this.knownManifestTargets.has(entry.name);
+      const isPeerOnly = !entry.ssh;
       try {
-        const peerList =
-          peers ?? (this.listPeerLinks ? await this.listPeerLinks().catch(() => []) : []);
-        const fromPeer = await this.tryPeerProbe(entry, peerList);
-        if (fromPeer) {
-          if (isPruned()) return fromPeer;
-          const merged = this.mergeHistory(entry.name, fromPeer);
-          this.lastNodeByHost.set(entry.name, merged);
-          return merged;
+        let peerList: ReadonlyArray<PeerLinkCandidate> | null;
+        if (peers !== undefined) {
+          peerList = peers;
+        } else if (this.listPeerLinks) {
+          try {
+            peerList = await this.listPeerLinks();
+          } catch {
+            peerList = null;
+          }
+        } else {
+          peerList = [];
         }
 
-        const sshOut = await this.runSshProbe(entry.ssh, REMOTE_PROBE_SCRIPT);
-        if (sshOut) {
-          const parsed = parseRemoteProbeOutput(entry.name, sshOut, entry.ssh, entry.note);
-          if (isPruned()) return parsed;
-          const merged = this.mergeHistory(entry.name, parsed);
-          this.lastNodeByHost.set(entry.name, merged);
-          return merged;
+        if (peerList !== null) {
+          const fromPeer = await this.tryPeerProbe(entry, peerList, isPeerOnly);
+          if (fromPeer) {
+            if (isPruned()) return fromPeer;
+            this.loopbackSelfAliases.delete(entry.name);
+            this.localAliases.delete(entry.name);
+            const merged = this.mergeHistory(entry.name, fromPeer);
+            this.lastNodeByHost.set(entry.name, merged);
+            return merged;
+          }
+        } else if (isPeerOnly && this.lastNodeByHost.has(entry.name)) {
+          // Transient peer-list read error: keep prior cached remote node instead of marking offline.
+          return this.lastNodeByHost.get(entry.name) ?? null;
+        }
+
+        if (entry.ssh) {
+          const sshOut = await this.runSshProbe(entry.ssh, REMOTE_PROBE_SCRIPT);
+          if (sshOut) {
+            const identity = extractRemoteProbeIdentity(sshOut);
+            if (
+              localHostName &&
+              isLoopbackSelfProbe({
+                localHostName,
+                localPlatform: normalizePlatformName(this.localPlatform),
+                localMachineId: this.localMachineId,
+                probedHostname: identity.hostname,
+                probedPlatform: identity.platform,
+                probedMachineId: identity.machineId,
+              })
+            ) {
+              // SSH alias loops back to this machine (e.g. `HostName 127.0.0.1` in ~/.ssh/config).
+              this.evictCachedHost(entry.name);
+              this.loopbackSelfAliases.add(entry.name);
+              if (entry.name !== localHostName) {
+                this.localAliases.add(entry.name);
+              }
+              return null;
+            }
+            const parsed = parseRemoteProbeOutput(entry.name, sshOut, entry.ssh, entry.note);
+            if (isPruned()) return parsed;
+            this.loopbackSelfAliases.delete(entry.name);
+            this.localAliases.delete(entry.name);
+            const merged = this.mergeHistory(entry.name, parsed);
+            this.lastNodeByHost.set(entry.name, merged);
+            return merged;
+          }
         }
       } catch {
-        // fall through to offline state
+        // fall through to offline/loopback handling
       }
 
-      const prev = this.lastNodeByHost.get(entry.name);
-      const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-      const offline: FleetNodeState = {
-        host: prev?.host ?? {
-          name: entry.name,
-          uptime_s: 0,
-          cpus: 1,
-          cpu_hist: this.cpuHistByHost.get(entry.name) ?? [],
-          mem: { used: 0, total: 0 },
-          disks: [],
-          ts: nowIso,
-        },
-        servers: prev?.servers ?? [],
-        sessions: [],
-        status: "offline",
-        is_local: false,
-        ssh: entry.ssh,
-        ...(entry.note ? { note: entry.note } : {}),
-        error: `Unreachable via T3 peer link and SSH (${entry.ssh})`,
-        updated_at: nowIso,
-      };
+      if (localHostName && this.loopbackSelfAliases.has(entry.name)) {
+        // Known loopback alias suffered a transient SSH error: keep deduplicated as local alias.
+        this.evictCachedHost(entry.name);
+        return null;
+      }
+
+      const offline = this.buildOfflineState(entry);
       if (!isPruned()) this.lastNodeByHost.set(entry.name, offline);
       return offline;
     })().finally(() => {
@@ -414,41 +313,138 @@ export class RemoteNodeProber {
     return promise;
   }
 
+  async probeTarget(
+    entry: { readonly name: string; readonly ssh: string; readonly note?: string | undefined },
+    peers?: ReadonlyArray<PeerLinkCandidate>,
+  ): Promise<FleetNodeState> {
+    const res = await this.probeTargetInternal(entry, peers, undefined);
+    return res ?? this.buildOfflineState(entry);
+  }
+
   async probeManifest(
     manifest: ReadonlyArray<CiHostManifestEntry>,
     localHostName: string,
   ): Promise<Readonly<Record<string, FleetNodeState>>> {
+    this.lastLocalHostName = localHostName;
+    let peers: ReadonlyArray<PeerLinkCandidate> | null = [];
+    if (this.listPeerLinks) {
+      try {
+        peers = await this.listPeerLinks();
+      } catch {
+        peers = null;
+      }
+    }
+
     const targets: Array<{
       readonly name: string;
       readonly ssh: string;
       readonly note?: string | undefined;
     }> = [];
     const seen = new Set<string>([localHostName]);
-
+    const nextLocalAliases = new Set<string>();
+    const manifestNames = new Set(manifest.map((h) => h.name));
+    const knownNames = new Set(manifestNames);
     for (const h of manifest) {
-      if (h.ssh && !seen.has(h.name)) {
-        seen.add(h.name);
-        targets.push({ name: h.name, ssh: h.ssh, note: h.note });
+      if (h.on) knownNames.add(h.on);
+    }
+
+    for (const alias of this.loopbackSelfAliases) {
+      if (knownNames.has(alias) && alias !== localHostName) {
+        nextLocalAliases.add(alias);
+      } else {
+        this.loopbackSelfAliases.delete(alias);
       }
-      if (h.on && !seen.has(h.on)) {
+    }
+    for (const hostName of this.knownPeerOnlyHosts) {
+      if (!manifestNames.has(hostName)) {
+        this.knownPeerOnlyHosts.delete(hostName);
+      }
+    }
+
+    // Pass 1: classify all manifest entries before adding `on` parent targets so an
+    // `on` parent that is a local alias (or explicit `ssh: null` entry) is never probed via SSH.
+    for (const h of manifest) {
+      if (sameHostname(h.name, localHostName)) {
+        seen.add(h.name);
+        if (h.name !== localHostName) nextLocalAliases.add(h.name);
+        continue;
+      }
+      if (h.ssh) {
+        if (!seen.has(h.name)) {
+          seen.add(h.name);
+          targets.push({ name: h.name, ssh: h.ssh, note: h.note });
+        }
+      } else if (
+        peers !== null &&
+        findMatchingPeer({ name: h.name }, peers, this.hostUserPrefix, true)
+      ) {
+        // Strict match (no WSL stripping) on a T3 peer link proves this `ssh: null` manifest entry
+        // belongs to another machine rather than the local host.
+        this.knownPeerOnlyHosts.add(h.name);
+        if (!seen.has(h.name)) {
+          seen.add(h.name);
+          targets.push({ name: h.name, ssh: "", note: h.note });
+        }
+      } else if (peers === null && this.knownPeerOnlyHosts.has(h.name)) {
+        // Peer-list lookup failed transiently: preserve prior remote peer classification.
+        if (!seen.has(h.name)) {
+          seen.add(h.name);
+          targets.push({ name: h.name, ssh: "", note: h.note });
+        }
+      } else {
+        seen.add(h.name);
+        if (peers !== null) {
+          this.knownPeerOnlyHosts.delete(h.name);
+        }
+        // Only classify as local alias when peer discovery succeeded (or it was already local)
+        // and no cached remote telemetry contradicts the local OS platform.
+        const cachedPlatform = normalizePlatformName(
+          this.lastNodeByHost.get(h.name)?.host.platform,
+        );
+        const localPlat = normalizePlatformName(this.localPlatform);
+        const platformContradicts = Boolean(
+          cachedPlatform && localPlat && cachedPlatform !== localPlat,
+        );
+        if (
+          !platformContradicts &&
+          h.name !== localHostName &&
+          (peers !== null || this.localAliases.has(h.name))
+        ) {
+          nextLocalAliases.add(h.name);
+        }
+      }
+    }
+
+    // Pass 2: add `on` parent targets that were not classified by Pass 1.
+    // Record short-hostname matches (e.g. `laptop` for `laptop.local`) as local aliases without
+    // probing them, while still allowing `on`-only loopback aliases to be re-probed if SSH changes.
+    for (const h of manifest) {
+      if (!h.on) continue;
+      if (sameHostname(h.on, localHostName)) {
+        if (h.on !== localHostName) nextLocalAliases.add(h.on);
+        seen.add(h.on);
+        continue;
+      }
+      if (!seen.has(h.on)) {
         seen.add(h.on);
         targets.push({ name: h.on, ssh: h.on });
       }
     }
 
+    this.localAliases.clear();
+    for (const alias of nextLocalAliases) this.localAliases.add(alias);
+
     const targetNames = new Set(targets.map((t) => t.name));
     this.knownManifestTargets = targetNames;
     for (const hostName of this.lastNodeByHost.keys()) {
       if (!targetNames.has(hostName)) {
-        this.lastNodeByHost.delete(hostName);
-        this.cpuHistByHost.delete(hostName);
-        this.routeCpuHistByHost.delete(hostName);
-        this.gpuHistByHost.delete(hostName);
+        this.evictCachedHost(hostName);
       }
     }
 
-    const peers = this.listPeerLinks ? await this.listPeerLinks().catch(() => []) : [];
-    await Promise.all(targets.map((t) => this.probeTarget(t, peers).catch(() => undefined)));
+    await Promise.all(
+      targets.map((t) => this.probeTargetInternal(t, peers, localHostName).catch(() => undefined)),
+    );
     return this.getCachedNodes();
   }
 
@@ -475,10 +471,18 @@ export class RemoteNodeProber {
       }
       if (now - lease.lastProbedAt < KICK_MIN_INTERVAL_MS) continue;
       lease.lastProbedAt = now;
+      if (this.localAliases.has(name) && !this.loopbackSelfAliases.has(name)) continue;
       const hostEntry = manifest.find((h) => h.name === name);
-      const sshAlias = hostEntry?.ssh ?? (manifest.some((h) => h.on === name) ? name : null);
-      if (!sshAlias) continue;
-      void this.probeTarget({ name, ssh: sshAlias, note: hostEntry?.note })
+      const sshAlias =
+        hostEntry !== undefined ? hostEntry.ssh : manifest.some((h) => h.on === name) ? name : null;
+      const isKnownPeerOnly =
+        sshAlias === null && hostEntry !== undefined && this.knownPeerOnlyHosts.has(name);
+      if (!sshAlias && !isKnownPeerOnly) continue;
+      void this.probeTargetInternal(
+        { name, ssh: sshAlias ?? "", note: hostEntry?.note },
+        undefined,
+        this.lastLocalHostName || undefined,
+      )
         .then(() => {
           onNodeUpdated();
         })

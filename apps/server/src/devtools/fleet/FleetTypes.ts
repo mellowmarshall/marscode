@@ -26,6 +26,7 @@ export interface FleetGpuInfo {
 
 export interface FleetHostTelemetry {
   readonly name: string;
+  readonly platform?: string | undefined;
   readonly uptime_s: number;
   readonly load1?: number | undefined;
   readonly cpus: number;

@@ -16,6 +16,7 @@ import {
 } from "./ciNeeds.ts";
 import {
   isParkedJobReady,
+  readInMemoryNodeLoads,
   routeCiJob,
   type FleetNodeTelemetrySample,
   type FleetTelemetryProvider,
@@ -736,5 +737,81 @@ describe("host probe, availability, and MarsCode payload sync", () => {
         hidpp_battery_0: { type: "Battery", scope: "Device", status: "Discharging" },
       }),
     ).toBe("ac");
+  });
+
+  it("resolves alias members in readInMemoryNodeLoads and returns ci_no_local_host for localOnly on remote-only manifests", () => {
+    const queueRoot = mkTempDir("sq-remote-only-route-");
+    const remoteOnlyManifest = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        {
+          name: "vm-worker",
+          ssh: "vm-worker",
+          role: "ci",
+          priority: 1,
+          on: "laptop-alias",
+          data_root: "/srv/ci",
+        },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+      },
+    }).manifest!;
+
+    const nowSec = Math.floor(Date.parse("2026-12-23T20:00:00Z") / 1000);
+    const loads = readInMemoryNodeLoads({
+      manifest: remoteOnlyManifest,
+      hostNames: ["vm-worker"],
+      nowEpochSec: nowSec,
+      telemetry: {
+        getNodesMap: () => ({
+          "Laptop-Host.local": {
+            host: {
+              name: "Laptop-Host.local",
+              cpus: 10,
+              cpu_pct: 95,
+              cpu_hist: [95, 95],
+              ts: "2026-12-23T19:59:50Z",
+            },
+            status: "up",
+            is_local: true,
+            members: ["laptop-alias"],
+          },
+          "vm-worker": {
+            host: {
+              name: "vm-worker",
+              cpus: 8,
+              cpu_pct: 1,
+              cpu_hist: [1, 1],
+              ts: "2026-12-23T19:59:50Z",
+            },
+            status: "up",
+            is_local: false,
+          },
+        }),
+        getLocalPower: () => ({ onBattery: "true" }),
+      },
+    });
+    expect(loads.get("vm-worker")?.onBattery).toBe(true);
+    expect(loads.get("vm-worker")?.busy).toBe(999);
+    expect(loads.get("vm-worker")?.cores).toBe(10);
+
+    const localOnlyResult = routeCiJob({
+      queueRoot,
+      manifest: remoteOnlyManifest,
+      telemetry: { getNodesMap: () => ({}) },
+      probesByHost: {
+        "vm-worker": { __os: "linux", __arch: "arm64", git: "2.45.0" },
+      },
+      requiredTools: ["git"],
+      localOnly: true,
+      activeLeases: [],
+      nowEpochSec: nowSec,
+    });
+    expect(localOnlyResult).toEqual({
+      kind: "unqualified",
+      reason: "ci_no_local_host",
+      lacksByHost: {},
+    });
   });
 });

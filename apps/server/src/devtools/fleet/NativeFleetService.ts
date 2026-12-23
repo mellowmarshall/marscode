@@ -119,6 +119,7 @@ export class NativeFleetService {
     });
     this.remoteProber = new RemoteNodeProber({
       listPeerLinks: deps.listPeerLinks,
+      localPlatform: platform,
     });
     this.actions = new FleetActionTracker((act) => this.emit("action", act));
     this.githubAuditPath = deps.githubAuditPath ?? defaultGitHubAuditPath();
@@ -286,7 +287,7 @@ export class NativeFleetService {
     await this.scanLocalWorkloads(false);
   }
 
-  private async probeAllRemotes(): Promise<void> {
+  async probeAllRemotes(): Promise<void> {
     if (this.closed || this.probingRemotes) return;
     const manifest = readCiHostsManifest(this.manifestPath);
     if (manifest.length === 0 && Object.keys(this.remoteProber.getCachedNodes()).length === 0) {
@@ -327,6 +328,7 @@ export class NativeFleetService {
         hostSampler: this.hostSampler,
         servers: this.serversScanner.getLatest(),
         sessions: this.sessionsScanner.getLatest(),
+        localAliases: this.remoteProber.getLocalAliases(),
       },
       options,
     );
