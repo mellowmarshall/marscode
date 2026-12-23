@@ -11,6 +11,8 @@ const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const IGNORABLE_DIR_FSYNC_CODES = new Set(["EINVAL", "EROFS", "EBADF"]);
 const ORPHAN_SUFFIX_RE = /^(\d+)\.[A-Za-z0-9_-]+$/;
+const MAX_ORPHAN_SCAN_ENTRIES = 256;
+const MAX_ORPHAN_UNLINKS = 8;
 const CLOSE_INHERITED_FDS_THEN_EXEC =
   'for fd in /proc/self/fd/*; do fd=${fd##*/}; case $fd in *[!0-9]*|[012]) ;; *) eval "exec $fd>&-" ;; esac; done; exec "$@"';
 
@@ -55,7 +57,7 @@ export interface AppImageInstallFs {
   readonly fstatSync: typeof NodeFS.fstatSync;
   readonly fsyncSync: typeof NodeFS.fsyncSync;
   readonly openSync: typeof NodeFS.openSync;
-  readonly readdirSync: typeof NodeFS.readdirSync;
+  readonly opendirSync: typeof NodeFS.opendirSync;
   readonly readSync: typeof NodeFS.readSync;
   readonly renameSync: typeof NodeFS.renameSync;
   readonly rmSync: typeof NodeFS.rmSync;
@@ -103,7 +105,7 @@ function resolveFs(overrides?: Partial<AppImageInstallFs>): AppImageInstallFs {
     fstatSync: overrides?.fstatSync ?? NodeFS.fstatSync,
     fsyncSync: overrides?.fsyncSync ?? NodeFS.fsyncSync,
     openSync: overrides?.openSync ?? NodeFS.openSync,
-    readdirSync: overrides?.readdirSync ?? NodeFS.readdirSync,
+    opendirSync: overrides?.opendirSync ?? NodeFS.opendirSync,
     readSync: overrides?.readSync ?? NodeFS.readSync,
     renameSync: overrides?.renameSync ?? NodeFS.renameSync,
     rmSync: overrides?.rmSync ?? NodeFS.rmSync,
@@ -180,13 +182,20 @@ function isSameFile(
 function cleanupOrphanTempFiles(
   targetDir: string,
   baseName: string,
-  fs: Pick<AppImageInstallFs, "readdirSync" | "rmSync">,
+  fs: Pick<AppImageInstallFs, "opendirSync" | "rmSync">,
   isPidAlive: (pid: number) => boolean,
 ): void {
   const prefix = `.${baseName}.update.`;
+  let dir: NodeFS.Dir | undefined;
   try {
-    for (const entry of fs.readdirSync(targetDir)) {
-      const name = String(entry);
+    dir = fs.opendirSync(targetDir);
+    let scanned = 0;
+    let unlinked = 0;
+    while (scanned < MAX_ORPHAN_SCAN_ENTRIES && unlinked < MAX_ORPHAN_UNLINKS) {
+      const entry = dir.readSync();
+      if (entry === null) break;
+      scanned += 1;
+      const name = String(entry.name);
       if (!name.startsWith(prefix)) continue;
       const match = ORPHAN_SUFFIX_RE.exec(name.slice(prefix.length));
       if (!match?.[1]) continue;
@@ -194,9 +203,17 @@ function cleanupOrphanTempFiles(
       if (isPidAlive(pid)) continue;
       try {
         fs.rmSync(NodePath.join(targetDir, name), { force: true });
+        unlinked += 1;
       } catch {}
     }
-  } catch {}
+  } catch {
+  } finally {
+    if (dir) {
+      try {
+        dir.closeSync();
+      } catch {}
+    }
+  }
 }
 
 export function fsyncDirSync(

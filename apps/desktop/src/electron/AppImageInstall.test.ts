@@ -641,6 +641,94 @@ describe("AppImageInstall crash-safe replacement", () => {
     expect(NodeFS.existsSync(unrelatedFile)).toBe(true);
   });
 
+  it("bounds orphan cleanup directory scans and unlinks per update and always closes Dir", () => {
+    const root1 = makeTempDir();
+    const appDir1 = NodePath.join(root1, "app");
+    const pendingDir1 = NodePath.join(root1, "pending");
+    NodeFS.mkdirSync(appDir1, { recursive: true });
+    NodeFS.mkdirSync(pendingDir1, { recursive: true });
+    const appPath1 = NodePath.join(appDir1, "MarsCode-main.AppImage");
+    const pendingPath1 = NodePath.join(pendingDir1, "new.AppImage");
+    NodeFS.writeFileSync(appPath1, makeElf("OLD1"), { mode: 0o755 });
+    NodeFS.writeFileSync(pendingPath1, makeElf("NEW1"), { mode: 0o755 });
+
+    let scanReads = 0;
+    let scanClosed = false;
+    replaceAppImageAtomically(
+      { appImageFile: appPath1, installerPath: pendingPath1 },
+      {
+        isPidAlive: () => false,
+        fs: {
+          opendirSync: (() => ({
+            readSync: () => {
+              scanReads += 1;
+              return { name: `unrelated-${scanReads}.bin` } as NodeFS.Dirent;
+            },
+            closeSync: () => {
+              scanClosed = true;
+            },
+          })) as unknown as typeof NodeFS.opendirSync,
+        },
+      },
+    );
+    expect(scanReads).toBe(256);
+    expect(scanClosed).toBe(true);
+
+    const root2 = makeTempDir();
+    const appDir2 = NodePath.join(root2, "app");
+    const pendingDir2 = NodePath.join(root2, "pending");
+    NodeFS.mkdirSync(appDir2, { recursive: true });
+    NodeFS.mkdirSync(pendingDir2, { recursive: true });
+    const appPath2 = NodePath.join(appDir2, "MarsCode-main.AppImage");
+    const pendingPath2 = NodePath.join(pendingDir2, "new.AppImage");
+    NodeFS.writeFileSync(appPath2, makeElf("OLD2"), { mode: 0o755 });
+    NodeFS.writeFileSync(pendingPath2, makeElf("NEW2"), { mode: 0o755 });
+    for (let i = 0; i < 12; i += 1) {
+      NodeFS.writeFileSync(
+        NodePath.join(appDir2, `.MarsCode-main.AppImage.update.999999.dead${i}`),
+        "orphan",
+      );
+    }
+
+    let unlinkReads = 0;
+    let unlinkClosed = false;
+    const removedOrphans: Array<string> = [];
+    replaceAppImageAtomically(
+      { appImageFile: appPath2, installerPath: pendingPath2 },
+      {
+        isPidAlive: () => false,
+        fs: {
+          opendirSync: ((path: NodeFS.PathLike) => {
+            const realDir = NodeFS.opendirSync(path);
+            return {
+              readSync: () => {
+                unlinkReads += 1;
+                return realDir.readSync();
+              },
+              closeSync: () => {
+                unlinkClosed = true;
+                realDir.closeSync();
+              },
+            };
+          }) as unknown as typeof NodeFS.opendirSync,
+          rmSync: (path, options) => {
+            if (String(path).includes(".update.999999.")) {
+              removedOrphans.push(NodePath.basename(String(path)));
+            }
+            NodeFS.rmSync(path, options);
+          },
+        },
+      },
+    );
+    expect(removedOrphans).toHaveLength(8);
+    expect(unlinkClosed).toBe(true);
+    expect(unlinkReads).toBeLessThanOrEqual(12);
+    const remainingOrphans = NodeFS.readdirSync(appDir2).filter((name) =>
+      name.includes(".update.999999."),
+    );
+    expect(remainingOrphans).toHaveLength(4);
+  });
+
   it("does not unlink newly installed AppImage when installerPath points to destination through a symlinked directory", () => {
     const root = makeTempDir();
     const realDir = NodePath.join(root, "real");
