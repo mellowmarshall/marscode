@@ -203,6 +203,7 @@ export type CpuReading = {
   readonly count: number;
   readonly idle: number;
   readonly total: number;
+  readonly ids: string;
 } & CpuLimit & {
     /** Cgroups above the server's that have a cpu.max, by path: their limit holds the server too. */
     readonly ancestors: ReadonlyMap<string, CpuLimit>;
@@ -219,6 +220,7 @@ export function cpuIdleBetween(before: CpuReading | null, after: CpuReading | nu
     after === null ||
     after.at - before.at > CPU_SAMPLE_MAX_AGE_MS ||
     before.count !== after.count ||
+    before.ids !== after.ids ||
     after.total <= before.total ||
     after.idle < before.idle
   ) {
@@ -258,7 +260,7 @@ export function parseCpuList(list: string): ReadonlySet<number> | null {
 
 // os.cpus() compacts online CPUs, so its indices are not CPU ids; /proc/stat lines are keyed.
 export function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
-  const cpu = { idle: 0, total: 0, count: 0 };
+  const cpu = { idle: 0, total: 0, count: 0, ids: "" };
   for (const [, id, fields] of stat.matchAll(/^cpu(\d+) (.+)$/gm)) {
     if (!allowed.has(Number(id))) continue;
     const counters = (fields ?? "").trim().split(/\s+/).map(Number);
@@ -268,6 +270,7 @@ export function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
     cpu.idle += idle;
     cpu.total += idle + at(0) + at(1) + at(2) + at(5) + at(6) + at(7);
     cpu.count++;
+    cpu.ids += `${id},`;
   }
   return cpu.count > 0 ? cpu : null;
 }

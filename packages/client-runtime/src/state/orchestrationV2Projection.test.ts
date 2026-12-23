@@ -27,6 +27,7 @@ import * as DateTime from "effect/DateTime";
 import {
   applyOrchestrationV2ProjectionEvent,
   getProjectionArrayReplacementIndex,
+  restoreCachedProjectionVisibility,
 } from "./orchestrationV2Projection.ts";
 import { applyOrchestrationV2ThreadTextDelta } from "./orchestrationV2TextDelta.ts";
 
@@ -605,6 +606,23 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     });
     expect(visibleIds(apply(requeued, [dispatchedSteer, starting]))).toEqual([steer.id, reply.id]);
     expect(visibleIds(apply(requeued, [starting, dispatchedSteer]))).toEqual([steer.id, reply.id]);
+    const delivered = apply(requeued, [dispatchedSteer, starting])!;
+    expect(restoreCachedProjectionVisibility(delivered)).toBe(delivered);
+    const stale = {
+      ...delivered,
+      visibleTurnItems: [
+        { ...delivered.visibleTurnItems[0]!, item: { ...steer, text: "old draft" } },
+        delivered.visibleTurnItems[1]!,
+      ],
+    };
+    expect(restoreCachedProjectionVisibility(stale)).toEqual(delivered);
+    expect(
+      restoreCachedProjectionVisibility({
+        ...delivered,
+        visibleTurnItems: requeued!.visibleTurnItems,
+      }),
+    ).toEqual(delivered);
+    expect(restoreCachedProjectionVisibility(requeued!)).toBe(requeued);
     const cancelled = event("run.updated", { ...queuedRun, status: "cancelled" });
     expect(visibleIds(apply(requeued, [cancelled]))).toEqual([reply.id]);
 

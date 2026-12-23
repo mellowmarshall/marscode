@@ -24,7 +24,7 @@ import {
   omitToolOutputImageData,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
-import { graphemePrefix } from "../utils/graphemePrefix.ts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import {
   compactSubagentRecordForWire,
   compactTurnItemBodyForWire,
@@ -191,14 +191,14 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
       return projected;
     }
     case "command_execution": {
-      const { output, ...projected } = item;
+      const { output, savedOutputPath: _savedOutputPath, ...projected } = item;
       // A successful search can print "ENOENT" or "exit code 2", so output text
       // decides only when the provider reported no exit code.
       const failed = commandIndicatesFailure(item);
       return {
         ...projected,
         ...(failed ? { outputIndicatesFailure: true } : {}),
-        ...(output?.trim() ? { outputOmitted: true } : {}),
+        ...(output?.trim() || item.savedOutputPath !== undefined ? { outputOmitted: true } : {}),
       };
     }
     case "file_change": {
@@ -221,7 +221,7 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
         ...projected,
         input: summarizeDynamicValue(item.input),
         ...(output === undefined ? {} : { output }),
-        ...(hasDynamicValue(rawOutput) ? { outputOmitted: true } : {}),
+        ...(hasDynamicValue(rawOutput) || item.outputExpired ? { outputOmitted: true } : {}),
       };
     }
     default:
@@ -335,6 +335,10 @@ function boundMcpAppResult(result: unknown): unknown {
   return { ...rest, content: bounded };
 }
 
+/** A detail request for one of these gets no item, which clients show as no longer available. */
+export const isToolOutputExpired = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "dynamic_tool" && item.outputExpired === true;
+
 export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "notification":
@@ -396,7 +400,7 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
 export function projectContextHandoffForWire(
   handoff: OrchestrationV2ContextHandoff,
 ): OrchestrationV2ContextHandoff {
-  const { history: _history, delivery, ...projected } = handoff;
+  const { history: _history, bodyOmitted: _bodyOmitted, delivery, ...projected } = handoff;
   // Clients read the delivery status to offer a rewind the server accepts; item ids stay server-side.
   return {
     ...projected,

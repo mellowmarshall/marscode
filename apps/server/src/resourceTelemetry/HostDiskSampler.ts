@@ -276,6 +276,7 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
         freeBytes: stats.free,
         totalBytes: stats.total,
         ...(entry.isT3Storage ? { isT3Storage: true } : {}),
+        ...(entry.isWslDrive ? { isWslDrive: true } : {}),
       });
     }
     disks.sort((left, right) => {

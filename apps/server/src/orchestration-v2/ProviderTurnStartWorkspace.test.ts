@@ -209,6 +209,7 @@ it.effect(
           base: "",
         },
         detached: null,
+        unborn: null,
         "detached-no-remote": null,
       };
       // Reuse the workflow across turns so recovery cannot select a cached project branch.
@@ -247,7 +248,11 @@ it.effect(
           yield* git(workspaceRoot, ["remote", "rename", "upstream", "origin"]);
           yield* git(workspaceRoot, ["push", "origin", "--delete", "feature/restore"]);
         }
+        if (scenario === "unborn") {
+          yield* git(workspaceRoot, ["switch", "--orphan", "gh-pages"]);
+        }
         if (scenario === "detached-no-remote") {
+          yield* git(workspaceRoot, ["switch", "--detach", "project-current"]);
           yield* git(workspaceRoot, ["remote", "remove", "origin"]);
         }
         yield* fileSystem.remove(worktreePath, { recursive: true, force: true });
@@ -358,6 +363,9 @@ it.effect("recreates missing Scratch folders only in the Scratch root", () =>
     const worktreePath = path.join(scratch, "notes");
     yield* restore.restore({ ...thread, projectId, worktreePath, branch: null });
     assert.deepEqual(yield* fs.readDirectory(worktreePath), []);
+    // Initialize Git in the Scratch root gives its threads a branch.
+    const findRemovedWorktree = yield* WorktreeRestore.makeFindRemovedWorktree();
+    assert.isTrue(Option.isNone(yield* findRemovedWorktree({ worktreePath, branch: "main" })));
     const outside = path.join(workspaceRoot, "notes");
     yield* restore.restore({ ...thread, worktreePath: outside, branch: null });
     assert.isFalse(yield* fs.exists(outside));

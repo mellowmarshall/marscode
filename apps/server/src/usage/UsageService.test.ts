@@ -158,6 +158,13 @@ const WINDOW: UsageSummaryInput = {
   untilDay: UsageDay.make("2026-08-02"),
 };
 
+const HOURLY: UsageSummaryInput = {
+  ...WINDOW,
+  resolution: "hour",
+  sinceTime: "2026-08-01T09:00:00Z",
+  untilTime: "2026-08-01T11:00:00Z",
+};
+
 const setup = Effect.gen(function* () {
   const home = yield* Effect.promise(() =>
     NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "usage-service-test-")),
@@ -1054,7 +1061,7 @@ describe("UsageService", () => {
           const document = decodeUnknownJsonString(await exportSqliteCacheAsJson(stateDir)) as {
             files: Record<
               string,
-              { cs: Record<string, unknown>; r: unknown[]; t: unknown[]; mr: number }
+              { cs: Record<string, unknown>; r: unknown[]; t: unknown[]; mr: number; mt: number[] }
             >;
           };
           const archived = document.files[await NodeFSP.realpath(compressedPath)];
@@ -1064,6 +1071,7 @@ describe("UsageService", () => {
             r: [],
             t: [],
             mr: 1,
+            mt: [Date.parse("2026-08-01T10:00:00Z")],
             cs: { ...archived.cs, malformedRecords: 1 },
           };
           await NodeFSP.writeFile(cachePath, encodeUnknownJsonString(document));
@@ -3494,12 +3502,6 @@ describe("UsageService", () => {
         ],
       };
       const exclude = { exclude: [{ model: "drift-9" }] };
-      const HOURLY: UsageSummaryInput = {
-        ...WINDOW,
-        resolution: "hour",
-        sinceTime: "2026-08-01T09:00:00Z",
-        untilTime: "2026-08-01T11:00:00Z",
-      };
       const cells = (summary: UsageSummary) =>
         summary.buckets.map(({ model, totals, costUsd, records, sessions }) => ({
           model,
@@ -4032,7 +4034,7 @@ describe("UsageService", () => {
           yield* upgraded.awaitPersisted;
           const stateEntries = yield* Effect.promise(() => NodeFSP.readdir(stateDir));
           assert.isTrue(stateEntries.includes(USAGE_SQLITE_INDEX_FILE));
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v21.json");
+          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v22.json");
           assert.deepStrictEqual(
             stateEntries.filter((name) => name.startsWith("usage-scan-cache")).toSorted(),
             [`${SCAN_CACHE_FILE_NAME}.active`],
@@ -4057,6 +4059,99 @@ describe("UsageService", () => {
                   output_cost_per_token_ultrafast: 6,
                 },
               },
+            }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "skips corrupt legacy cache files and merges matching legacy .changes into SQLite",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-02T12:00:00Z"));
+        const { home, settings } = yield* setup;
+        const sessions = NodePath.join(home, "codex", "sessions");
+        const rollout = (sessionId: string, outputTokens: number) =>
+          [
+            { type: "session_meta", payload: { id: sessionId } },
+            { type: "turn_context", payload: { model: "gpt-6-astra" } },
+            {
+              type: "event_msg",
+              timestamp: "2026-08-01T10:00:00Z",
+              payload: {
+                type: "token_count",
+                info: {
+                  last_token_usage: { input_tokens: 0, output_tokens: outputTokens },
+                  total_token_usage: { input_tokens: 0, output_tokens: outputTokens },
+                },
+              },
+            },
+          ]
+            .map((line) => encodeUnknownJsonString(line))
+            .join("\n") + "\n";
+        const baseFile = NodePath.join(sessions, "base.jsonl");
+        const patchFile = NodePath.join(sessions, "patch.jsonl");
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(sessions, { recursive: true });
+          await NodeFSP.writeFile(baseFile, rollout("base", 10));
+          await NodeFSP.writeFile(patchFile, rollout("patch", 25));
+        });
+
+        yield* Effect.gen(function* () {
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const first = yield* UsageService.make;
+          yield* first.readSummary(WINDOW);
+          yield* first.awaitPersisted;
+
+          yield* Effect.promise(async () => {
+            const baseReal = await NodeFSP.realpath(baseFile);
+            const patchReal = await NodeFSP.realpath(patchFile);
+            const document = decodeUnknownJsonString(await exportSqliteCacheAsJson(stateDir)) as {
+              files: Record<string, unknown>;
+            };
+            await NodeFSP.writeFile(
+              NodePath.join(stateDir, "usage-scan-cache-v21.json"),
+              "{corrupt-json",
+            );
+            await NodeFSP.writeFile(
+              NodePath.join(stateDir, "usage-scan-cache-v20.json"),
+              encodeUnknownJsonString({
+                ...document,
+                version: 20,
+                baseId: "snap-20",
+                files: { [baseReal]: document.files[baseReal] },
+              }),
+            );
+            await NodeFSP.writeFile(
+              NodePath.join(stateDir, "usage-scan-cache-v20.json.changes"),
+              encodeUnknownJsonString({
+                ...document,
+                version: 20,
+                baseId: "snap-20",
+                files: { [patchReal]: document.files[patchReal] },
+              }),
+            );
+            await NodeFSP.rm(baseFile);
+            await NodeFSP.rm(patchFile);
+          });
+
+          const upgraded = yield* UsageService.make;
+          const summary = yield* upgraded.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(summary), 35);
+          yield* upgraded.awaitPersisted;
+          const stateEntries = yield* Effect.promise(() => NodeFSP.readdir(stateDir));
+          assert.isTrue(stateEntries.includes(USAGE_SQLITE_INDEX_FILE));
+          assert.deepStrictEqual(
+            stateEntries.filter((name) => name.startsWith("usage-scan-cache")),
+            [],
+          );
+        }).pipe(
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-legacy-changes-test",
+              home,
+              settings,
             }),
           ),
         );

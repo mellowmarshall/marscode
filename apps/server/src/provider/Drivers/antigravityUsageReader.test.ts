@@ -11,7 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { parseRateTable, priceUsage } from "../../usage/usagePricing.ts";
+import { parseRateTable, priceUsageWithCacheSavings } from "../../usage/usagePricing.ts";
 
 import { makeAntigravityUsageCache, readAntigravityUsage } from "./antigravityUsageReader.ts";
 
@@ -369,7 +369,7 @@ describe("readAntigravityUsage", () => {
         "gemini-3.5-flash": { input_cost_per_token: 0.5e-6, output_cost_per_token: 3e-6 },
         "gemini-4-neon": { input_cost_per_token: 2e-6, output_cost_per_token: 12e-6 },
       });
-      const priced = records(result).map((record) => priceUsage(table, record));
+      const priced = records(result).map((record) => priceUsageWithCacheSavings(table, record));
       assert.deepStrictEqual(
         priced.map(({ costSource }) => costSource),
         Array(5).fill("modelPriced"),
@@ -476,7 +476,7 @@ describe("readAntigravityUsage", () => {
         "gemini-4-argon": { input_cost_per_token: 2e-6, output_cost_per_token: 12e-6 },
       });
       for (const record of usage) {
-        const priced = priceUsage(table, record);
+        const priced = priceUsageWithCacheSavings(table, record);
         assert.strictEqual(priced.costSource, "modelPriced");
         assert.closeTo(priced.costUsd, 20e-6, 1e-12);
       }

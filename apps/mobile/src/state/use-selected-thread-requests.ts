@@ -9,7 +9,12 @@ import {
 } from "./question-attachments";
 import { moveQuestionAttachmentsToThread } from "./question-attachment-preparation";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import { composerDraftsAtom, questionAttachmentDraftsAtom } from "./use-composer-drafts";
+import {
+  composerDraftsAtom,
+  getComposerDraftSnapshot,
+  questionAttachmentDraftsAtom,
+  setComposerDraftText,
+} from "./use-composer-drafts";
 import {
   composerAttachmentUploadsAtom,
   composerAttachmentUploadBlockReason,
@@ -22,6 +27,7 @@ import { type ProviderApprovalDecision, type RuntimeRequestId } from "@t3tools/c
 import {
   type PendingThreadRequests,
   type ThreadUserInputQuestion,
+  appendUnsentAnswers,
   questionAnswerModel,
   seedUserInputDraftAnswers,
   userInputDraftKey,
@@ -177,7 +183,15 @@ export function useSelectedThreadRequests() {
         return;
       }
     }
-    setUserInputDraftOption(requestKey, question, value);
+    // The typed text is the user's own words: keep it in the thread's draft, not nowhere.
+    const displaced = setUserInputDraftOption(requestKey, question, value);
+    if (displaced) {
+      const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
+      setComposerDraftText(
+        threadKey,
+        appendUnsentAnswers(getComposerDraftSnapshot(threadKey).text, [displaced]),
+      );
+    }
   };
 
   const onChangeUserInputCustomAnswer = (
@@ -345,13 +359,6 @@ export function useSelectedThreadRequests() {
     setRespondingUserInputId((current) =>
       current === activePendingUserInput.requestId ? null : current,
     );
-    if (result._tag === "Success") {
-      collectAnsweredRequestDrafts(
-        selectedThreadShell.environmentId,
-        selectedThreadShell.id,
-        activePendingUserInput.requestId,
-      );
-    }
     return result;
   };
 

@@ -5,11 +5,13 @@ import {
   strokeBounds,
   type StrokeGeometry,
 } from "~/lib/annotationStroke";
+import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
 import { useGT } from "gt-react";
 import { use, useEffect, useEffectEvent, useRef, useState, type PointerEvent } from "react";
 
 import { isContextMenuOpen } from "../../contextMenuFallback";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
+import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { Input } from "../ui/input";
 import { ZoomableImageNaturalSize } from "./ZoomableImage";
@@ -196,8 +198,7 @@ export function ImageAnnotationOverlay({
     const isMac = isMacPlatform(navigator.platform);
     const mod = isMac ? event.metaKey : event.ctrlKey;
     const otherMod = isMac ? event.ctrlKey : event.metaKey;
-    const key = event.key.toLowerCase();
-    if (mod && !otherMod && !event.altKey && !event.shiftKey && key === "z") {
+    if (mod && !otherMod && !event.altKey && !event.shiftKey && resolveEventKeys(event).has("z")) {
       event.preventDefault();
       undo();
       return;
@@ -209,7 +210,11 @@ export function ImageAnnotationOverlay({
       void done();
       return;
     }
-    const shortcutTool = Object.hasOwn(TOOL_SHORTCUTS, key) ? TOOL_SHORTCUTS[key] : undefined;
+    const key = surfaceShortcutKey(event);
+    const shortcutTool =
+      key !== null && Object.hasOwn(TOOL_SHORTCUTS, key)
+        ? TOOL_SHORTCUTS[key as keyof typeof TOOL_SHORTCUTS]
+        : undefined;
     if (shortcutTool) selectTool(shortcutTool);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for drawing keys anywhere in the preview and moves focus to Done so Enter saves

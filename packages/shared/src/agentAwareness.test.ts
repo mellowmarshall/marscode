@@ -93,8 +93,43 @@ describe("projectThreadAwarenessV2", () => {
     ).toBeNull();
   });
 
-  it("keeps a subagent's link card waiting on the user after its run ends", () => {
-    const finishedChild = (userOnly: boolean) =>
+  it("lets a side chat's wait on the user reach its parent, but not its own cards", () => {
+    const sideChat = (overrides: Parameters<typeof v2Thread>[0]) =>
+      subagentUserWait({
+        creationSource: "web",
+        ...v2Thread({
+          lineage: {
+            rootThreadId: "parent" as ThreadId,
+            parentThreadId: "parent" as ThreadId,
+            relationshipToParent: "fork",
+            sideChat: true,
+          },
+          ...overrides,
+        }),
+      });
+    expect(
+      sideChat({
+        status: "completed",
+        pendingBackgroundTasks: [
+          { taskId: "login", kind: "command", awaited: true, needsUserAction: true },
+        ],
+      }),
+    ).toEqual({ id: "background:login", waitsForInput: true });
+    expect(
+      sideChat({
+        activityRunStatus: "running",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("side-chat-approval"),
+          kind: "command",
+          createdAt: updatedAt,
+          blocking: true,
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps what outlives a subagent's run waiting on the user after that run ends", () => {
+    const finishedChild = (userOnly: boolean, runningSubagentCount?: number) =>
       subagentUserWait({
         creationSource: "mcp",
         ...v2Thread({
@@ -107,15 +142,19 @@ describe("projectThreadAwarenessV2", () => {
           },
           pendingRuntimeRequest: {
             id: RuntimeRequestId.make("request-link-card"),
-            kind: "user_input",
+            kind: runningSubagentCount === undefined ? "user_input" : "command",
             createdAt: updatedAt,
             userOnly,
           },
         }),
+        ...(runningSubagentCount === undefined ? {} : { runningSubagentCount }),
       });
     expect(finishedChild(true)).toEqual({ id: "request-link-card", waitsForInput: true });
     // An ordinary question from a finished subagent still does not reach the user.
     expect(finishedChild(false)).toBeNull();
+    // Its background agent can still wait for an approval.
+    expect(finishedChild(false, 1)).toEqual({ id: "request-link-card", waitsForInput: false });
+    expect(finishedChild(false, 0)).toBeNull();
   });
   it("still reports outcomes for threads stored with a null delegatedFrom", () => {
     expect(

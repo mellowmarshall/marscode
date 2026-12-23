@@ -30,7 +30,8 @@ export interface TurnItemPositionStoreV2Shape {
     readonly runOrdinal?: number;
     // `run_start` takes the run's unused first slot, ahead of its items, and appends once it is taken.
     // `thread_tail` appends after every existing item in the thread regardless of run range.
-    readonly placement?: "append" | "run_start" | "thread_tail";
+    // `newest_run` puts an item with no run after the items of the newest run that left the queue.
+    readonly placement?: "append" | "run_start" | "thread_tail" | "newest_run";
     // Minimum predecessor ordinal when appending at `thread_tail` (e.g. legacy imported threads).
     readonly minOrdinalFloor?: number;
     // Keep an existing position even when it lies outside the run's range.
@@ -84,7 +85,10 @@ export function preparePosition(
   const run =
     runOrdinal !== undefined
       ? sql`${runOrdinal}`
-      : sql`(SELECT ordinal FROM orchestration_v2_projection_runs
+      : placement === "newest_run"
+        ? sql`(SELECT MAX(ordinal) FROM orchestration_v2_projection_runs
+    WHERE thread_id = ${threadId} AND status <> 'queued')`
+        : sql`(SELECT ordinal FROM orchestration_v2_projection_runs
     WHERE thread_id = ${threadId} AND run_id = ${runId})`;
   const bounds = sql`WITH bounds AS (SELECT ${run} * 1000000 AS base)`;
   const lo = sql`(SELECT COALESCE(base,0) FROM bounds)`;
@@ -166,6 +170,18 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
             : {}),
           moveToEnd,
           ...(runOrdinal === undefined ? {} : { runOrdinal }),
+          // A request that belongs to no run, its reply, and a failed delivery of that reply are
+          // news. Clients would take a position ahead of the first run for history they have not
+          // loaded, and drop it.
+          ...(!threadTail &&
+          item.runId === null &&
+          item.nodeId !== null &&
+          (item.type === "approval_request" ||
+            item.type === "user_input_request" ||
+            item.type === "user_message" ||
+            item.type === "error")
+            ? { placement: "newest_run" as const }
+            : {}),
         }).pipe(Effect.map((ordinal) => (item.ordinal === ordinal ? item : { ...item, ordinal })));
       }),
     });

@@ -125,7 +125,7 @@ describe("PendingApprovalCard", () => {
       onRespond,
     });
     try {
-      expect(view.container.textContent).toContain("Server approval needed");
+      expect(view.container.textContent).toContain("SERVER APPROVAL NEEDED");
       expect(view.container.textContent).toContain("Protected diff review");
       const scrollBox = view.container.querySelector('[data-testid="scroll-view"]');
       expect(scrollBox).not.toBeNull();
