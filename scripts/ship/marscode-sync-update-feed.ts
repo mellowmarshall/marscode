@@ -13,7 +13,12 @@ import {
   type UpdateFeedRecord,
 } from "./marscode-sync-fleet-config.ts";
 import { assertValidSha, assertValidVersion } from "./marscode-sync-fleet-scripts.ts";
-import { writeFileAtomic } from "./marscode-sync-install.ts";
+import {
+  fsyncDirSync,
+  fsyncFileSync,
+  writeFileAtomic,
+  type SyncFsOps,
+} from "./marscode-sync-install.ts";
 import type { DesktopHostStatus, SyncState, TargetDecision } from "./marscode-sync-plan.ts";
 
 export const UPDATE_FEED_TARGET_ID = "update-feed";
@@ -307,18 +312,26 @@ export function computeFileSha256(filePath: string): string {
   return hash.digest("hex");
 }
 
-export function copyFileAtomic(sourcePath: string, destPath: string, mode = 0o644): void {
-  NodeFS.mkdirSync(NodePath.dirname(destPath), { recursive: true });
-  const tmpPath = NodePath.join(
-    NodePath.dirname(destPath),
-    `.${NodePath.basename(destPath)}.tmp.${process.pid}`,
-  );
+export function copyFileAtomic(
+  sourcePath: string,
+  destPath: string,
+  mode = 0o644,
+  fsOps: SyncFsOps = {},
+): void {
+  const destDir = NodePath.dirname(destPath);
+  NodeFS.mkdirSync(destDir, { recursive: true });
+  const tmpPath = NodePath.join(destDir, `.${NodePath.basename(destPath)}.tmp.${process.pid}`);
+  const rename = fsOps.renameSync ?? NodeFS.renameSync;
+  let renamed = false;
   try {
     NodeFS.copyFileSync(sourcePath, tmpPath);
     NodeFS.chmodSync(tmpPath, mode);
-    NodeFS.renameSync(tmpPath, destPath);
+    fsyncFileSync(tmpPath, fsOps);
+    rename(tmpPath, destPath);
+    renamed = true;
+    fsyncDirSync(destDir, fsOps);
   } catch (err) {
-    NodeFS.rmSync(tmpPath, { force: true });
+    if (!renamed) NodeFS.rmSync(tmpPath, { force: true });
     throw err;
   }
 }
@@ -452,6 +465,7 @@ export function publishUpdateFeedRelease(input: {
   const versionDir = NodePath.join(input.feedDir, `v${version}`);
   NodeFS.mkdirSync(versionDir, { recursive: true, mode: 0o755 });
   NodeFS.chmodSync(versionDir, 0o755);
+  fsyncDirSync(input.feedDir);
 
   const cliArchiveName = `t3-${version}-linux-x64.tar.gz`;
   const cliSha256 = computeFileSha256(input.cliArchivePath);

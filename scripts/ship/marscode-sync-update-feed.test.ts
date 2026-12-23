@@ -21,6 +21,7 @@ import { emptySyncState, parseSyncState, planSync } from "./marscode-sync-plan.t
 import {
   compareNightlyVersions,
   computeFileSha256,
+  copyFileAtomic,
   formatUpdateFeedDryRunLine,
   NIGHTLY_LINUX_MANIFEST_NAME,
   pruneUpdateFeed,
@@ -375,6 +376,61 @@ describe("nightly-linux.yml manifest rewriting and atomic feed publishing", () =
     ).toThrow(/not a valid ELF AppImage/);
     expect(NodeFS.readFileSync(NodePath.join(feedDir, NIGHTLY_LINUX_MANIFEST_NAME), "utf8")).toBe(
       "previous-manifest\n",
+    );
+  });
+
+  it("copyFileAtomic fsyncs temp file before rename, fsyncs parent dir after rename, and cleans up temp on failure", () => {
+    const dir = makeTempDir("marscode-feed-copy-fsync-");
+    const srcPath = NodePath.join(dir, "artifact.AppImage");
+    const destDir = NodePath.join(dir, "v1");
+    const destPath = NodePath.join(destDir, "artifact.AppImage");
+    NodeFS.writeFileSync(srcPath, ELF_APPIMAGE_STUB);
+
+    const events: Array<string> = [];
+    const fdLabels = new Map<number, string>();
+    const trackedFs = {
+      openSync: ((path: NodeFS.PathLike, flags: NodeFS.OpenMode, mode?: NodeFS.Mode) => {
+        const fd = NodeFS.openSync(path, flags, mode);
+        const pathStr = String(path);
+        fdLabels.set(fd, pathStr === destDir ? "dir" : NodePath.basename(pathStr));
+        return fd;
+      }) as typeof NodeFS.openSync,
+      fsyncSync: (fd: number) => {
+        events.push(`fsync:${fdLabels.get(fd) ?? "unknown"}`);
+        NodeFS.fsyncSync(fd);
+      },
+      renameSync: (oldPath: NodeFS.PathLike, newPath: NodeFS.PathLike) => {
+        events.push(
+          `rename:${NodePath.basename(String(oldPath))}->${NodePath.basename(String(newPath))}`,
+        );
+        NodeFS.renameSync(oldPath, newPath);
+      },
+      closeSync: (fd: number) => {
+        fdLabels.delete(fd);
+        NodeFS.closeSync(fd);
+      },
+    };
+
+    copyFileAtomic(srcPath, destPath, 0o644, trackedFs);
+    expect(events).toEqual([
+      `fsync:.artifact.AppImage.tmp.${process.pid}`,
+      `rename:.artifact.AppImage.tmp.${process.pid}->artifact.AppImage`,
+      "fsync:dir",
+    ]);
+    expect(NodeFS.readFileSync(destPath)).toEqual(ELF_APPIMAGE_STUB);
+
+    const updatedSrc = NodePath.join(dir, "updated.AppImage");
+    NodeFS.writeFileSync(updatedSrc, Buffer.from("updated-bytes"));
+    expect(() =>
+      copyFileAtomic(updatedSrc, destPath, 0o644, {
+        fsyncSync: () => {
+          throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+        },
+      }),
+    ).toThrow("ENOSPC");
+    expect(NodeFS.readFileSync(destPath)).toEqual(ELF_APPIMAGE_STUB);
+    expect(NodeFS.existsSync(NodePath.join(destDir, `.artifact.AppImage.tmp.${process.pid}`))).toBe(
+      false,
     );
   });
 });

@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Exercises crash-safe synchronous AppImage install directly against Node fs.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -33,6 +34,8 @@ function makeElf(label: string): Buffer {
 function createFakeUpdater(input: {
   readonly installerPath: string | null;
   readonly updateInfoPath?: string;
+  readonly sha512?: string;
+  readonly onLogWarn?: (message: string) => void;
   readonly onLogError?: (message: string) => void;
 }) {
   const emitted: Array<{ readonly event: string; readonly args: Array<unknown> }> = [];
@@ -59,12 +62,15 @@ function createFakeUpdater(input: {
         ? null
         : {
             file: input.installerPath,
-            downloadedFileInfo: { isAdminRightsRequired: false },
+            downloadedFileInfo: {
+              isAdminRightsRequired: false,
+              ...(input.sha512 ? { sha512: input.sha512 } : {}),
+            },
             ...(input.updateInfoPath ? { getUpdateInfoFile: () => input.updateInfoPath! } : {}),
           },
     _logger: {
       info: () => undefined,
-      warn: () => undefined,
+      warn: (message: string) => input.onLogWarn?.(message),
       error: (message: string) => input.onLogError?.(message),
     },
     emit(event, ...args) {
@@ -199,7 +205,7 @@ describe("AppImageInstall crash-safe replacement", () => {
       },
     );
 
-    expect(result).toEqual({ destination: appImagePath, filenameUpdated: false });
+    expect(result).toEqual({ destination: appImagePath, filenameUpdated: false, dirSynced: true });
     expect(NodePath.dirname(stagedTmpPath)).toBe(appDir);
     expect(events).toEqual([
       `open-tmp:${appDir}`,
@@ -362,7 +368,11 @@ describe("AppImageInstall crash-safe replacement", () => {
       installerPath: pendingPath,
     });
 
-    expect(result).toEqual({ destination: expectedNewPath, filenameUpdated: true });
+    expect(result).toEqual({
+      destination: expectedNewPath,
+      filenameUpdated: true,
+      dirSynced: true,
+    });
     expect(NodeFS.existsSync(oldPath)).toBe(false);
     expect(NodeFS.readFileSync(expectedNewPath)).toEqual(makeElf("V101"));
     expect(NodeFS.existsSync(pendingPath)).toBe(false);
@@ -516,5 +526,140 @@ describe("AppImageInstall crash-safe replacement", () => {
     });
     expect(updater.install(true, true)).toBe(true);
     expect(await logged.promise).toContain("spawn ENOENT");
+  });
+
+  it("rejects sha512 mismatch during staged copy without modifying existing AppImage", () => {
+    const root = makeTempDir();
+    const appDir = NodePath.join(root, "app");
+    const pendingDir = NodePath.join(root, "pending");
+    NodeFS.mkdirSync(appDir, { recursive: true });
+    NodeFS.mkdirSync(pendingDir, { recursive: true });
+
+    const appImagePath = NodePath.join(appDir, "MarsCode-main.AppImage");
+    const pendingPath = NodePath.join(pendingDir, "truncated.AppImage");
+    const oldBytes = makeElf("STABLE_BINARY");
+    const truncatedBytes = Buffer.concat([ELF_HEADER, Buffer.alloc(60, 0x41)]);
+    const expectedFullBytes = makeElf("FULL_EXPECTED_BINARY");
+    const expectedSha512 = NodeCrypto.createHash("sha512")
+      .update(expectedFullBytes)
+      .digest("base64");
+
+    NodeFS.writeFileSync(appImagePath, oldBytes, { mode: 0o755 });
+    NodeFS.writeFileSync(pendingPath, truncatedBytes, { mode: 0o755 });
+
+    const { updater, errors, spawned } = createFakeUpdater({
+      installerPath: pendingPath,
+      sha512: expectedSha512,
+    });
+    installCrashSafeAppImageUpdater(updater, {
+      deps: { env: () => ({ APPIMAGE: appImagePath }) },
+    });
+
+    expect(updater.install(true, true)).toBe(false);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.message).toMatch(/sha512 mismatch/);
+    expect(spawned).toEqual([]);
+    expect(NodeFS.readFileSync(appImagePath)).toEqual(oldBytes);
+    expect(NodeFS.readFileSync(pendingPath)).toEqual(truncatedBytes);
+    expect(NodeFS.readdirSync(appDir)).toEqual(["MarsCode-main.AppImage"]);
+  });
+
+  it("logs warning, preserves pending files, and still relaunches when post-rename dir fsync fails", () => {
+    const root = makeTempDir();
+    const appDir = NodePath.join(root, "app");
+    const pendingDir = NodePath.join(root, "pending");
+    NodeFS.mkdirSync(appDir, { recursive: true });
+    NodeFS.mkdirSync(pendingDir, { recursive: true });
+
+    const appImagePath = NodePath.join(appDir, "MarsCode-main.AppImage");
+    const pendingPath = NodePath.join(pendingDir, "update.AppImage");
+    const updateInfoPath = NodePath.join(pendingDir, "update-info.json");
+    const newBytes = makeElf("NEW_AFTER_DIR_FSYNC_FAIL");
+    NodeFS.writeFileSync(appImagePath, makeElf("OLD"), { mode: 0o755 });
+    NodeFS.writeFileSync(pendingPath, newBytes, { mode: 0o755 });
+    NodeFS.writeFileSync(updateInfoPath, "{}");
+
+    const warnings: Array<string> = [];
+    const { updater, errors, spawned } = createFakeUpdater({
+      installerPath: pendingPath,
+      updateInfoPath,
+      onLogWarn: (msg) => warnings.push(msg),
+    });
+
+    installCrashSafeAppImageUpdater(updater, {
+      deps: {
+        env: () => ({ APPIMAGE: appImagePath }),
+        fs: {
+          openSync: ((path: NodeFS.PathLike, flags: NodeFS.OpenMode, mode?: NodeFS.Mode) => {
+            if (String(path) === appDir) {
+              throw Object.assign(new Error("EACCES dir open"), { code: "EACCES" });
+            }
+            return NodeFS.openSync(path, flags, mode);
+          }) as typeof NodeFS.openSync,
+        },
+      },
+    });
+
+    expect(updater.install(true, true)).toBe(true);
+    expect(errors).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/Post-rename directory fsync failed/);
+    expect(NodeFS.readFileSync(appImagePath)).toEqual(newBytes);
+    expect(NodeFS.existsSync(pendingPath)).toBe(true);
+    expect(NodeFS.existsSync(updateInfoPath)).toBe(true);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]?.args.at(-1)).toBe(appImagePath);
+  });
+
+  it("removes dead-PID orphan temp files while leaving live-PID temp files untouched", () => {
+    const root = makeTempDir();
+    const appDir = NodePath.join(root, "app");
+    const pendingDir = NodePath.join(root, "pending");
+    NodeFS.mkdirSync(appDir, { recursive: true });
+    NodeFS.mkdirSync(pendingDir, { recursive: true });
+
+    const appImagePath = NodePath.join(appDir, "MarsCode-main.AppImage");
+    const pendingPath = NodePath.join(pendingDir, "new.AppImage");
+    const deadOrphan = NodePath.join(appDir, ".MarsCode-main.AppImage.update.999999.dead01");
+    const liveTemp = NodePath.join(appDir, ".MarsCode-main.AppImage.update.12345.live01");
+    const unrelatedFile = NodePath.join(appDir, ".MarsCode-main.AppImage.sha");
+    NodeFS.writeFileSync(appImagePath, makeElf("OLD"), { mode: 0o755 });
+    NodeFS.writeFileSync(pendingPath, makeElf("NEW"), { mode: 0o755 });
+    NodeFS.writeFileSync(deadOrphan, "stale-partial");
+    NodeFS.writeFileSync(liveTemp, "in-flight");
+    NodeFS.writeFileSync(unrelatedFile, "sha");
+
+    replaceAppImageAtomically(
+      { appImageFile: appImagePath, installerPath: pendingPath },
+      {
+        isPidAlive: (pid) => pid === 12345,
+      },
+    );
+
+    expect(NodeFS.existsSync(deadOrphan)).toBe(false);
+    expect(NodeFS.existsSync(liveTemp)).toBe(true);
+    expect(NodeFS.existsSync(unrelatedFile)).toBe(true);
+  });
+
+  it("does not unlink newly installed AppImage when installerPath points to destination through a symlinked directory", () => {
+    const root = makeTempDir();
+    const realDir = NodePath.join(root, "real");
+    const linkDir = NodePath.join(root, "link");
+    NodeFS.mkdirSync(realDir, { recursive: true });
+    NodeFS.symlinkSync(realDir, linkDir);
+
+    const appImagePath = NodePath.join(realDir, "MarsCode-main.AppImage");
+    const aliasedInstallerPath = NodePath.join(linkDir, "MarsCode-main.AppImage");
+    const payload = makeElf("SAME_FILE_VIA_SYMLINK_DIR");
+    NodeFS.writeFileSync(appImagePath, payload, { mode: 0o755 });
+
+    const result = replaceAppImageAtomically({
+      appImageFile: appImagePath,
+      installerPath: aliasedInstallerPath,
+    });
+
+    expect(result.destination).toBe(appImagePath);
+    expect(NodeFS.existsSync(appImagePath)).toBe(true);
+    expect(NodeFS.readFileSync(appImagePath)).toEqual(payload);
   });
 });

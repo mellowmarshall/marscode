@@ -10,6 +10,7 @@ import { AppImageUpdater } from "electron-updater";
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const IGNORABLE_DIR_FSYNC_CODES = new Set(["EINVAL", "EROFS", "EBADF"]);
+const ORPHAN_SUFFIX_RE = /^(\d+)\.[A-Za-z0-9_-]+$/;
 const CLOSE_INHERITED_FDS_THEN_EXEC =
   'for fd in /proc/self/fd/*; do fd=${fd##*/}; case $fd in *[!0-9]*|[012]) ;; *) eval "exec $fd>&-" ;; esac; done; exec "$@"';
 
@@ -30,7 +31,10 @@ export interface AppImageUpdaterInternals {
   readonly installerPath: string | null;
   readonly downloadedUpdateHelper?: {
     readonly file?: string | null;
-    readonly downloadedFileInfo?: { readonly isAdminRightsRequired?: boolean } | null;
+    readonly downloadedFileInfo?: {
+      readonly isAdminRightsRequired?: boolean;
+      readonly sha512?: string;
+    } | null;
     readonly getUpdateInfoFile?: () => string;
   } | null;
   readonly _logger?: {
@@ -51,6 +55,7 @@ export interface AppImageInstallFs {
   readonly fstatSync: typeof NodeFS.fstatSync;
   readonly fsyncSync: typeof NodeFS.fsyncSync;
   readonly openSync: typeof NodeFS.openSync;
+  readonly readdirSync: typeof NodeFS.readdirSync;
   readonly readSync: typeof NodeFS.readSync;
   readonly renameSync: typeof NodeFS.renameSync;
   readonly rmSync: typeof NodeFS.rmSync;
@@ -63,6 +68,7 @@ export interface AppImageInstallDeps {
   readonly env?: () => NodeJS.ProcessEnv;
   readonly pid?: number;
   readonly randomSuffix?: () => string;
+  readonly isPidAlive?: (pid: number) => boolean;
   readonly fs?: Partial<AppImageInstallFs>;
   readonly execFileSync?: typeof NodeChildProcess.execFileSync;
 }
@@ -71,12 +77,15 @@ export interface ReplaceAppImageInput {
   readonly appImageFile: string | undefined;
   readonly installerPath: string;
   readonly isAdminRightsRequired?: boolean;
+  readonly expectedSha512?: string;
   readonly updateInfoPath?: string;
+  readonly onWarn?: (message: string) => void;
 }
 
 export interface ReplaceAppImageResult {
   readonly destination: string;
   readonly filenameUpdated: boolean;
+  readonly dirSynced: boolean;
 }
 
 interface PatchedAppImageUpdaterState {
@@ -94,6 +103,7 @@ function resolveFs(overrides?: Partial<AppImageInstallFs>): AppImageInstallFs {
     fstatSync: overrides?.fstatSync ?? NodeFS.fstatSync,
     fsyncSync: overrides?.fsyncSync ?? NodeFS.fsyncSync,
     openSync: overrides?.openSync ?? NodeFS.openSync,
+    readdirSync: overrides?.readdirSync ?? NodeFS.readdirSync,
     readSync: overrides?.readSync ?? NodeFS.readSync,
     renameSync: overrides?.renameSync ?? NodeFS.renameSync,
     rmSync: overrides?.rmSync ?? NodeFS.rmSync,
@@ -101,6 +111,16 @@ function resolveFs(overrides?: Partial<AppImageInstallFs>): AppImageInstallFs {
     unlinkSync: overrides?.unlinkSync ?? NodeFS.unlinkSync,
     writeSync: overrides?.writeSync ?? NodeFS.writeSync,
   };
+}
+
+function defaultIsPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 function createUpdaterError(message: string, code: string): NodeJS.ErrnoException {
@@ -141,6 +161,42 @@ function resolveTargetMode(appImageFile: string, fs: Pick<AppImageInstallFs, "st
     return 0o755;
   }
   return 0o755;
+}
+
+function isSameFile(
+  pathA: string,
+  pathB: string,
+  fs: Pick<AppImageInstallFs, "statSync">,
+): boolean {
+  try {
+    const statA = fs.statSync(pathA);
+    const statB = fs.statSync(pathB);
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return NodePath.resolve(pathA) === NodePath.resolve(pathB);
+  }
+}
+
+function cleanupOrphanTempFiles(
+  targetDir: string,
+  baseName: string,
+  fs: Pick<AppImageInstallFs, "readdirSync" | "rmSync">,
+  isPidAlive: (pid: number) => boolean,
+): void {
+  const prefix = `.${baseName}.update.`;
+  try {
+    for (const entry of fs.readdirSync(targetDir)) {
+      const name = String(entry);
+      if (!name.startsWith(prefix)) continue;
+      const match = ORPHAN_SUFFIX_RE.exec(name.slice(prefix.length));
+      if (!match?.[1]) continue;
+      const pid = Number(match[1]);
+      if (isPidAlive(pid)) continue;
+      try {
+        fs.rmSync(NodePath.join(targetDir, name), { force: true });
+      } catch {}
+    }
+  } catch {}
 }
 
 export function fsyncDirSync(
@@ -222,11 +278,13 @@ export function replaceAppImageAtomically(
       targetMode,
     );
 
+    const hash = input.expectedSha512 ? NodeCrypto.createHash("sha512") : null;
     const chunk = Buffer.allocUnsafe(Math.min(COPY_CHUNK_BYTES, Math.max(srcStat.size, 4096)));
     let offset = 0;
     while (offset < srcStat.size) {
       const readLen = fs.readSync(srcFd, chunk, 0, chunk.length, offset);
       if (readLen === 0) break;
+      hash?.update(chunk.subarray(0, readLen));
       let written = 0;
       while (written < readLen) {
         written += fs.writeSync(dstFd, chunk, written, readLen - written);
@@ -239,6 +297,15 @@ export function replaceAppImageAtomically(
       throw new Error(
         `Staged AppImage size mismatch: expected ${srcStat.size} bytes, copied ${offset} bytes`,
       );
+    }
+
+    if (hash && input.expectedSha512) {
+      const actualSha512 = hash.digest("base64");
+      if (actualSha512 !== input.expectedSha512) {
+        throw new Error(
+          `Staged AppImage sha512 mismatch: expected ${input.expectedSha512}, got ${actualSha512}`,
+        );
+      }
     }
 
     const dstStat = fs.fstatSync(dstFd);
@@ -255,7 +322,6 @@ export function replaceAppImageAtomically(
 
     fs.renameSync(tmpPath, destination);
     renamed = true;
-    fsyncDirSync(targetDir, fs);
   } catch (error) {
     if (dstFd !== null) {
       try {
@@ -272,26 +338,42 @@ export function replaceAppImageAtomically(
     fs.closeSync(srcFd);
   }
 
+  let dirSynced = false;
+  try {
+    fsyncDirSync(targetDir, fs);
+    dirSynced = true;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    input.onWarn?.(`Post-rename directory fsync failed for "${targetDir}": ${detail}`);
+  }
+
   const filenameUpdated = destination !== appImageFile;
-  if (filenameUpdated) {
-    try {
-      fs.unlinkSync(appImageFile);
-      fsyncDirSync(targetDir, fs);
-    } catch {}
+  if (dirSynced) {
+    if (filenameUpdated) {
+      try {
+        fs.unlinkSync(appImageFile);
+        fsyncDirSync(targetDir, fs);
+      } catch {}
+    }
+    if (!isSameFile(input.installerPath, destination, fs)) {
+      try {
+        fs.unlinkSync(input.installerPath);
+      } catch {}
+    }
+    if (input.updateInfoPath) {
+      try {
+        fs.unlinkSync(input.updateInfoPath);
+      } catch {}
+    }
+    cleanupOrphanTempFiles(
+      targetDir,
+      NodePath.basename(destination),
+      fs,
+      deps.isPidAlive ?? defaultIsPidAlive,
+    );
   }
 
-  if (NodePath.resolve(input.installerPath) !== NodePath.resolve(destination)) {
-    try {
-      fs.unlinkSync(input.installerPath);
-    } catch {}
-  }
-  if (input.updateInfoPath) {
-    try {
-      fs.unlinkSync(input.updateInfoPath);
-    } catch {}
-  }
-
-  return { destination, filenameUpdated };
+  return { destination, filenameUpdated, dirSynced };
 }
 
 export function installCrashSafeAppImageUpdater(
@@ -343,12 +425,17 @@ export function installCrashSafeAppImageUpdater(
       typeof this.downloadedUpdateHelper?.getUpdateInfoFile === "function"
         ? this.downloadedUpdateHelper.getUpdateInfoFile()
         : undefined;
+    const rawSha512 = this.downloadedUpdateHelper?.downloadedFileInfo?.sha512;
+    const expectedSha512 =
+      typeof rawSha512 === "string" && rawSha512.length > 0 ? rawSha512 : undefined;
     const result = replaceAppImageAtomically(
       {
         appImageFile: currentEnv.APPIMAGE,
         installerPath,
         isAdminRightsRequired: installOptions.isAdminRightsRequired,
+        ...(expectedSha512 ? { expectedSha512 } : {}),
         ...(updateInfoPath ? { updateInfoPath } : {}),
+        onWarn: (message) => this._logger?.warn?.(message),
       },
       options.deps,
     );
