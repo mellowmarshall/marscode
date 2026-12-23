@@ -8,6 +8,8 @@
 #                                      (its `latest` dist-tag) in
 #                                      ~/.local/share/ship-queue-ci/npm when the
 #                                      one there is older, then BROWSER's build for it
+#   ci-playwright.sh probe BROWSER     verify BROWSER's builds and print installed
+#                                      playwright-core version (no install, no GC)
 #   ci-playwright.sh latest            print npm's latest stable playwright-core
 #
 # BROWSER is chromium or webkit:
@@ -18,9 +20,11 @@
 # - webkit goes to ship-queue-ci/ms-playwright, where devdeck's design check
 #   finds it (devdeck/design/checkEngine.mjs).
 #
-# A build counts only when Playwright marked it complete and its host check
-# passed; an install that leaves one without both fails, naming the admin's
-# step. Each install runs with Playwright's browser GC on: Playwright deletes each
+# A build counts only when Playwright marked it complete and passed host library
+# checks: WebKit/Firefox require Playwright's DEPENDENCIES_VALIDATED marker,
+# while Chromium and ffmpeg (for which Playwright 1.66+ dropped its host check)
+# require DEPENDENCIES_VALIDATED when present or a clean Linux `ldd` check. Each
+# install runs with Playwright's browser GC on: Playwright deletes each
 # build in that cache that no live install references, so the build an older
 # playwright-core wanted goes once nothing uses it. ci-hosts.json marks both
 # tools `refresh`, so every provision runs this, and a host moves to a new
@@ -71,13 +75,87 @@ cache_ready() {
   [ -d "$dir" ] || mkdir -p -- "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$dir")"
 }
 
-# Every build BROWSER needs is in place: Playwright wrote INSTALLATION_COMPLETE
-# after its download and DEPENDENCIES_VALIDATED after its host check passed.
-# The ci-hosts.json probes check the same two markers.
+# Verify a Linux browser/ffmpeg binary exists and resolves all shared libraries.
+# Pass "static" as $2 only for binaries that may be statically linked (ffmpeg).
+linux_bin_ready() { # BIN [static]
+  local bin="$1" allow_static="${2:-}" out
+  [ -x "$bin" ] || return 1
+  command -v ldd >/dev/null 2>&1 || return 1
+  if ! out=$(LC_ALL=C ldd "$bin" 2>&1); then
+    if [ "$allow_static" = static ]; then
+      case "$out" in
+        *'not a dynamic executable'* | *'statically linked'*) return 0 ;;
+      esac
+    fi
+    return 1
+  fi
+  case "$out" in
+    *'not found'*) return 1 ;;
+  esac
+  return 0
+}
+
+# Verify a single Playwright build directory is complete and runnable.
+# Playwright 1.66+ removed _validateHostRequirements (and DEPENDENCIES_VALIDATED)
+# for chromium, chromium-headless-shell, and ffmpeg while keeping it for webkit
+# and firefox. When DEPENDENCIES_VALIDATED is absent for those builds on Linux,
+# check ldd on the installed binary so missing system libraries still fail.
+build_ready() { # DIR
+  local dir="$1" base bin
+  [ -f "$dir/INSTALLATION_COMPLETE" ] || return 1
+  base=${dir##*/}
+  case "$base" in
+    webkit-* | firefox-*)
+      [ -f "$dir/DEPENDENCIES_VALIDATED" ]
+      return $?
+      ;;
+  esac
+  [ -f "$dir/DEPENDENCIES_VALIDATED" ] && return 0
+  [ "$(uname -s)" = Linux ] || return 0
+  case "$base" in
+    chromium-*)
+      for bin in "$dir"/chrome-linux*/chrome; do
+        [ -x "$bin" ] && { linux_bin_ready "$bin"; return $?; }
+      done
+      return 1
+      ;;
+    chromium_headless_shell-*)
+      for bin in "$dir"/chrome-headless-shell-linux*/chrome-headless-shell "$dir"/chrome-linux*/headless_shell; do
+        [ -x "$bin" ] && { linux_bin_ready "$bin"; return $?; }
+      done
+      return 1
+      ;;
+    ffmpeg-*)
+      linux_bin_ready "$dir/ffmpeg-linux" static
+      return $?
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Every build BROWSER needs is in place and runnable on this host.
 complete() { # BROWSER
-  local l
-  l=$(locations "$1")
-  [ -n "$l" ] && printf '%s\n' "$l" | xargs -I{} sh -c 'test -f "$1/INSTALLATION_COMPLETE" && test -f "$1/DEPENDENCIES_VALIDATED"' _ {}
+  local l dir
+  l=$(locations "$1") || return 1
+  [ -n "$l" ] || return 1
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    build_ready "$dir" || return 1
+  done <<<"$l"
+}
+
+probe() {
+  local v
+  case "${1:-}" in chromium | webkit) ;; *) die "usage: ci-playwright.sh probe chromium|webkit" ;; esac
+  v=$(installed) || return 1
+  [ -n "$v" ] || return 1
+  complete "$1" || return 1
+  if [ "$1" = webkit ] && [ "$(uname -s)" = Linux ]; then
+    command -v dbus-run-session >/dev/null 2>&1 || return 1
+  fi
+  echo "$v"
 }
 
 install() {
@@ -99,6 +177,7 @@ install() {
 
 case "${1:-}" in
   install) shift; install "$@" ;;
+  probe) shift; probe "$@" ;;
   latest) latest ;;
-  *) die "usage: ci-playwright.sh install chromium|webkit | latest" ;;
+  *) die "usage: ci-playwright.sh install chromium|webkit | probe chromium|webkit | latest" ;;
 esac
