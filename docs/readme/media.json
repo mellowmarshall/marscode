@@ -16,7 +16,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "9647fc77e039a1eb"
+    "hash": "858a7b890acd1b0d"
   },
   "ship-queue.webp": {
     "sources": [
