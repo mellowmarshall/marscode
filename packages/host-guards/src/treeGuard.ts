@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { hasVerifiedDrillAncestor } from "./drillTrust.ts";
 import { canonicalHomeDir, safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
 import { defaultProcFs, listAncestorsWithComm, readProcStat, type ProcFsReader } from "./procFs.ts";
+import { hasActiveRemoteCiSlotContext } from "./remoteCiSlotTrust.ts";
 import { isQueueWorkerInAncestry, isTrustedShipQueueProcess } from "./t3ServerTrust.ts";
 import { ALLOW_VERDICT, type GuardVerdict } from "./pushGuard.ts";
 import { inspectRepo, runHardenedGit, type RepoInfo } from "./repoScope.ts";
@@ -232,6 +233,8 @@ export interface TreeGuardInput {
   readonly cwd: string;
   /** Programmatic loadavg file override for unit tests only. */
   readonly loadavgPath?: string | undefined;
+  /** Programmatic Unix-seconds clock override for unit tests only. */
+  readonly nowSec?: number | undefined;
 }
 
 export function decideTreeGuard(
@@ -285,10 +288,11 @@ export function decideTreeGuard(
     }
   }
 
-  // A live queue worker or a sanctioned ancestor drill passes untouched.
+  // A live queue worker, verified remote CI slot job, or sanctioned ancestor drill passes untouched.
   if (
     isQueueWorkerInAncestry(config.queueRoot, undefined, procFs) ||
     hasActiveShipQueueWorkerAncestor(config, env, procFs) ||
+    hasActiveRemoteCiSlotContext(repo, input.cwd, config, env, procFs, input.nowSec) ||
     hasSanctionedDrillAncestor(repo, sanctioned, config, procFs)
   ) {
     return ALLOW_VERDICT;

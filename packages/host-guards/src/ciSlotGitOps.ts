@@ -219,7 +219,7 @@ function isNonBaseNonHeadBranch(branch: string, repo: RepoInfo): boolean {
   );
 }
 
-function parseCiSlotWorktreePath(
+export function parseCiSlotWorktreePath(
   rawPath: string,
   cwd: string,
   repo: RepoInfo,
@@ -250,7 +250,10 @@ function parseCiSlotWorktreePath(
   return null;
 }
 
-function isCleanNonAgentBatchCaller(runEnv: NodeJS.ProcessEnv, procFs: ProcFsReader): boolean {
+export function isCleanNonAgentBatchCaller(
+  runEnv: NodeJS.ProcessEnv,
+  procFs: ProcFsReader,
+): boolean {
   if (!procFs.hasProc()) return false;
   if (runEnv.TERM_PROGRAM === "t3code") return false;
   if (hasControllingTty(procFs)) return false;
