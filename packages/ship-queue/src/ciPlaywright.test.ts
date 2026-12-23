@@ -130,7 +130,13 @@ describe("ci-playwright.sh probe", () => {
     makeBuildDir(ffmpegDir, { binRel: "ffmpeg-linux" });
     writeStubPlaywright("1.66.1", { webkit: [webkitDir, ffmpegDir] });
 
-    const res = runProbe("webkit");
+    const binDir = NodePath.join(tmp, "bin-dbus-reject");
+    NodeFS.mkdirSync(binDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(binDir, "dbus-run-session"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o755,
+    });
+
+    const res = runProbe("webkit", binDir);
     expect(res.status).not.toBe(0);
   });
 
@@ -153,24 +159,58 @@ describe("ci-playwright.sh probe", () => {
     expect(runProbe("chromium", linuxUnameDir).status).not.toBe(0);
   });
 
-  it("rejects chromium on Linux when ldd reports a missing shared library", () => {
+  it("rejects chromium on Linux when ldd reports a missing shared library (with positive control)", () => {
     const chromiumDir = NodePath.join(cacheDir, "chromium-1260");
     makeBuildDir(chromiumDir, { binRel: "chrome-linux64/chrome" });
     writeStubPlaywright("1.66.1", { chromium: [chromiumDir] });
 
-    const binDir = NodePath.join(tmp, "bin-missing-lib");
-    NodeFS.mkdirSync(binDir, { recursive: true });
-    NodeFS.writeFileSync(NodePath.join(binDir, "uname"), "#!/bin/sh\necho Linux\n", {
+    const okBinDir = NodePath.join(tmp, "bin-clean-lib");
+    NodeFS.mkdirSync(okBinDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(okBinDir, "uname"), "#!/bin/sh\necho Linux\n", {
       mode: 0o755,
     });
     NodeFS.writeFileSync(
-      NodePath.join(binDir, "ldd"),
+      NodePath.join(okBinDir, "ldd"),
+      "#!/bin/sh\necho 'libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6'\nexit 0\n",
+      { mode: 0o755 },
+    );
+    expect(runProbe("chromium", okBinDir).status).toBe(0);
+
+    const badBinDir = NodePath.join(tmp, "bin-missing-lib");
+    NodeFS.mkdirSync(badBinDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(badBinDir, "uname"), "#!/bin/sh\necho Linux\n", {
+      mode: 0o755,
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(badBinDir, "ldd"),
       "#!/bin/sh\necho 'libnss3.so => not found'\nexit 0\n",
       { mode: 0o755 },
     );
+    expect(runProbe("chromium", badBinDir).status).not.toBe(0);
+  });
 
-    const res = runProbe("chromium", binDir);
-    expect(res.status).not.toBe(0);
+  it("allows statically linked ffmpeg on Linux but rejects non-dynamic chromium binaries", () => {
+    const chromiumDir = NodePath.join(cacheDir, "chromium-1260");
+    const ffmpegDir = NodePath.join(cacheDir, "ffmpeg-1013");
+    makeBuildDir(chromiumDir, { binRel: "chrome-linux64/chrome" });
+    makeBuildDir(ffmpegDir, { binRel: "ffmpeg-linux" });
+
+    const staticBinDir = NodePath.join(tmp, "bin-static-ldd");
+    NodeFS.mkdirSync(staticBinDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(staticBinDir, "uname"), "#!/bin/sh\necho Linux\n", {
+      mode: 0o755,
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(staticBinDir, "ldd"),
+      "#!/bin/sh\necho 'not a dynamic executable' >&2\nexit 1\n",
+      { mode: 0o755 },
+    );
+
+    writeStubPlaywright("1.66.1", { chromium: [ffmpegDir] });
+    expect(runProbe("chromium", staticBinDir).status).toBe(0);
+
+    writeStubPlaywright("1.66.1", { chromium: [chromiumDir] });
+    expect(runProbe("chromium", staticBinDir).status).not.toBe(0);
   });
 
   it("accepts legacy Playwright <=1.65 layouts that have DEPENDENCIES_VALIDATED", () => {

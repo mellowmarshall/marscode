@@ -20,9 +20,11 @@
 # - webkit goes to ship-queue-ci/ms-playwright, where devdeck's design check
 #   finds it (devdeck/design/checkEngine.mjs).
 #
-# A build counts only when Playwright marked it complete and its host check
-# passed; an install that leaves one without both fails, naming the admin's
-# step. Each install runs with Playwright's browser GC on: Playwright deletes each
+# A build counts only when Playwright marked it complete and passed host library
+# checks: WebKit/Firefox require Playwright's DEPENDENCIES_VALIDATED marker,
+# while Chromium and ffmpeg (for which Playwright 1.66+ dropped its host check)
+# require DEPENDENCIES_VALIDATED when present or a clean Linux `ldd` check. Each
+# install runs with Playwright's browser GC on: Playwright deletes each
 # build in that cache that no live install references, so the build an older
 # playwright-core wanted goes once nothing uses it. ci-hosts.json marks both
 # tools `refresh`, so every provision runs this, and a host moves to a new
@@ -74,15 +76,23 @@ cache_ready() {
 }
 
 # Verify a Linux browser/ffmpeg binary exists and resolves all shared libraries.
-linux_bin_ready() { # BIN
-  local out
-  [ -x "$1" ] || return 1
+# Pass "static" as $2 only for binaries that may be statically linked (ffmpeg).
+linux_bin_ready() { # BIN [static]
+  local bin="$1" allow_static="${2:-}" out
+  [ -x "$bin" ] || return 1
   command -v ldd >/dev/null 2>&1 || return 1
-  out=$(ldd "$1" 2>&1) || {
-    printf '%s\n' "$out" | grep -qiE 'not a dynamic executable|statically linked' && return 0
+  if ! out=$(LC_ALL=C ldd "$bin" 2>&1); then
+    if [ "$allow_static" = static ]; then
+      case "$out" in
+        *'not a dynamic executable'* | *'statically linked'*) return 0 ;;
+      esac
+    fi
     return 1
-  }
-  ! printf '%s\n' "$out" | grep -q 'not found'
+  fi
+  case "$out" in
+    *'not found'*) return 1 ;;
+  esac
+  return 0
 }
 
 # Verify a single Playwright build directory is complete and runnable.
@@ -116,7 +126,7 @@ build_ready() { # DIR
       return 1
       ;;
     ffmpeg-*)
-      linux_bin_ready "$dir/ffmpeg-linux"
+      linux_bin_ready "$dir/ffmpeg-linux" static
       return $?
       ;;
     *)
