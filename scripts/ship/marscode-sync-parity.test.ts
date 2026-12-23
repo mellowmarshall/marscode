@@ -7,7 +7,7 @@ import * as NodeURL from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
-import { atomicInstallNodeCli, installNodeClis } from "./marscode-sync-install.ts";
+import { atomicInstallNodeCli, installNodeClis } from "./marscode-sync-cli-install.ts";
 import {
   CliParityRefusal,
   isExistingManagedBinary,
