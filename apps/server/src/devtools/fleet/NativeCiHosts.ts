@@ -9,6 +9,7 @@ import {
   readCiHostEntries,
   resolveCiHostsPath,
 } from "@t3tools/ship-queue/ciHosts";
+import { resolveMarscodePrimary } from "@t3tools/ship-queue/ciHostSync";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import {
   checkCiHosts,
@@ -275,11 +276,17 @@ export class NativeCiHosts {
     this.running = `provision ${targetHost}`;
     onChanged?.();
     try {
+      const explicitMarscodeRoot = process.env.MARSCODE_ROOT?.trim() || undefined;
+      const marscodeRoot =
+        explicitMarscodeRoot ??
+        resolveMarscodePrimary(process.env, this.hostExecDeps?.homeDir) ??
+        undefined;
       const provRes = await provisionCiHost({
         queueRoot: this.queueRoot,
         hostName: targetHost,
         manifestPath: this.manifestPath,
-        marscodeRoot: process.env.MARSCODE_ROOT?.trim() || undefined,
+        marscodeRoot,
+        ...(explicitMarscodeRoot ? {} : { syncPayloadIfStale: true }),
         onProgress,
         deps: this.hostExecDeps,
       });

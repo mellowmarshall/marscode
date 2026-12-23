@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Real unit and HTTP/SSE integration tests for native T3 fleet telemetry.
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -10,6 +11,7 @@ import {
   AuthDiagnosticsReadScope,
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
+  PeerLinkError,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -24,11 +26,13 @@ import { HttpRouter } from "effect/http";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as DevtoolsHttp from "../DevtoolsHttp.ts";
 import * as JobRegistry from "../jobs/JobRegistry.ts";
 import { handleNativeFleetRequest } from "./FleetRoutes.ts";
 import { createFleetEventStream, type FleetSseListener } from "./FleetSseStream.ts";
 import { NativeFleetService } from "./NativeFleetService.ts";
+import { makeNativeFleetFromContext } from "./NativeFleetWiring.ts";
 import {
   NativeHostSampler,
   parseGpuLines,
@@ -764,6 +768,543 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
     await prober.probeManifest([], "local-host");
     expect(Object.keys(prober.getCachedNodes())).toEqual([]);
   });
+
+  it("probes peer-linked hosts even if ci-hosts.json marks them ssh: null, and deduplicates loopback SSH self-probes", async () => {
+    const sshCalls: string[] = [];
+    let failLoopbackSsh = false;
+    let failPeerList = false;
+    const prober = new RemoteNodeProber({
+      localUsername: "dev",
+      localPlatform: "darwin",
+      localMachineId: "uuid-local-mac",
+      listPeerLinks: async () => {
+        if (failPeerList) throw new Error("peer store busy");
+        return [
+          {
+            environmentId: "env-linux-a",
+            label: "dev-linux-a",
+            resolve: async () => ({ url: "https://linux-a.example.ts.net", token: "tok-linux" }),
+          },
+        ];
+      },
+      fetchJson: async (url) => {
+        if (url === "https://linux-a.example.ts.net/api/devtools/fleet/self") {
+          return {
+            host: {
+              name: "dev-linux-a",
+              platform: "linux",
+              uptime_s: 3600,
+              cpus: 16,
+              cpu_pct: 9.5,
+              cpu_hist: [9.5],
+              mem: { used: 2_000_000_000, total: 16_000_000_000 },
+              disks: [],
+              ts: "2026-12-23T20:00:00Z",
+            },
+            servers: [],
+            status: "up",
+          };
+        }
+        return null;
+      },
+      runSshProbe: async (alias) => {
+        sshCalls.push(alias);
+        if (alias === "laptop-alias") {
+          if (failLoopbackSsh) return null;
+          return [
+            "---OS---",
+            "Darwin",
+            "---HOSTNAME---",
+            "Laptop-Host.local",
+            "---MACHINEID---",
+            "uuid-local-mac",
+            "---LOAD---",
+            "1.00",
+            "---CPUS---",
+            "10",
+            "---BOOT---",
+            "1764000000",
+            "---VMSTAT---",
+            "16384\n34359738368\nPages free: 100.\n",
+            "---DISK---",
+            "---POWER---",
+            "Now drawing from 'AC Power'",
+            "---PROCS---",
+            "---CPU---",
+            "CPU usage: 5.0% user, 2.0% sys, 93.0% idle",
+            "---DOCKER---",
+            "---END---",
+          ].join("\n");
+        }
+        if (alias === "laptop-guest-linux") {
+          // Same hostname as local Mac, but Linux OS -> MUST stay a distinct remote node (H1).
+          return [
+            "---OS---",
+            "Linux",
+            "---HOSTNAME---",
+            "Laptop-Host",
+            "---MACHINEID---",
+            "machine-id-guest-linux",
+            "---LOAD---",
+            "0.50",
+            "---CPUS---",
+            "8",
+            "---UPTIME---",
+            "1200",
+            "---MEMINFO---",
+            "MemTotal: 8000000 kB\nMemAvailable: 4000000 kB",
+            "---DISK---",
+            "---PROCS---",
+            "---CPU---",
+            "---DOCKER---",
+            "---END---",
+          ].join("\n");
+        }
+        if (alias === "other-mac-same-hostname") {
+          // Same OS and hostname, different machineId -> MUST stay distinct (H1).
+          return [
+            "---OS---",
+            "Darwin",
+            "---HOSTNAME---",
+            "Laptop-Host.local",
+            "---MACHINEID---",
+            "uuid-other-mac",
+            "---LOAD---",
+            "0.30",
+            "---CPUS---",
+            "10",
+            "---BOOT---",
+            "1764000000",
+            "---VMSTAT---",
+            "16384\n34359738368\nPages free: 100.\n",
+            "---DISK---",
+            "---POWER---",
+            "---PROCS---",
+            "---CPU---",
+            "---DOCKER---",
+            "---END---",
+          ].join("\n");
+        }
+        return null;
+      },
+    });
+
+    const manifest = [
+      { name: "dev-linux-a", ssh: null },
+      { name: "laptop-alias", ssh: "laptop-alias" },
+      { name: "laptop-guest-linux", ssh: "laptop-guest-linux" },
+      { name: "other-mac-same-hostname", ssh: "other-mac-same-hostname" },
+    ];
+    const nodes = await prober.probeManifest(manifest, "Laptop-Host.local");
+
+    expect(Object.keys(nodes).toSorted()).toEqual([
+      "dev-linux-a",
+      "laptop-guest-linux",
+      "other-mac-same-hostname",
+    ]);
+    expect(nodes["dev-linux-a"]?.status).toBe("up");
+    expect(nodes["dev-linux-a"]?.host.platform).toBe("linux");
+    expect(nodes["laptop-guest-linux"]?.host.platform).toBe("linux");
+    expect(nodes["other-mac-same-hostname"]?.host.platform).toBe("darwin");
+    expect(prober.getLocalAliases()).toEqual(["laptop-alias"]);
+    expect(sshCalls).toEqual(["laptop-alias", "laptop-guest-linux", "other-mac-same-hostname"]);
+
+    // Transient SSH failure on a known loopback alias must NOT resurrect a duplicate offline node (M1),
+    // and a failed peer-list read must NOT demote a known peer-linked remote host into localAliases (H2).
+    failLoopbackSsh = true;
+    failPeerList = true;
+    const afterFailure = await prober.probeManifest(manifest, "Laptop-Host.local");
+    expect(Object.keys(afterFailure).toSorted()).toEqual([
+      "dev-linux-a",
+      "laptop-guest-linux",
+      "other-mac-same-hostname",
+    ]);
+    expect(afterFailure["dev-linux-a"]?.status).toBe("up");
+    expect(prober.getLocalAliases()).toEqual(["laptop-alias"]);
+  });
+
+  it("does not let a WSL peer label hijack a real local ssh: null host entry", async () => {
+    const prober = new RemoteNodeProber({
+      localUsername: "dev",
+      localPlatform: "win32",
+      listPeerLinks: async () => [
+        {
+          environmentId: "env-wsl",
+          label: "desk WSL",
+          resolve: async () => ({ url: "https://desk-wsl.example.ts.net", token: "tok-wsl" }),
+        },
+      ],
+      fetchJson: async () => ({
+        host: { name: "desk-wsl", platform: "linux", cpus: 8 },
+        status: "up",
+      }),
+      runSshProbe: async () => null,
+    });
+    const nodes = await prober.probeManifest([{ name: "desk", ssh: null }], "DESKTOP-AB12");
+    expect(Object.keys(nodes)).toEqual([]);
+    expect(prober.getLocalAliases()).toEqual(["desk"]);
+  });
+
+  it("records a manifest ssh: null entry whose name differs from localHostName as a local alias when no peer matches", async () => {
+    const prober = new RemoteNodeProber({
+      listPeerLinks: async () => [],
+      runSshProbe: async () => null,
+    });
+    const nodes = await prober.probeManifest(
+      [{ name: "laptop-alias", ssh: null }],
+      "Laptop-Host.local",
+    );
+    expect(Object.keys(nodes)).toEqual([]);
+    expect(prober.getLocalAliases()).toEqual(["laptop-alias"]);
+  });
+
+  it("does not probe an on-parent that is a local ssh: null alias regardless of manifest order", async () => {
+    const sshCalls: string[] = [];
+    const prober = new RemoteNodeProber({
+      localPlatform: "darwin",
+      listPeerLinks: async () => [],
+      runSshProbe: async (alias) => {
+        sshCalls.push(alias);
+        if (alias === "guest-ssh") {
+          return [
+            "---OS---",
+            "Linux",
+            "---HOSTNAME---",
+            "guest-vm",
+            "---LOAD---",
+            "0.25",
+            "---CPUS---",
+            "8",
+            "---UPTIME---",
+            "100",
+            "---MEMINFO---",
+            "MemTotal: 8000000 kB",
+            "MemAvailable: 6000000 kB",
+            "---DISK---",
+            "---CPU---",
+            "cpu  10 0 10 80 0 0 0 0",
+            "cpu  12 0 10 178 0 0 0 0",
+            "---END---",
+          ].join("\n");
+        }
+        return null;
+      },
+    });
+
+    // Guest appears BEFORE its local `ssh: null` parent alias in the manifest.
+    const guestFirst = [
+      { name: "guest", ssh: "guest-ssh", on: "laptop-alias" },
+      { name: "laptop-alias", ssh: null },
+    ];
+    const nodesA = await prober.probeManifest(guestFirst, "Laptop-Host.local");
+    expect(sshCalls).toEqual(["guest-ssh"]);
+    expect(Object.keys(nodesA)).toEqual(["guest"]);
+    expect(prober.getLocalAliases()).toEqual(["laptop-alias"]);
+
+    // Also verify the reverse order (`laptop-alias` before `guest`) behaves identically.
+    sshCalls.length = 0;
+    const parentFirst = [
+      { name: "laptop-alias", ssh: null },
+      { name: "guest", ssh: "guest-ssh", on: "laptop-alias" },
+    ];
+    const nodesB = await prober.probeManifest(parentFirst, "Laptop-Host.local");
+    expect(sshCalls).toEqual(["guest-ssh"]);
+    expect(Object.keys(nodesB)).toEqual(["guest"]);
+    expect(prober.getLocalAliases()).toEqual(["laptop-alias"]);
+  });
+
+  it("records a short local hostname from a remote-only guest on-parent as a local alias without SSH probing it", async () => {
+    const sshCalls: string[] = [];
+    const prober = new RemoteNodeProber({
+      localPlatform: "darwin",
+      listPeerLinks: async () => [],
+      runSshProbe: async (alias) => {
+        sshCalls.push(alias);
+        return [
+          "---OS---",
+          "Linux",
+          "---HOSTNAME---",
+          "guest-vm",
+          "---LOAD---",
+          "0.10",
+          "---CPUS---",
+          "8",
+          "---UPTIME---",
+          "100",
+          "---MEMINFO---",
+          "MemTotal: 8000000 kB",
+          "MemAvailable: 6000000 kB",
+          "---DISK---",
+          "---CPU---",
+          "cpu  10 0 10 80 0 0 0 0",
+          "cpu  11 0 10 179 0 0 0 0",
+          "---END---",
+        ].join("\n");
+      },
+    });
+
+    const nodes = await prober.probeManifest(
+      [{ name: "guest", ssh: "guest", on: "laptop" }],
+      "laptop.local",
+    );
+    expect(sshCalls).toEqual(["guest"]);
+    expect(Object.keys(nodes)).toEqual(["guest"]);
+    expect(prober.getLocalAliases()).toEqual(["laptop"]);
+  });
+
+  it("still deduplicates a macOS loopback probe by IOPlatformUUID when the network hostname changes", async () => {
+    const prober = new RemoteNodeProber({
+      localPlatform: "darwin",
+      localMachineId: "hw-uuid-mac-1",
+      listPeerLinks: async () => [],
+      runSshProbe: async () =>
+        [
+          "---OS---",
+          "Darwin",
+          "---HOSTNAME---",
+          "Mac.lan",
+          "---MACHINEID---",
+          "hw-uuid-mac-1",
+          "---CPUS---",
+          "10",
+          "---END---",
+        ].join("\n"),
+    });
+
+    const nodes = await prober.probeManifest(
+      [{ name: "mac-alias", ssh: "mac-alias" }],
+      "laptop.local",
+    );
+    expect(Object.keys(nodes)).toEqual([]);
+    expect(prober.getLocalAliases()).toEqual(["mac-alias"]);
+  });
+
+  it("re-probes an on-only loopback parent so repointing SSH promotes it to a remote node", async () => {
+    let repointed = false;
+    const sshCalls: string[] = [];
+    const prober = new RemoteNodeProber({
+      localPlatform: "darwin",
+      localMachineId: "hw-uuid-mac-1",
+      listPeerLinks: async () => [],
+      runSshProbe: async (alias) => {
+        sshCalls.push(alias);
+        if (alias === "parent-alias" && !repointed) {
+          return [
+            "---OS---",
+            "Darwin",
+            "---HOSTNAME---",
+            "laptop.local",
+            "---MACHINEID---",
+            "hw-uuid-mac-1",
+            "---CPUS---",
+            "10",
+            "---END---",
+          ].join("\n");
+        }
+        return [
+          "---OS---",
+          "Linux",
+          "---HOSTNAME---",
+          alias === "parent-alias" ? "remote-host" : "guest-vm",
+          "---MACHINEID---",
+          "remote-machine-id",
+          "---LOAD---",
+          "0.20",
+          "---CPUS---",
+          "8",
+          "---UPTIME---",
+          "100",
+          "---MEMINFO---",
+          "MemTotal: 8000000 kB",
+          "MemAvailable: 6000000 kB",
+          "---DISK---",
+          "---CPU---",
+          "cpu  10 0 10 80 0 0 0 0",
+          "cpu  12 0 10 178 0 0 0 0",
+          "---END---",
+        ].join("\n");
+      },
+    });
+
+    const manifest = [{ name: "guest", ssh: "guest", on: "parent-alias" }];
+    const first = await prober.probeManifest(manifest, "laptop.local");
+    expect(Object.keys(first)).toEqual(["guest"]);
+    expect(prober.getLocalAliases()).toEqual(["parent-alias"]);
+
+    repointed = true;
+    sshCalls.length = 0;
+    const second = await prober.probeManifest(manifest, "laptop.local");
+    expect(sshCalls).toContain("parent-alias");
+    expect(second["parent-alias"]?.status).toBe("up");
+    expect(prober.getLocalAliases()).toEqual([]);
+  });
+
+  it("does not treat a cloned Linux VM with the same machine-id but different hostname as loopback", async () => {
+    const prober = new RemoteNodeProber({
+      localPlatform: "linux",
+      localMachineId: "cloned-machine-id",
+      listPeerLinks: async () => [],
+      runSshProbe: async () =>
+        [
+          "---OS---",
+          "Linux",
+          "---HOSTNAME---",
+          "vm-b",
+          "---MACHINEID---",
+          "cloned-machine-id",
+          "---LOAD---",
+          "0.40",
+          "---CPUS---",
+          "8",
+          "---UPTIME---",
+          "100",
+          "---MEMINFO---",
+          "MemTotal: 8000000 kB",
+          "MemAvailable: 6000000 kB",
+          "---DISK---",
+          "---CPU---",
+          "cpu  10 0 10 80 0 0 0 0",
+          "cpu  15 0 10 175 0 0 0 0",
+          "---END---",
+        ].join("\n"),
+    });
+
+    const nodes = await prober.probeManifest([{ name: "vm-b", ssh: "vm-b" }], "vm-a");
+    expect(nodes["vm-b"]?.status).toBe("up");
+    expect(prober.getLocalAliases()).toEqual([]);
+  });
+
+  it("clears a prior loopback alias from localAliases immediately when a peer link takes over", async () => {
+    let linked = false;
+    const prober = new RemoteNodeProber({
+      localPlatform: "darwin",
+      localMachineId: "uuid-local",
+      listPeerLinks: async () =>
+        linked
+          ? [
+              {
+                environmentId: "env-peer",
+                label: "box-alias",
+                resolve: async () => ({ url: "https://box.example.ts.net", token: "tok" }),
+              },
+            ]
+          : [],
+      fetchJson: async () => ({
+        host: { name: "box-alias", platform: "darwin", cpus: 8 },
+        status: "up",
+      }),
+      runSshProbe: async () =>
+        [
+          "---OS---",
+          "Darwin",
+          "---HOSTNAME---",
+          "Laptop-Host.local",
+          "---MACHINEID---",
+          "uuid-local",
+          "---CPUS---",
+          "10",
+          "---END---",
+        ].join("\n"),
+    });
+
+    const manifest = [{ name: "box-alias", ssh: "box-alias" }];
+    expect(Object.keys(await prober.probeManifest(manifest, "Laptop-Host.local"))).toEqual([]);
+    expect(prober.getLocalAliases()).toEqual(["box-alias"]);
+
+    // Once a real T3 peer link matches `box-alias`, it must be a remote node and NOT in localAliases.
+    linked = true;
+    const nodes = await prober.probeManifest(manifest, "Laptop-Host.local");
+    expect(nodes["box-alias"]?.status).toBe("up");
+    expect(prober.getLocalAliases()).toEqual([]);
+  });
+
+  it.effect(
+    "preserves a peer-only ssh: null host through NativeFleetWiring when PeerLinks.names fails with PeerLinkError",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const tmp = yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fleet-wiring-peer-")),
+            ),
+            (dir) => Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+          );
+          const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+          NodeFS.writeFileSync(
+            manifestPath,
+            JSON.stringify({ schema: 1, hosts: [{ name: "linux-peer", ssh: null }] }),
+          );
+
+          const port = yield* Effect.acquireRelease(
+            Effect.promise(async () => {
+              const server = NodeHttp.createServer((req, res) => {
+                if (req.url === "/api/devtools/fleet/self") {
+                  res.writeHead(200, { "content-type": "application/json" });
+                  res.end(
+                    JSON.stringify({
+                      host: { name: "linux-peer", platform: "linux", cpus: 16, cpu_pct: 20 },
+                      status: "up",
+                    }),
+                  );
+                  return;
+                }
+                res.writeHead(404);
+                res.end();
+              });
+              await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+              const address = server.address();
+              return {
+                server,
+                port: typeof address === "object" && address ? address.port : 0,
+              };
+            }),
+            ({ server }) =>
+              Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
+          ).pipe(Effect.map((s) => s.port));
+
+          let failNames = false;
+          const peerLinksLayer = Layer.succeed(PeerLinks.PeerLinks, {
+            names: Effect.suspend(() =>
+              failNames
+                ? Effect.fail(
+                    new PeerLinkError({ reason: "disabled", message: "peer store unavailable" }),
+                  )
+                : Effect.succeed([{ environmentId: "env-linux-peer", label: "linux-peer" }]),
+            ),
+            resolve: () =>
+              Effect.succeed({
+                url: `http://127.0.0.1:${port}`,
+                token: "tok-peer",
+              }),
+          } as unknown as typeof PeerLinks.PeerLinks.Service);
+
+          const fleet = yield* makeNativeFleetFromContext({
+            enableBackground: false,
+            manifestPath,
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "linux"),
+                Layer.succeed(HostProcess.Hostname, "local-linux"),
+                peerLinksLayer,
+              ),
+            ),
+          );
+
+          yield* Effect.promise(() => fleet.probeAllRemotes());
+          const firstNodes = fleet.getNodesMap();
+          expect(firstNodes["linux-peer"]?.status).toBe("up");
+          expect(firstNodes["local-linux"]?.members).toBeUndefined();
+
+          // Simulate a transient PeerLinkError from PeerLinks.names through the real Effect wiring.
+          failNames = true;
+          yield* Effect.promise(() => fleet.probeAllRemotes());
+          const secondNodes = fleet.getNodesMap();
+          expect(secondNodes["linux-peer"]?.status).toBe("up");
+          expect(secondNodes["local-linux"]?.members).toBeUndefined();
+        }),
+      ),
+  );
 
   it("delivers initial snapshot and coalesced hosts frames under SSE backpressure", async () => {
     const activeListeners = new Set<FleetSseListener>();

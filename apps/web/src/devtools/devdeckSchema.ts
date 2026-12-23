@@ -395,6 +395,7 @@ export function decodeDevdeckHostTelemetry(raw: unknown): DevdeckHostTelemetry |
 
   return {
     ...opt("name", asNonEmpty(v.name)),
+    ...opt("platform", asNonEmpty(v.platform)),
     ...opt("uptime_s", asNum(v.uptime_s)),
     ...opt("load1", asNum(v.load1)),
     ...opt("cpus", asNum(v.cpus)),

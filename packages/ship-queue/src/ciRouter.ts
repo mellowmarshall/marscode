@@ -25,6 +25,8 @@ export interface FleetNodeTelemetrySample {
     readonly ts: string;
   };
   readonly status?: string | undefined;
+  readonly is_local?: boolean | undefined;
+  readonly members?: ReadonlyArray<string> | undefined;
   readonly power?: "ac" | "battery" | undefined;
 }
 
@@ -160,14 +162,23 @@ export function readInMemoryNodeLoads(input: {
     if (h.on) onParentByHost.set(h.name, h.on);
   }
 
+  const nodeByAlias = new Map<string, (typeof nodes)[string]>();
+  for (const node of Object.values(nodes)) {
+    for (const member of node.members ?? []) {
+      if (!nodeByAlias.has(member)) nodeByAlias.set(member, node);
+    }
+  }
+
   const out = new Map<string, NodeLoadReading>();
   for (const name of input.hostNames) {
     const parent = onParentByHost.get(name);
-    const node = (parent ? nodes[parent] : undefined) ?? nodes[name];
+    const parentNode = parent ? (nodes[parent] ?? nodeByAlias.get(parent)) : undefined;
+    const node = parentNode ?? nodes[name] ?? nodeByAlias.get(name);
+    const isLocalHost = Boolean(parentNode?.is_local || node?.is_local);
     const reading = evaluateNodeLoad(
       node,
       input.nowEpochSec,
-      name === localHostName ? localPower : null,
+      name === localHostName || isLocalHost ? localPower : null,
     );
     if (reading) out.set(name, reading);
   }
@@ -276,10 +287,20 @@ export function qualifyCiHosts(input: {
   readonly excludeHosts?: ReadonlyArray<string> | undefined;
 }): HostQualifyResult {
   const localHost = input.manifest.hosts.find((h) => h.ssh === null);
+  if (input.localOnly && !localHost) {
+    return {
+      qualified: [],
+      localOk: false,
+      offCandidates: [],
+      allOff: false,
+      reason: "ci_no_local_host",
+      lacksByHost: {},
+    };
+  }
   const excluded = input.excludeHosts?.length ? new Set(input.excludeHosts) : null;
-  const candidates = (
-    input.localOnly && localHost ? [localHost] : [...input.manifest.hosts]
-  ).filter((h) => !excluded?.has(h.name));
+  const candidates = (input.localOnly ? [localHost!] : [...input.manifest.hosts]).filter(
+    (h) => !excluded?.has(h.name),
+  );
   const qualified: CiHostEntry[] = [];
   const offHosts: CiHostEntry[] = [];
   const lacksByHost: Record<string, ReadonlyArray<string>> = {};

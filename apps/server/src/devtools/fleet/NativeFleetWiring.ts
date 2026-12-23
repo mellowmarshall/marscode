@@ -57,6 +57,7 @@ export const makeNativeFleetFromContext = Effect.fn("NativeFleet.makeFromContext
   function* (options: {
     readonly override?: NativeFleetService | undefined;
     readonly enableBackground: boolean;
+    readonly manifestPath?: string | undefined;
   }) {
     if (options.override) {
       yield* Effect.addFinalizer(() => Effect.sync(() => options.override!.close()));
@@ -85,6 +86,7 @@ export const makeNativeFleetFromContext = Effect.fn("NativeFleet.makeFromContext
     const fleet = new NativeFleetService({
       hostname: localHostName,
       platform,
+      manifestPath: options.manifestPath,
       enableBackgroundPolling: options.enableBackground,
       readHostResources: Option.isSome(hostResourcesOpt)
         ? () => runWithServices(hostResourcesOpt.value.read.pipe(Effect.orElseSucceed(() => null)))
@@ -131,7 +133,6 @@ export const makeNativeFleetFromContext = Effect.fn("NativeFleet.makeFromContext
                       ),
                   })),
                 ),
-                Effect.orElseSucceed(() => []),
               ),
             )
         : undefined,

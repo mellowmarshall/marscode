@@ -13,6 +13,16 @@ import { parseRemoteProcs, REMOTE_PROCS_PROBE } from "./RemoteProcsParser.ts";
 export const REMOTE_PROBE_SCRIPT = `os=$(uname)
 echo "---OS---"
 echo "$os"
+echo "---HOSTNAME---"
+hostname 2>/dev/null || uname -n 2>/dev/null || true
+echo "---MACHINEID---"
+if [ "$os" = Darwin ]; then
+  ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | sed -n 's/.*"IOPlatformUUID" = "\\([^"]*\\)".*/\\1/p' | head -n 1
+else
+  mid=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || true)
+  bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+  if [ -n "$mid" ] && [ -n "$bid" ]; then printf '%s:%s\\n' "$mid" "$bid"; elif [ -n "$mid" ]; then printf '%s\\n' "$mid"; fi
+fi
 tmp=$(mktemp -d 2>/dev/null || mktemp -d -t t3fleet 2>/dev/null) || tmp=
 [ -z "$tmp" ] || trap 'rm -rf "$tmp"' EXIT
 cpid=
@@ -185,6 +195,21 @@ function parseLinuxCpuDelta(text: string): number | undefined {
   return Math.round(Math.max(0, Math.min(100, (100 * (dt - di)) / dt)) * 10) / 10;
 }
 
+export interface RemoteProbeIdentity {
+  readonly hostname: string | null;
+  readonly platform: string | null;
+  readonly machineId: string | null;
+}
+
+export function extractRemoteProbeIdentity(text: string): RemoteProbeIdentity {
+  const sec = splitSections(text);
+  const hostname = (sec.get("HOSTNAME") ?? "").trim().split(/\r?\n/)[0]?.trim() || null;
+  const rawOs = (sec.get("OS") ?? "").trim().split(/\r?\n/)[0]?.trim() || "";
+  const platform = rawOs ? rawOs.toLowerCase() : null;
+  const machineId = (sec.get("MACHINEID") ?? "").trim().split(/\r?\n/)[0]?.trim() || null;
+  return { hostname, platform, machineId };
+}
+
 export function parseRemoteProbeOutput(
   hostName: string,
   text: string,
@@ -192,7 +217,9 @@ export function parseRemoteProbeOutput(
   note?: string,
 ): FleetNodeState {
   const sec = splitSections(text);
-  const isDarwin = (sec.get("OS") ?? "").trim() === "Darwin";
+  const rawOs = (sec.get("OS") ?? "").trim();
+  const isDarwin = rawOs === "Darwin";
+  const platform = rawOs ? rawOs.toLowerCase() : undefined;
   const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 
   const loadNum = Number((sec.get("LOAD") ?? "").trim());
@@ -233,6 +260,7 @@ export function parseRemoteProbeOutput(
 
   const host: FleetHostTelemetry = {
     name: hostName,
+    ...(platform ? { platform } : {}),
     uptime_s: uptimeS,
     ...(load1 !== undefined ? { load1 } : {}),
     cpus,

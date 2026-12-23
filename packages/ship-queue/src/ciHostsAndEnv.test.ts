@@ -19,6 +19,7 @@ import {
   type CiToolEntry,
 } from "./ciHosts.ts";
 import { applyToolCatalog, TOOL_CATALOG_SOURCE, trackedToolCatalog } from "./ciHostsCatalog.ts";
+import { payloadBundleCacheDir } from "./payloadBundles.ts";
 import {
   compareVersions,
   computeHostLacks,
@@ -218,6 +219,37 @@ describe("canonical ci-hosts.json loader and validator", () => {
     expect(isValidSshAlias("host;rm")).toBe(false);
     expect(normalizeArch("arm64")).toBe("aarch64");
     expect(normalizeArch("amd64")).toBe("x86_64");
+  });
+
+  it("accepts remote-only workstation manifests (zero ssh: null hosts) while still rejecting multiple local hosts", () => {
+    const remoteOnly = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        { name: "ci-a", ssh: "ci-a", role: "ci", data_root: "/srv/ci" },
+        { name: "ci-vm", ssh: "ci-vm", role: "ci", data_root: "/srv/ci", on: "workstation-a" },
+      ],
+      toolchain: {
+        node: { version: ">=20", probe: "node -v", install: null },
+      },
+    });
+    expect(remoteOnly.ok).toBe(true);
+    expect(remoteOnly.errors).toEqual([]);
+    expect(payloadBundleCacheDir(remoteOnly.manifest!.hosts, "/tmp/workstation")).toBe(
+      "/tmp/workstation/.cache/marscode/ship-queue-ci/payload-bundles",
+    );
+
+    const twoLocals = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        { name: "local-1", ssh: null, role: "ci", data_root: "/srv/ci" },
+        { name: "local-2", ssh: null, role: "ci", data_root: "/srv/ci" },
+      ],
+      toolchain: {
+        node: { version: ">=20", probe: "node -v", install: null },
+      },
+    });
+    expect(twoLocals.ok).toBe(false);
+    expect(twoLocals.errors.some((e) => e.includes("at most one host"))).toBe(true);
   });
 
   it("reads minimal host lists leniently while rejecting unsafe SSH aliases", () => {
