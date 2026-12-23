@@ -62,10 +62,10 @@ function hasValidSlotLease(
 }
 
 /**
- * Verifies a remote `ship-queue` CI slot run where the coordinator worker lives on another host
- * over SSH, so local worker ancestry checks return false. Fails closed unless env markers, repo
- * slug, slot path (no symlinks or primary overlap), active `slot-0.lease` or ephemeral branch,
- * `sq-ci-` cgroup scope (when active), and clean non-agent root-`sshd` batch ancestry all match.
+ * Fail-closed check for remote `ship-queue` CI slot runs (where the worker runs on another host):
+ * requires env markers, repo slug, slot path, active lease/branch, `sq-ci-` scope (if present), and
+ * root-`sshd` batch ancestry. Same-UID limit matches `drillTrust.ts`; `BASH_FUNC_*` is allowed
+ * because CI exports functions while the guard runs via `bash -p` into Node.
  */
 export function hasActiveRemoteCiSlotContext(
   repo: RepoInfo,
@@ -91,5 +91,5 @@ export function hasActiveRemoteCiSlotContext(
   }
 
   if (!hasValidScopeIfPresent(jobId, procFs)) return false;
-  return isCleanNonAgentBatchCaller(env, procFs);
+  return isCleanNonAgentBatchCaller(env, procFs, { allowBashFuncEnv: true });
 }

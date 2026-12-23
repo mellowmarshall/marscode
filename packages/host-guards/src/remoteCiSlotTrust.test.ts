@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { isCleanNonAgentBatchCaller } from "./ciSlotGitOps.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
 import type { ProcFsReader, ProcStatMeta } from "./procFs.ts";
 import { decideTreeGuard } from "./treeGuard.ts";
@@ -276,6 +277,28 @@ describe("remote ship-queue CI slot trust in treeGuard", () => {
       ).verdict,
     ).toBe("allow");
 
+    // Exported bash functions from parallel CI stages pass tree-guard while staying rejected for
+    // default callers (such as git hook overrides).
+    const bashFuncEnv = {
+      ...VALID_ENV,
+      "BASH_FUNC_run_stage%%": "() { echo stage; }",
+    };
+    const bashFuncProc = makeBatchProcFs({
+      selfEnv: {
+        PATH: "/usr/bin:/bin",
+        "BASH_FUNC_run_stage%%": "() { echo stage; }",
+      },
+    });
+    expect(
+      decideTreeGuard(
+        { kind: "gate", cwd: fx.slotWt, loadavgPath: fx.highLoadFile, nowSec: NOW_SEC },
+        fx.config,
+        bashFuncEnv,
+        bashFuncProc,
+      ).verdict,
+    ).toBe("allow");
+    expect(isCleanNonAgentBatchCaller(bashFuncEnv, bashFuncProc)).toBe(false);
+
     // Non-plain jobId verifies hashed sq-ci-<safe>_<sha256_8>- scope prefix.
     const dottedJob = "job-4326.a";
     const digest = NodeCrypto.createHash("sha256").update(dottedJob).digest("hex").slice(0, 8);
@@ -334,16 +357,27 @@ describe("remote ship-queue CI slot trust in treeGuard", () => {
     NodeFS.unlinkSync(fx.slotLease);
     NodeFS.writeFileSync(fx.slotLease, `4326 ${NOW_SEC - 5}\n`);
 
-    // Ephemeral branch mismatch.
+    // Ephemeral directory mismatch and branch mismatch.
     expect(check({ ...VALID_ENV, SHIP_QUEUE_JOB: "4327" }, okProc, fx.ephWt)).toBe("deny");
+    git(fx.ephWt, ["checkout", "-B", "ship-queue-ci-other"]);
+    expect(check(VALID_ENV, okProc, fx.ephWt)).toBe("deny");
+    git(fx.ephWt, ["checkout", "-B", "ship-queue-ci-4326"]);
 
-    // Mismatched sq-ci scope.
+    // Mismatched and malformed sq-ci scopes.
     expect(
       check(
         VALID_ENV,
         makeBatchProcFs({
           selfCgroup:
             "0::/user.slice/user-1000.slice/user@1000.service/app.slice/sq-ci-9999-1797999900-1.scope\n",
+        }),
+      ),
+    ).toBe("deny");
+    expect(
+      check(
+        VALID_ENV,
+        makeBatchProcFs({
+          selfCgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/sq-ci-4326-bad\n",
         }),
       ),
     ).toBe("deny");
