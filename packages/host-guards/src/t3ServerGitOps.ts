@@ -84,23 +84,38 @@ export function isAgentOrTerminalCgroup(cg: string): boolean {
   );
 }
 
-function isDisallowedEnvPair(key: string, val: string, procFs: ProcFsReader): boolean {
+function isDisallowedEnvPair(
+  key: string,
+  val: string,
+  procFs: ProcFsReader,
+  options?: { readonly allowBashFuncEnv?: boolean | undefined },
+): boolean {
   if (!val) return false;
   if (key === "LD_LIBRARY_PATH") {
     return !isSafeLdLibraryPath(val, procFs);
   }
   if (INJECTION_ENV_KEYS.has(key) || SCRIPT_MARKER_ENV_KEYS.has(key)) return true;
-  return INJECTION_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+  return INJECTION_ENV_PREFIXES.some(
+    (prefix) => !(options?.allowBashFuncEnv && prefix === "BASH_FUNC_") && key.startsWith(prefix),
+  );
 }
 
-export function hasDisallowedRunEnv(env: NodeJS.ProcessEnv, procFs: ProcFsReader): boolean {
+export function hasDisallowedRunEnv(
+  env: NodeJS.ProcessEnv,
+  procFs: ProcFsReader,
+  options?: { readonly allowBashFuncEnv?: boolean | undefined },
+): boolean {
   for (const [key, val] of Object.entries(env)) {
-    if (val !== undefined && isDisallowedEnvPair(key, val, procFs)) return true;
+    if (val !== undefined && isDisallowedEnvPair(key, val, procFs, options)) return true;
   }
   return false;
 }
 
-export function hasDisallowedProcEnv(pid: number, procFs: ProcFsReader): boolean {
+export function hasDisallowedProcEnv(
+  pid: number,
+  procFs: ProcFsReader,
+  options?: { readonly allowBashFuncEnv?: boolean | undefined },
+): boolean {
   const raw = procFs.readText(`/proc/${pid}/environ`);
   if (raw === null) return true;
   for (const entry of raw.split("\0")) {
@@ -109,7 +124,7 @@ export function hasDisallowedProcEnv(pid: number, procFs: ProcFsReader): boolean
     if (eq <= 0) continue;
     const key = entry.slice(0, eq);
     const val = entry.slice(eq + 1);
-    if (isDisallowedEnvPair(key, val, procFs)) return true;
+    if (isDisallowedEnvPair(key, val, procFs, options)) return true;
   }
   return false;
 }
