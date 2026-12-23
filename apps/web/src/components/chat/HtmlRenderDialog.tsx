@@ -3,7 +3,7 @@ import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_MAX_SCALE,
   HTML_RENDER_MIN_SCALE,
-  htmlRenderFrameHeight,
+  htmlRenderFitHeight,
   type HtmlRenderReference,
 } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react";
@@ -34,6 +34,7 @@ export function HtmlRenderDialog(props: {
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly inlineWidth?: number | undefined;
   readonly inlineScale?: number | undefined;
+  readonly onComplete?: () => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -63,8 +64,8 @@ export function HtmlRenderDialog(props: {
   // as the page so only the card scrolls.
   const height =
     contentHeight !== undefined
-      ? htmlRenderFrameHeight(props.htmlRender, width, contentHeight)
-      : Math.round(htmlRenderFrameHeight(props.htmlRender, width / scale) * scale);
+      ? htmlRenderFitHeight(props.htmlRender, width, contentHeight)
+      : Math.round(htmlRenderFitHeight(props.htmlRender, width / scale) * scale);
   const zoomBy = (direction: 1 | -1) => setZoom(stepHtmlRenderZoom(scale, direction));
   const resetZoom = () => setZoom(inlineScale);
   const toggleFit = () => setZoom(fitting ? inlineScale : "fit");
@@ -103,7 +104,6 @@ export function HtmlRenderDialog(props: {
     card.addEventListener("wheel", listener, { passive: false });
     return () => card.removeEventListener("wheel", listener);
   }, [card]);
-
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
       <DialogPopup
@@ -132,12 +132,14 @@ export function HtmlRenderDialog(props: {
           >
             <div ref={measureBox} style={{ height }}>
               <HtmlRenderDocument
+                key={props.src}
                 src={props.src}
                 title={title}
                 threadRef={props.threadRef}
                 className="block size-full outline-none"
                 scale={scale}
-                onContentHeight={setContentHeight}
+                onContentHeight={(displayHeight) => setContentHeight(displayHeight)}
+                {...(props.onComplete ? { onComplete: props.onComplete } : {})}
                 onUnhandledEscape={props.onClose}
               />
             </div>

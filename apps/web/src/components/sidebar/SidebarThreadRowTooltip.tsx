@@ -19,7 +19,9 @@ import {
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { useSyncExternalStore } from "react";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
+import { visibleClock } from "~/lib/visibleClock";
 import { textDirection } from "~/textDirection";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import type { MessageResolver } from "../../i18n/messages";
@@ -95,7 +97,8 @@ function WorkingDurationLabel(props: { environmentId: EnvironmentId; startedMs: 
     workingDurationShownMs(
       toServerClock(props.environmentId, secondTick.getSnapshot()) - props.startedMs,
     );
-  const shownMs = useSyncExternalStore(secondTick.subscribe, readShownMs, readShownMs);
+  const clock = visibleClock(secondTick, useOwnerWindow());
+  const shownMs = useSyncExternalStore(clock.subscribe, readShownMs, readShownMs);
   const messages = useMessages();
   return <span className="tabular-nums">{formatWorkingDurationLabel(shownMs, messages)}</span>;
 }
@@ -263,7 +266,8 @@ export function SidebarThreadTooltip({
     <ThreadHoverCard
       title={thread.title}
       footer={
-        supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
+        supportsMultiplePullRequests &&
+        thread.pullRequests.some((link) => link.source !== "stack-dismissed") ? (
           <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
             <ThreadPullRequestsMiniList
               environmentId={thread.environmentId}

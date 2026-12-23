@@ -47,7 +47,9 @@ function setup() {
 
 it("shows a failed decision and clears the error when the user retries", async () => {
   const thread = setup();
-  await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+  await using screen = await render(
+    <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />,
+  );
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Child environment offline");
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
@@ -70,6 +72,8 @@ it("renders a live countdown when the child approval carries expiresAt", async (
       },
     },
   ]);
-  await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+  await using screen = await render(
+    <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />,
+  );
   await expect.element(screen.getByTestId("approval-countdown")).toBeVisible();
 });

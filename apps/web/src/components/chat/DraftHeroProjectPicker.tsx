@@ -1,6 +1,7 @@
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type {
   EnvironmentId,
   EnvironmentMachineKind,
@@ -14,6 +15,7 @@ import { useState } from "react";
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
 import { shortcutLabelForCommand } from "~/keybindings";
+import { readNewThreadProject } from "~/lib/newThreadProject";
 import {
   buildSidebarProjectPickerEntries,
   type SidebarProjectPickerEntry,
@@ -70,7 +72,7 @@ export function DraftHeroProjectPicker({
   readonly environmentMachineById: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly scratchWorkspaceRootFor: (environmentId: EnvironmentId) => string | null;
-  readonly onSelectProject: (project: SidebarProjectPickerEntry["targetProject"]) => void;
+  readonly onSelectProject: (project: EnvironmentProject) => void;
   readonly onOpenAddProject: () => void;
 }) {
   const gt = useGT();
@@ -147,7 +149,7 @@ export function DraftHeroProjectPicker({
     if (!entry || key === activeProjectKey) {
       return;
     }
-    onSelectProject(entry.targetProject);
+    onSelectProject(readNewThreadProject(entry.targetProject));
   };
 
   const listExtraData = {

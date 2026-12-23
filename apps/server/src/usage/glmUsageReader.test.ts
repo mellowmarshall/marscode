@@ -12,7 +12,7 @@ import {
   normalizeGlmModel,
   readGlmUsage,
 } from "./glmUsageReader.ts";
-import { parseRateTable, priceUsage } from "./usagePricing.ts";
+import { parseRateTable, priceUsageWithCacheSavings } from "./usagePricing.ts";
 import { UsageSqliteIndex } from "./usageSqliteIndex.ts";
 
 const tempDirs: string[] = [];
@@ -72,7 +72,7 @@ describe("glmUsageReader", () => {
         output_cost_per_token: 9.0e-6,
       },
     });
-    const priced = priceUsage(rates, {
+    const priced = priceUsageWithCacheSavings(rates, {
       model: "glm-5.3",
       rateModel: glmRateModel("GLM-5.3"),
       totals: {

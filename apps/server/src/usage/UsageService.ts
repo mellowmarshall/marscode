@@ -69,7 +69,9 @@ import {
   decodeScanCache,
   dedupeWithinFile,
   LEGACY_SCAN_CACHE_FILE_NAMES,
+  LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES,
   SCAN_CACHE_FILE_NAME,
+  scanCacheBase,
   type CachedFile,
   type ScanCache,
 } from "./usageScanCache.ts";
@@ -150,14 +152,19 @@ const decodeScanCacheFile = Schema.decodeUnknownEffect(ScanCacheJson);
 
 function decodeSnapshot(document: unknown) {
   const files = decodeScanCache(document, transcriptFormats);
-  const saved = document as { readonly baseId?: unknown; readonly files?: unknown } | null;
+  const saved = document as {
+    readonly baseId?: unknown;
+    readonly files?: unknown;
+    readonly order?: unknown;
+  } | null;
+  const paths =
+    typeof saved?.files === "object" && saved.files !== null ? Object.keys(saved.files) : undefined;
   return {
     files,
+    paths: paths ?? [],
+    order: saved?.order,
     id: typeof saved?.baseId === "string" ? saved.baseId : undefined,
-    complete:
-      typeof saved?.files === "object" &&
-      saved.files !== null &&
-      Object.keys(saved.files).length === files.size,
+    complete: paths?.length === files.size,
   };
 }
 
@@ -832,25 +839,40 @@ export const make = Effect.gen(function* () {
       const readDocument = (filePath: string) =>
         fileSystem.readFileString(filePath).pipe(
           Effect.flatMap((raw) => decodeScanCacheFile(raw)),
-          Effect.catchCause(() => Effect.succeed(null)),
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+          Effect.catchCause(() => Effect.succeed("unreadable" as const)),
         );
-      let document = yield* readDocument(scanCachePath);
+      const saved = yield* readDocument(scanCachePath);
+      let document = saved === "unreadable" ? null : saved;
       const current = document !== null;
+      let loadedFileName: string = SCAN_CACHE_FILE_NAME;
       for (const fileName of LEGACY_SCAN_CACHE_FILE_NAMES) {
         if (document !== null) break;
-        document = yield* readDocument(path.join(config.stateDir, fileName));
+        const legacy = yield* readDocument(path.join(config.stateDir, fileName));
+        if (legacy !== null && legacy !== "unreadable") {
+          document = legacy;
+          loadedFileName = fileName;
+        }
       }
       if (document === null) return;
       const snapshot = decodeSnapshot(document);
-      const decoded = snapshot.files;
+      let decoded = snapshot.files;
       let complete = snapshot.complete;
-      if (current && snapshot.id !== undefined) {
-        const changes = yield* readDocument(changesPath);
-        if (changes !== null) {
+      const hasMatchingChanges =
+        current ||
+        LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES.some((name) => name === loadedFileName);
+      if (hasMatchingChanges && snapshot.id !== undefined) {
+        const loaded = scanCacheBase(snapshot.id, decoded, snapshot.paths);
+        const changes = yield* readDocument(
+          current ? changesPath : path.join(config.stateDir, `${loadedFileName}.changes`),
+        );
+        if (changes !== null && changes !== "unreadable") {
           const patch = decodeSnapshot(changes);
           if (patch.id === snapshot.id) {
-            complete = complete && patch.complete;
             for (const [filePath, entry] of patch.files) decoded.set(filePath, entry);
+            const restored = loaded.restoreOrder(decoded, patch);
+            complete = complete && patch.complete && restored !== undefined;
+            decoded = restored ?? decoded;
             document = changes;
           }
         }
@@ -883,6 +905,7 @@ export const make = Effect.gen(function* () {
       SCAN_CACHE_FILE_NAME,
       `${SCAN_CACHE_FILE_NAME}.changes`,
       ...LEGACY_SCAN_CACHE_FILE_NAMES,
+      ...LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES.map((name) => `${name}.changes`),
     ]) {
       yield* fileSystem.remove(path.join(config.stateDir, fileName)).pipe(Effect.ignore);
     }

@@ -1,3 +1,4 @@
+import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 import { FormSheet } from "react-native-screens";
@@ -12,15 +13,20 @@ export type { SheetProps } from "./Sheet.types";
 
 export function Sheet(props: SheetProps) {
   const containerStyle = useResolveClassNames("bg-header");
+  const gt = useGT();
   const [isOpen, setIsOpen] = useState(true);
-  const initialDetent = props.initialDetent ?? 0.5;
+  const { confirm, page } = props;
+  const close = props.dismissDisabled ? undefined : () => setIsOpen(false);
+  const initialDetent = props.fullHeight ? 0.9 : (props.initialDetent ?? 0.5);
   const detents = initialDetent >= 0.9 ? [initialDetent] : [initialDetent, 0.9];
   return (
     <FormSheet
       isOpen={isOpen}
       detents={detents}
       prefersGrabberVisible={false}
-      preventNativeDismiss={props.dismissDisabled}
+      // Back and a swipe leave the pushed page first.
+      preventNativeDismiss={props.dismissDisabled || page !== undefined}
+      onNativeDismissPrevented={page?.onBack}
       nativeContainerStyle={containerStyle}
       onDismiss={props.onClose}
       onNativeDismiss={props.onClose}
@@ -29,14 +35,26 @@ export function Sheet(props: SheetProps) {
         <RoutedFormSheetContext value={false}>
           {/* Android FormSheet does not bound flex children. */}
           <View collapsable={false} className="absolute inset-0 bg-header">
-            <AppBar
-              sheet
-              title={props.title}
-              onBack={props.dismissDisabled ? undefined : () => setIsOpen(false)}
-              hideBottomBorder
-            />
-            <ScreenContent>
-              <SheetOpenContext value={isOpen}>{props.children}</SheetOpenContext>
+            {page ? (
+              <AppBar sheet title={page.title} onBack={page.onBack} hideBottomBorder />
+            ) : (
+              <AppBar
+                sheet
+                title={props.title}
+                hideBottomBorder
+                {...(confirm
+                  ? { confirm, onClose: close, closeAccessibilityLabel: gt`Cancel` }
+                  : { onBack: close })}
+              />
+            )}
+            <ScreenContent avoidsKeyboard={confirm !== undefined}>
+              <SheetOpenContext value={isOpen}>
+                {/* Stays mounted under a page, so the form keeps its scroll position. */}
+                <View collapsable={false} className={page ? "hidden" : "flex-1"}>
+                  {props.children}
+                </View>
+                {page?.children}
+              </SheetOpenContext>
             </ScreenContent>
             <View
               pointerEvents="none"

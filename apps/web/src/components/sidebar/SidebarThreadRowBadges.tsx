@@ -188,14 +188,18 @@ export function SidebarSubagentsBadge(props: { count: number }) {
   );
 }
 
-export function SidebarIconLabel(props: { label: string; children: ReactNode }) {
+export function SidebarIconLabel(props: {
+  label: string;
+  tooltipLabel?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <SharedTooltipTrigger
       render={
         <span role="img" aria-label={props.label} className="inline-flex shrink-0 items-center" />
       }
       side="top"
-      label={props.label}
+      label={props.tooltipLabel ?? props.label}
     >
       {props.children}
     </SharedTooltipTrigger>
@@ -208,7 +212,7 @@ export function SidebarCompactBranch(props: { thread: SidebarThreadSummary }) {
   if (thread.worktreePath?.trim()) return <ThreadWorktreeIndicator thread={thread} />;
   if (!thread.branch) return null;
   return (
-    <SidebarIconLabel label={thread.branch}>
+    <SidebarIconLabel label={thread.branch} tooltipLabel={<bdi dir="ltr">{thread.branch}</bdi>}>
       <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
     </SidebarIconLabel>
   );

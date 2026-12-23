@@ -3,7 +3,7 @@ import {
   type HtmlRenderReference,
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
-  htmlRenderFrameHeight,
+  htmlRenderFitHeight,
   htmlRenderHeightFollower,
   htmlRenderResult,
   htmlRenderThemeFragment,
@@ -88,8 +88,8 @@ export function GuestHtmlRender({
       style={{
         height:
           contentHeight !== undefined
-            ? htmlRenderFrameHeight(reference, width, contentHeight)
-            : Math.round(htmlRenderFrameHeight(reference, width / scale) * scale),
+            ? htmlRenderFitHeight(reference, width, contentHeight)
+            : Math.round(htmlRenderFitHeight(reference, width / scale) * scale),
       }}
     >
       <iframe

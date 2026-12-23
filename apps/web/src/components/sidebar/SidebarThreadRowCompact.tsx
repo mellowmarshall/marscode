@@ -99,7 +99,7 @@ export function SidebarThreadRowCompact({
           )}
         >
           {props.lastInGroup ? null : (
-            <span className="absolute inset-y-0 start-0 w-px bg-current" />
+            <span className="absolute inset-y-0 start-0 border-s border-current" />
           )}
           {/* Meets the middle of the title line at any interface font size. */}
           <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
@@ -158,7 +158,7 @@ export function SidebarThreadRowCompact({
               ) : null}
             </span>
           )}
-          {outline ? lines.projectFavicon : null}
+          {outline && lines.shows("projectIcon") ? lines.projectFavicon : null}
           {lines.draftIndicator}
           {lines.title}
           {outline ? (
@@ -180,8 +180,8 @@ export function SidebarThreadRowCompact({
           ) : (
             <span
               className={cn(
-                "relative ml-auto flex h-6 shrink-0 items-center justify-end",
-                !outline && "min-w-8",
+                "relative flex h-6 shrink-0 items-center justify-end",
+                outline ? "-ml-2.5 *:not-empty:ml-2.5" : "ml-auto min-w-8",
                 props.sweepAction !== null && "hidden",
                 jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
               )}

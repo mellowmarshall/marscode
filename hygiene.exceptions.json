@@ -51,6 +51,11 @@
       "name": "alex",
       "reason": "Upstream t3code fixture or comment path using an upstream contributor's name; present unchanged in upstream main",
       "issue": "#67"
+    },
+    {
+      "name": "sam",
+      "reason": "Upstream t3code fixture path in telemetryScrub.test.ts using a synthetic example name; present unchanged in upstream main",
+      "issue": "#67"
     }
   ],
   "upstreamRepositories": [

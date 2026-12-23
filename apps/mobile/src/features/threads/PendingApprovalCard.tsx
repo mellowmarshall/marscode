@@ -117,8 +117,10 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   return (
     <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
       <View className="flex-row items-center justify-between gap-2">
-        <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
-          {isServerApproval ? <T>Server approval needed</T> : <T>Approval needed</T>}
+        <Text className="font-t3-bold text-2xs tracking-[1.1px] text-foreground-secondary">
+          {isServerApproval
+            ? gt`Server approval needed`.toUpperCase()
+            : gt`Approval needed`.toUpperCase()}
         </Text>
         {countdown ? (
           <Text className="font-mono text-xs text-warning-foreground">{countdown}</Text>

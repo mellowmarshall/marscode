@@ -1004,4 +1004,140 @@ describe("ProjectionPayloadCompaction integration", () => {
         Effect.provide(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer))),
       ),
   );
+
+  it.effect("expires compacted tool output on Zstd-compressed turn items in pruneSteps", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sink = yield* EventSink.EventSinkV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const now = yield* DateTime.now;
+      const old = DateTime.subtract(now, { days: 5 });
+      const threadId = ThreadId.make("thread-zstd-step-retention");
+      const cmdId = TurnItemId.make("item-zstd-cmd");
+      const toolId = TurnItemId.make("item-zstd-tool");
+      const compactionId = TurnItemId.make("item-zstd-compaction");
+      const thread = makeThread(threadId, old);
+
+      const events: ReadonlyArray<OrchestrationV2DomainEvent> = [
+        {
+          id: EventId.make("ev-zstd-ret-thread"),
+          type: "thread.created",
+          threadId,
+          providerInstanceId,
+          occurredAt: old,
+          payload: thread,
+        },
+        {
+          id: EventId.make("ev-zstd-ret-cmd"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: old,
+          payload: {
+            id: cmdId,
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "command_execution",
+            status: "completed",
+            title: "Large command",
+            input: "vp test",
+            output: "stdout line output from build command\n".repeat(400),
+            exitCode: 0,
+            startedAt: old,
+            completedAt: old,
+            updatedAt: old,
+          },
+        },
+        {
+          id: EventId.make("ev-zstd-ret-tool"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: old,
+          payload: {
+            id: toolId,
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            type: "dynamic_tool",
+            status: "completed",
+            title: "Large read",
+            toolName: "read_file",
+            input: { path: "big.txt" },
+            output: { content: "x".repeat(12_000) },
+            startedAt: old,
+            completedAt: old,
+            updatedAt: old,
+          },
+        },
+        {
+          id: EventId.make("ev-zstd-ret-compaction"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: old,
+          payload: {
+            id: compactionId,
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 3,
+            type: "compaction",
+            status: "completed",
+            title: "Compacted",
+            driver: providerDriver,
+            startedAt: old,
+            completedAt: old,
+            updatedAt: old,
+          },
+        },
+      ];
+      yield* sink.write({ events });
+
+      const beforeRows = yield* sql<{
+        readonly turn_item_id: string;
+        readonly has_zstd: number;
+      }>`
+        SELECT turn_item_id, CASE WHEN payload_zstd IS NOT NULL THEN 1 ELSE 0 END AS has_zstd
+        FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id IN (${cmdId}, ${toolId})
+        ORDER BY turn_item_id
+      `;
+      assert.deepEqual(beforeRows, [
+        { turn_item_id: cmdId, has_zstd: 1 },
+        { turn_item_id: toolId, has_zstd: 1 },
+      ]);
+
+      const pruned = yield* maintenance.pruneSteps();
+      assert.equal(pruned.expiredOutputCount, 2);
+
+      const expiredCmd = yield* store.getTurnItem({ threadId, itemId: cmdId });
+      assert.isNotNull(expiredCmd);
+      assert.equal(expiredCmd.type, "command_execution");
+      if (expiredCmd.type === "command_execution") {
+        assert.isDefined(expiredCmd.output);
+        assert.isAtMost(expiredCmd.output.length, HANDOFF_COMMAND_OUTPUT_CHARS + 128);
+      }
+
+      const expiredTool = yield* store.getTurnItem({ threadId, itemId: toolId });
+      assert.isNotNull(expiredTool);
+      assert.equal(expiredTool.type, "dynamic_tool");
+      if (expiredTool.type === "dynamic_tool") {
+        assert.isTrue(expiredTool.outputExpired);
+      }
+    }).pipe(Effect.provide(makeTestLayer())),
+  );
 });
