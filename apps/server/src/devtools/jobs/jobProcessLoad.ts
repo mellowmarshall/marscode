@@ -1,4 +1,4 @@
-import type { DevtoolsJobLoad } from "@t3tools/contracts";
+import type { DevtoolsJobLoad } from "@t3tools/contracts/devtoolsJobs";
 
 import { isTerminalJobState, type JobSummary } from "./types.ts";
 

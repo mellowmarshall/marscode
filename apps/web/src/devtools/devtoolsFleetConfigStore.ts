@@ -4,7 +4,7 @@
  * config while running a quiet background drift check (corner spinner only, no blocking loader).
  */
 import { useSyncExternalStore } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import { mSource as m, msg } from "gt-react";
 

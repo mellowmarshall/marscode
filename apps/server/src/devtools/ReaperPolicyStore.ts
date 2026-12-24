@@ -4,7 +4,10 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import type { ReaperRulePrevious, ReaperRuleUpsertApplied } from "@t3tools/contracts";
+import type {
+  ReaperRulePrevious,
+  ReaperRuleUpsertApplied,
+} from "@t3tools/contracts/reaperProposals";
 
 import {
   defaultReaperPolicyPath,

@@ -1,14 +1,11 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  AntigravitySettings,
-  ProviderDriverKind,
-  type ProviderInstallState,
-  ProviderSetupError,
-  RuntimeMode,
-  type ServerProvider,
-  settingsSecretLiteral,
-} from "@t3tools/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { type ProviderInstallState, ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { AntigravitySettings } from "@t3tools/contracts/settings";
+import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
 import {
   createProviderVersionAdvisory,
   homebrewOwnershipFromCommandPath,
@@ -43,7 +40,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 import * as AcpErrors from "effect-acp/errors";
 
 import {
@@ -1264,6 +1261,7 @@ export const AntigravityDriver: ProviderDriver<
         return yield* makeAntigravityAdapter({
           instanceId,
           selfInvocation,
+          environment: processEnvironment,
           makeRuntime,
           withProcess: authFlow.withProcess,
           defaultModel,

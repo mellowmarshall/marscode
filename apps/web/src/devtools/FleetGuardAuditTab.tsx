@@ -1,6 +1,6 @@
 /** Dedicated `Guard Audit` tab inside Fleet Console (stats badges + unified broker/override/refusal log). */
 import { useDeferredValue, useEffect, useRef, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource as m, msg, T, useGT, Var } from "gt-react";
 import { RefreshCwIcon, SearchIcon, ShieldIcon, XIcon } from "lucide-react";
 

@@ -3,7 +3,7 @@ import * as NodePath from "node:path";
 import type * as NodeSqlite from "node:sqlite";
 import * as NodeZlib from "node:zlib";
 
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/server/usage";
 
 import type { CachedFile } from "./usageScanCache.ts";

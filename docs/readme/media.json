@@ -16,7 +16,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "ca4ed7a5e659c37e"
+    "hash": "2ea962c5144d7e26"
   },
   "ship-queue.webp": {
     "sources": [
@@ -27,7 +27,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "089d962ac1007967"
+    "hash": "e303eac9a85e78c2"
   },
   "ship-queue.gif": {
     "sources": [
@@ -38,7 +38,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "089d962ac1007967"
+    "hash": "e303eac9a85e78c2"
   },
   "reaper.webp": {
     "sources": [
@@ -51,7 +51,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "7a42c7719d168c2e"
+    "hash": "272a25ae57bfc6f5"
   },
   "reviews.webp": {
     "sources": [
@@ -64,7 +64,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/src/devtools/UsageReviews*.tsx"
     ],
-    "hash": "8038de7ab5357b5f"
+    "hash": "1b24afa4d10b9659"
   },
   "security.webp": {
     "sources": [
@@ -78,7 +78,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "1c6996e9976e48aa"
+    "hash": "edd5734e355fb256"
   },
   "cite.gif": {
     "sources": [
@@ -87,7 +87,7 @@
       "apps/web/src/index.css",
       "apps/web/src/components/ui/*.tsx"
     ],
-    "hash": "eea0521afde6ac8f"
+    "hash": "5a3b0b2f84a9f607"
   },
   "sidebar-threads.webp": {
     "sources": [
@@ -107,7 +107,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "1aaf70fbbf1993db"
+    "hash": "e01771cca782674b"
   },
   "approval-glow.gif": {
     "sources": [
@@ -127,7 +127,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "1aaf70fbbf1993db"
+    "hash": "e01771cca782674b"
   },
   "permission-key.webp": {
     "sources": [
@@ -147,7 +147,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "1aaf70fbbf1993db"
+    "hash": "e01771cca782674b"
   },
   "fleet-icon.webp": {
     "sources": [
@@ -158,7 +158,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "30f680a9d70c0179"
+    "hash": "2ccabe0cfc92c51f"
   },
   "thread-jobs.webp": {
     "sources": [
@@ -173,7 +173,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "f0f81f3c8345d8ee"
+    "hash": "28282a63cf0c6e10"
   },
   "job-health.gif": {
     "sources": [
@@ -188,7 +188,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "f0f81f3c8345d8ee"
+    "hash": "28282a63cf0c6e10"
   },
   "approval-plan.webp": {
     "sources": [
@@ -200,7 +200,7 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "3e9472762d4100c0"
+    "hash": "86cdd8bae59113d6"
   },
   "ship-steps.webp": {
     "sources": [
@@ -214,6 +214,6 @@
       "apps/web/src/components/ui/*.tsx",
       "apps/web/test/readme/readmeMediaCapture.tsx"
     ],
-    "hash": "bf7b958d65531183"
+    "hash": "f6ae5d808bdfaf67"
   }
 }

@@ -1,4 +1,7 @@
-import type { OrchestrationV2AppThread, ShipQueueThreadHold } from "@t3tools/contracts";
+import type {
+  OrchestrationV2AppThread,
+  ShipQueueThreadHold,
+} from "@t3tools/contracts/orchestrationV2";
 
 export function withShipQueueHold(
   thread: OrchestrationV2AppThread,

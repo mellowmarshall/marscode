@@ -1,11 +1,10 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   chunkTerminalWrite,
   terminalWritePhase,
-  type EnvironmentId,
   type TerminalWriteInput,
-  type ThreadId,
-} from "@t3tools/contracts";
-import type { AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/terminal";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { type AtomCommand, runAtomCommand } from "./runtime.ts";
 

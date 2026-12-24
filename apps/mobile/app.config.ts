@@ -163,7 +163,7 @@ const config: ExpoConfig = {
   slug: overrides.slug,
   platforms: ["ios", "android"],
   scheme: overrides.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.2",
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.3",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,

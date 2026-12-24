@@ -1,6 +1,6 @@
 /** Interactive per-repo and playbook section toggle UI for `~/.local/lib/exceptions.json`. */
 import { useState, type FormEvent } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { PlusIcon, SearchIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 

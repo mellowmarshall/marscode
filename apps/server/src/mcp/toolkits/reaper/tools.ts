@@ -1,5 +1,5 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
-  OrchestratorMcpFailure,
   ReaperDeleteRulesInput,
   ReaperDeleteRulesResult,
   ReaperListRulesInput,
@@ -8,8 +8,9 @@ import {
   ReaperProposeRulesResult,
   ReaperUpsertRulesInput,
   ReaperUpsertRulesResult,
-} from "@t3tools/contracts";
-import { Tool, Toolkit } from "effect/ai";
+} from "@t3tools/contracts/reaperProposals";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ReaperProposals from "../../../devtools/reaper/ReaperProposals.ts";
 import {

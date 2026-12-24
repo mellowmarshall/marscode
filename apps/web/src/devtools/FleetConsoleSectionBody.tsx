@@ -1,6 +1,6 @@
 /** Lazy-loaded body for the active Fleet Console section (Machines, Reaper, Audit, Exceptions). */
 import { lazy, Suspense, type ComponentProps } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { Skeleton } from "../components/ui/skeleton";
 import type { MergedFleetHost } from "./devdeckTypes";

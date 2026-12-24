@@ -1,6 +1,6 @@
 /** Fullscreen Fleet Console workspace (`Machines | Reaper & Sweep | Guard Audit | Exceptions`), code-split from root. */
 import { startTransition, useEffect, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {

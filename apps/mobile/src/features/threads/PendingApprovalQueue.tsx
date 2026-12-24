@@ -1,4 +1,5 @@
-import type { EnvironmentId, ProviderApprovalDecision, RuntimeRequestId } from "@t3tools/contracts";
+import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { T, useGT, Var } from "gt-react-native";
 import { type ComponentProps, useState } from "react";
 import { View } from "react-native";

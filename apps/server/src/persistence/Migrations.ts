@@ -525,6 +525,12 @@ const migrationEntries = [
   ],
   [183, "ScheduledTaskCreatedFrom", () => import("./Migrations/183_ScheduledTaskCreatedFrom.ts")],
   [184, "ContextHandoffWindowIndex", () => import("./Migrations/184_ContextHandoffWindowIndex.ts")],
+  [
+    185,
+    "ScopedMessageSearchThreadTriggers",
+    () => import("./Migrations/185_ScopedMessageSearchThreadTriggers.ts"),
+  ],
+  [186, "RefreshEscapeSearchText", () => import("./Migrations/186_RefreshEscapeSearchText.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -532,7 +538,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 export const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 136, 139, 140, 144, 154, 158,
-  166, 168, 170, 173,
+  166, 168, 170, 173, 186,
 ]);
 
 export const PREFETCH_MIGRATION_IDS: ReadonlySet<number> = new Set([144, 154, 158]);

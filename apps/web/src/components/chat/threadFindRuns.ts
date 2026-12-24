@@ -2,6 +2,8 @@ import { THREAD_FIND_BLOCK_TAGS } from "@t3tools/shared/threadFindBlockTags";
 
 const THREAD_FIND_IGNORE_SELECTOR = "[data-thread-find-ignore]";
 
+export const mathByRange = new WeakMap<Range, readonly HTMLElement[]>();
+
 interface FindRunNode {
   readonly node: Node;
   readonly start: number;
@@ -56,7 +58,11 @@ function shownText(value: string, collapse: boolean, afterSpace: boolean) {
  * One element's shown text as runs. A phrase can cross inline elements but not blocks.
  * `collapseSpaces` reads whitespace runs as the one space the browser shows.
  */
-export function collectFindRuns(scope: Element, collapseSpaces = false): FindRun[] {
+export function collectFindRuns(
+  scope: Element,
+  collapseSpaces = false,
+  includeMath = false,
+): FindRun[] {
   const runs: FindRun[] = [];
   let text = "";
   let afterSpace = false;
@@ -68,25 +74,43 @@ export function collectFindRuns(scope: Element, collapseSpaces = false): FindRun
     nodes = [];
   };
   const visit = (node: Node, inPre = false) => {
-    if (node.nodeType === 3) {
-      const value = node.nodeValue ?? "";
-      const start = text.length;
-      const canCollapse = collapseSpaces && !inPre;
-      const collapse =
-        canCollapse &&
-        (/[\t\r\f]|[ \n]{2}/.test(value) ||
-          (afterSpace && COLLAPSIBLE_SPACE.test(value[0] ?? ""))) &&
-        collapsesSpaces(node.parentElement);
-      const shown = inPre
-        ? { text: value, domOffsets: null }
-        : shownText(value, collapse, afterSpace);
-      // Checking the accumulated text would make V8 flatten the whole run for each token.
-      if (canCollapse && shown.text.length > 0) afterSpace = shown.text.endsWith(" ");
-      text += shown.text;
-      nodes.push({ node, start, end: text.length, domOffsets: shown.domOffsets });
+    const element = node.nodeType === 1 ? (node as Element) : null;
+    const math = includeMath && element?.hasAttribute("data-markdown-math") === true;
+    if (node.nodeType === 3 || math) {
+      const standaloneDisplay =
+        math &&
+        element.getAttribute("data-markdown-math") === "display" &&
+        element.parentElement?.tagName.toLowerCase() !== "p";
+      if (standaloneDisplay) flush();
+      const value = math
+        ? (element.getAttribute("data-thread-find-math") ??
+          element.querySelector("svg")?.getAttribute("aria-label") ??
+          "")
+        : (node.nodeValue ?? "");
+      const parts = math && value.includes("\u001e") ? value.split("\u001e") : [value];
+      for (let index = 0; index < parts.length; index++) {
+        if (index > 0) flush();
+        const part = parts[index]!;
+        if (part.length > 0 || !math) {
+          const start = text.length;
+          const canCollapse = collapseSpaces && !inPre;
+          const collapse =
+            canCollapse &&
+            (/[\t\r\f]|[ \n]{2}/.test(part) ||
+              (afterSpace && COLLAPSIBLE_SPACE.test(part[0] ?? ""))) &&
+            collapsesSpaces(node.parentElement);
+          const shown = inPre
+            ? { text: part, domOffsets: null }
+            : shownText(part, collapse, afterSpace);
+          // Checking the accumulated text would make V8 flatten the whole run for each token.
+          if (canCollapse && shown.text.length > 0) afterSpace = shown.text.endsWith(" ");
+          text += shown.text;
+          nodes.push({ node, start, end: text.length, domOffsets: math ? null : shown.domOffsets });
+        }
+      }
+      if (standaloneDisplay) flush();
       return;
     }
-    const element = node.nodeType === 1 ? (node as Element) : null;
     if (element?.matches("svg")) return;
     if (element?.matches(`${THREAD_FIND_IGNORE_SELECTOR}, [role="toolbar"], .sr-only`)) {
       flush();
@@ -123,13 +147,22 @@ export function findRunRange(run: FindRun, offset: number, length: number): Rang
     return low;
   };
   const startIndex = nodeAt(offset, 0, false);
+  const endIndex = nodeAt(offset + length, startIndex, true);
   const start = nodes[startIndex];
-  const end = nodes[nodeAt(offset + length, startIndex, true)];
+  const end = nodes[endIndex];
   if (!start || !end) return null;
   const domOffset = (entry: FindRunNode, position: number) =>
     entry.domOffsets?.[position - entry.start] ?? position - entry.start;
   const range = new Range();
-  range.setStart(start.node, domOffset(start, offset));
-  range.setEnd(end.node, domOffset(end, offset + length));
+  if (start.node.nodeType === 1) range.setStartBefore(start.node);
+  else range.setStart(start.node, domOffset(start, offset));
+  if (end.node.nodeType === 1) range.setEndAfter(end.node);
+  else range.setEnd(end.node, domOffset(end, offset + length));
+  let math: HTMLElement[] | null = null;
+  for (let index = startIndex; index <= endIndex; index++) {
+    const node = nodes[index]!.node;
+    if (node.nodeType === 1) (math ??= []).push(node as HTMLElement);
+  }
+  if (math) mathByRange.set(range, math);
   return range;
 }

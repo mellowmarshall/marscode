@@ -1,9 +1,9 @@
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import {
   ServerNpmReleaseError,
   ServerNpmReleaseInput,
-  type ManagedPolicyDocument,
   type ServerNpmRelease,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CLI_RELEASE_BASE_URL_ENV,
@@ -17,7 +17,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { managedUpdateMirror } from "../policy/managedUpdates.ts";

@@ -6,7 +6,7 @@ import {
   MANAGED_CLI_PLUGIN_IDS,
   type ManagedCliPluginId,
   type PluginCliManifest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/plugins";
 
 export const MARSCODE_WRAPPER_MARKER = "# Installed by MarsCode; reinstalls replace this file.";
 export const MARSCODE_JS_MARKER = "// Installed by MarsCode; reinstalls replace this file.";

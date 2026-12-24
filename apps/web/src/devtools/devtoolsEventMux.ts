@@ -3,7 +3,7 @@
  * Coalesces simultaneous topic mounts (`guards`, `jobs`, `devdeck:passive`, `devdeck:active`)
  * onto ONE EventSource connection and handles unified reconnect, capability/scope fallback, and auth refresh.
  */
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import {
   buildDevtoolsStreamUrl,

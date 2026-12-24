@@ -1,9 +1,9 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- Hydration race fence, thread-stop cancellation, and terminalization lifecycle for native background jobs.
-import {
-  ThreadId,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   isPullRequestWatchTask,
   isShipQueueJobTask,

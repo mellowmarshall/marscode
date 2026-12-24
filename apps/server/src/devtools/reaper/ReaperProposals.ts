@@ -3,18 +3,18 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  type OrchestratorMcpFailure,
-  type ReaperDeleteRulesResult,
-  type ReaperListRulesResult,
-  type ReaperProposalDecision,
-  type ReaperProposeRulesInput,
-  type ReaperProposeRulesResult,
-  type ReaperRuleProposalView,
-  type ReaperRuleUpsertInput,
-  type ReaperUpsertRulesResult,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type {
+  ReaperDeleteRulesResult,
+  ReaperListRulesResult,
+  ReaperProposalDecision,
+  ReaperProposeRulesInput,
+  ReaperProposeRulesResult,
+  ReaperRuleProposalView,
+  ReaperRuleUpsertInput,
+  ReaperUpsertRulesResult,
+} from "@t3tools/contracts/reaperProposals";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

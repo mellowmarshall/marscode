@@ -1,11 +1,8 @@
 import { CSS } from "@dnd-kit/utilities";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type {
-  ContextMenuSource,
-  EnvironmentMachineKind,
-  ProjectIconColor,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ContextMenuSource } from "@t3tools/contracts/ipc";
+import type { ProjectIconColor } from "@t3tools/contracts/project";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg } from "gt-react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -17,6 +14,7 @@ import type { resolveSidebarRowStatus, SidebarDropVerb, SidebarSection } from ".
 import type { SnoozePreset } from "../Sidebar.snooze";
 import {
   draftSurfaceClassName,
+  groupedDraftSurfaceClassName,
   SIDEBAR_GROUP_DRAG_OFFSET,
   type SidebarSweepAction,
   type SidebarTopStatus,
@@ -246,6 +244,7 @@ export function buildSidebarRowSurfaceClassName(params: {
   isSelected: boolean;
   sweepAction: SidebarSweepAction | null;
   hasUnsentDraft: boolean;
+  groupTint?: ProjectIconColor | undefined;
   shouldRecede: boolean;
   status: SidebarRowStatus;
   isFileDragOver: boolean;
@@ -261,7 +260,10 @@ export function buildSidebarRowSurfaceClassName(params: {
       : params.isSelected || params.sweepAction !== null
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
         : params.hasUnsentDraft
-          ? cn(draftSurfaceClassName, "text-sidebar-foreground")
+          ? cn(
+              params.groupTint ? groupedDraftSurfaceClassName : draftSurfaceClassName,
+              "text-sidebar-foreground",
+            )
           : params.shouldRecede
             ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",
@@ -425,9 +427,12 @@ export function resolveSidebarThreadRowLines(input: {
       bottom: underTitleLine,
     },
     titleLine: "middle",
-    // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
-    // it, so the provider icon stays under the title.
-    keepLines: layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
+    // The merged line keeps whenever any of the card's lines is kept. Outline rows keep it
+    // when an end item draws, so the provider icon stays under the title.
+    keepLines:
+      layout.keepLines.length > 0 || (variant === "outline" && endLead !== undefined)
+        ? ["bottom"]
+        : [],
     hasContent,
   });
 }

@@ -1,6 +1,6 @@
 /** DevDeck-style Ship Queue panel embedded in T3's Issues page (`Issues | Ship Queue`). */
 import { lazy, Suspense, useDeferredValue, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, Var, useGT } from "gt-react";
 import { InboxIcon, RefreshCwIcon, SearchIcon } from "lucide-react";
 

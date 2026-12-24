@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- Serialized startup hydration, reconnect/stall reconcile scheduler, and domain-event reconnect loop.
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

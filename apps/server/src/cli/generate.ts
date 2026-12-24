@@ -3,7 +3,7 @@
  * (`generatePlaybookChallenge` / structured JSON schema validation) with direct verdict
  * recording into ReviewStats (`@t3tools/playbook/statsStore`).
  */
-import type { ServerProvider } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   judgeChallengeReply,
   NO_RISES,
@@ -26,7 +26,9 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
-import { Command, Flag, GlobalFlag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
 
 import * as ServerConfig from "../config.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";

@@ -5,14 +5,15 @@ import {
   MANAGED_CLI_PLUGIN_IDS,
   type ManagedCliPluginId,
   type PluginCliManifest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/plugins";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 interface StagedExtraFile {
   readonly from: string;

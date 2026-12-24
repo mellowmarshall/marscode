@@ -3,7 +3,7 @@
  * Ship Queue jobs and T3-tracked background commands share this contract across
  * `/api/devtools/jobs/*` and Fleet Console.
  */
-import type { DevtoolsJobLoad } from "@t3tools/contracts";
+import type { DevtoolsJobLoad } from "@t3tools/contracts/devtoolsJobs";
 
 export type TrackedJobState =
   | "queued"

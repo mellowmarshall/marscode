@@ -1,8 +1,8 @@
-import {
-  ThreadId,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2ThreadShellSnapshot,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2ThreadShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
 
 import type { SnapshotReconcileResult } from "./BackgroundReconcileScheduler.ts";
 import {

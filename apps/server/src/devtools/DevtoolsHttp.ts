@@ -8,14 +8,15 @@ import {
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
   AuthTerminalOperateScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpRouter, HttpServerRequest } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as ServerConfig from "../config.ts";
 import * as GuardGrants from "../persistence/GuardGrants.ts";

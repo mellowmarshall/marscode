@@ -1,8 +1,5 @@
-import {
-  EnvironmentId,
-  type ProviderApprovalDecision,
-  type RuntimeRequestId,
-} from "@t3tools/contracts";
+import { EnvironmentId, type RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";

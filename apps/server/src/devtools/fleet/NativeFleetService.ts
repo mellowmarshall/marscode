@@ -2,7 +2,8 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { HostGpuSnapshot, HostPowerSnapshot, HostResourcesSnapshot } from "@t3tools/contracts";
+import type { HostPowerSnapshot } from "@t3tools/contracts/background";
+import type { HostGpuSnapshot, HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
 
 import { FleetActionTracker } from "./FleetActionTracker.ts";
 import { buildFleetAlertsPanel, defaultGitHubAuditPath } from "./FleetAlerts.ts";

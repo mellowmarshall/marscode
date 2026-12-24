@@ -1,4 +1,4 @@
-import type { DesktopBridge, DesktopStartupStatus } from "@t3tools/contracts";
+import type { DesktopBridge, DesktopStartupStatus } from "@t3tools/contracts/ipc";
 
 const DEFAULT_SLOW_START_DELAY_MS = 2_000;
 

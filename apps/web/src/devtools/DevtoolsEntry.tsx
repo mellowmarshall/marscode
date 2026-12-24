@@ -5,7 +5,7 @@
  *   - `<DevtoolsWorkspaceOutlet />` in `__root.tsx` (lazy-loaded fullscreen Fleet Console)
  */
 import { lazy, startTransition, Suspense, useEffect, type ReactNode } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { GuardBrokerEvent } from "@t3tools/guard-protocol/protocol";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";

@@ -1,14 +1,11 @@
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import {
   PROJECT_APPROVAL_LABEL,
   type ThreadApprovalOptionTone,
   type ThreadPendingApprovalOption,
 } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  AuthSettingsWriteScope,
-  type EnvironmentId,
-  type ProviderApprovalDecision,
-  type RuntimeRequestId,
-} from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { EllipsisIcon, TriangleAlertIcon } from "lucide-react";

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { DeviceId, LOCAL_DEVICE_HOST_ID, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DeviceId, LOCAL_DEVICE_HOST_ID } from "@t3tools/contracts/device";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";

@@ -1,11 +1,9 @@
+import { ProviderSessionId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isServerApprovalSessionId } from "@t3tools/contracts/orchestrationV2";
 import {
-  isServerApprovalSessionId,
   ProviderApprovalDecision,
-  ProviderSessionId,
   ProviderUserInputAnswers,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

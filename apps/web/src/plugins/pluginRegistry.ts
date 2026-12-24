@@ -1,4 +1,4 @@
-import type { PluginId } from "@t3tools/contracts";
+import type { PluginId } from "@t3tools/contracts/plugins";
 import { msg } from "gt-react";
 import {
   ActivityIcon,

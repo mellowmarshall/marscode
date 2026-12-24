@@ -3,14 +3,10 @@ import type {
   PendingThreadRequests,
   ThreadPendingApproval,
 } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  EnvironmentId,
-  isServerApprovalRequestId,
-  ThreadId,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId, ThreadId, type RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isServerApprovalRequestId } from "@t3tools/contracts/orchestrationV2";
+import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 

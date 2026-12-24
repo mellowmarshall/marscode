@@ -2,7 +2,7 @@ import type {
   ReaperRulePreview,
   ReaperRuleProposal,
   ReaperRuleProposalView,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/reaperProposals";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 

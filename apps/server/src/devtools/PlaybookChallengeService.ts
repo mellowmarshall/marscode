@@ -6,7 +6,8 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { ProviderInstanceId, ServerSettings } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import { repoBypasses } from "@t3tools/playbook/bypass";
 import {
   providerDriver,

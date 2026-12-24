@@ -1,14 +1,9 @@
 import * as NodeOS from "node:os";
 
-import {
-  clampManagedRuntimeMode,
-  CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  MessageId,
-  type ProjectId,
-  ReaperProposalDecision,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
+import { ReaperProposalDecision } from "@t3tools/contracts/reaperProposals";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/newThreadModelSelection";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";

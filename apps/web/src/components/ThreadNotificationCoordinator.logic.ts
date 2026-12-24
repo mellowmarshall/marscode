@@ -7,7 +7,8 @@ import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
-import type { EnvironmentId, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { mSource, msg } from "gt-react";
 
@@ -45,13 +46,13 @@ export function deriveThreadNotificationState(
   const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
   let status = resolveSidebarThreadStatus(thread);
   if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
+  const sideChat = rawThread.lineage.sideChat === true;
+  // A side chat's requests notify through its parent.
   const needsAttention =
-    status === "input" ||
-    status === "action" ||
-    status === "request" ||
-    status === "approval" ||
     status === "failed" ||
-    status === "limited";
+    status === "limited" ||
+    (!sideChat &&
+      (status === "input" || status === "action" || status === "request" || status === "approval"));
   const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
   // Queued messages become the latest run while a request stays pending, so a request
   // with an id is keyed by that id alone and announces once.

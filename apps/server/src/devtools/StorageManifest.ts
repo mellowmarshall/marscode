@@ -10,7 +10,8 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { ProviderInstanceConfig, ServerSettings } from "@t3tools/contracts";
+import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 
 export type StorageTrustClass = "history" | "ephemeral";
 export type StorageEntryKind =

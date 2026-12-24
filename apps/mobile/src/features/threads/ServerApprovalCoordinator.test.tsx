@@ -7,12 +7,11 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
-  EnvironmentId,
-  RuntimeRequestId,
-  ThreadId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/auth";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 vi.mock("../../state/session", () => ({

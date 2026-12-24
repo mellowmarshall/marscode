@@ -2,11 +2,13 @@ import {
   AuthEnvironmentMaintainScope,
   sessionGrantsScope,
   type AuthSessionState,
-  type ExecutionEnvironmentCapabilities,
-  type ServerNpmRelease,
-  type ServerNpmReleaseInput,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type {
+  ServerNpmRelease,
+  ServerNpmReleaseInput,
+  ServerProvider,
+} from "@t3tools/contracts/server";
 import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { getMessages, msg } from "gt-react-native";

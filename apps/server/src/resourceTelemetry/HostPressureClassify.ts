@@ -1,4 +1,4 @@
-import type { HostPressureAgent, HostPressureLevel } from "@t3tools/contracts";
+import type { HostPressureAgent, HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 
 /** A PSI file's `some` or `full` average over 10 or 60 s, in percent. */
 export function psiAverage(

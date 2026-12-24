@@ -13,7 +13,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { HttpServerRequest, HttpServerResponse } from "effect/http";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
+import type * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import type { GuardRouteHelpers } from "./DevtoolsGuardRoutes.ts";

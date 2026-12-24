@@ -1,6 +1,10 @@
 /** Dedicated `Reaper & Sweep` tab inside Fleet Console (storage scan, reaper actions, cleanup rules). */
 import { useEffect, useRef, useState } from "react";
-import type { EnvironmentId, ReaperProposalList, ReaperRuleProposalView } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ReaperProposalList,
+  ReaperRuleProposalView,
+} from "@t3tools/contracts/reaperProposals";
 import { useNavigate } from "@tanstack/react-router";
 import { T, Var, useGT } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";

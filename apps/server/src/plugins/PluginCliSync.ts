@@ -4,11 +4,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  MANAGED_CLI_PLUGIN_IDS,
-  type ManagedCliPluginId,
-  type ServerSettings,
-} from "@t3tools/contracts";
+import { MANAGED_CLI_PLUGIN_IDS, type ManagedCliPluginId } from "@t3tools/contracts/plugins";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

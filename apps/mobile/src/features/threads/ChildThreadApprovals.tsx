@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isServerApprovalRequestId, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isServerApprovalRequestId } from "@t3tools/contracts/orchestrationV2";
 import type { ChildThreadApproval } from "@t3tools/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,

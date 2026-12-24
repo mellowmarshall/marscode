@@ -1,4 +1,4 @@
-import type { DesktopStartupStatus } from "@t3tools/contracts";
+import type { DesktopStartupStatus } from "@t3tools/contracts/ipc";
 import { parseDatabaseMigrationStatus } from "@t3tools/shared/databaseMigrationLog";
 
 const MAX_PENDING_STATUS_LINE_CHARS = 4_096;

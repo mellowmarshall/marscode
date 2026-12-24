@@ -2,7 +2,7 @@
  * Host jobs for Fleet Console: the active environment's jobs plus, when the selected
  * host is a remote host linked as its own T3 environment, that environment's jobs.
  */
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { useEnvironments } from "../state/environments";
 import type { MergedFleetHost } from "./devdeckTypes";

@@ -1,10 +1,7 @@
-import {
-  AuthSettingsWriteScope,
-  isServerApprovalRequestId,
-  type EnvironmentId,
-  type ProviderApprovalDecision,
-  type RuntimeRequestId,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import { isServerApprovalRequestId } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   type ApprovalTextPart,

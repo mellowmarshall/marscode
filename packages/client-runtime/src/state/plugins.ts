@@ -1,4 +1,6 @@
-import type { EnvironmentId, PluginId, ServerConfig } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PluginId } from "@t3tools/contracts/plugins";
+import type { ServerConfig } from "@t3tools/contracts/server";
 
 type PluginCapableServerConfig = Pick<ServerConfig, "environment" | "settings">;
 

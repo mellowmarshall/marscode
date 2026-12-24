@@ -1,6 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Needs ctime for cache fingerprints and dirent types to avoid per-entry syscalls.
 import * as NodeFSP from "node:fs/promises";
-import { pipe } from "effect/Function";
+import * as Function from "effect/Function";
 
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -140,7 +140,12 @@ const readDatabase = Effect.fn("readDatabase")(function* (
         "SELECT data FROM trajectory_metadata_blob",
       )) {
         trajectoryTimestamp ??= yield* decode(() =>
-          pipe(blob(row.data), decodeProtoFields, (msg) => protoNested(msg, 2), protoTimestamp),
+          Function.pipe(
+            blob(row.data),
+            decodeProtoFields,
+            (msg) => protoNested(msg, 2),
+            protoTimestamp,
+          ),
         );
       }
     }

@@ -1,5 +1,5 @@
 /** Live Cerno watcher rows from the job registry, with an inline job inspector for the selected watcher. */
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { ActivityIcon, ArrowUpRightIcon, RadarIcon, RefreshCwIcon, XIcon } from "lucide-react";
 

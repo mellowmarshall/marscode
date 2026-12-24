@@ -1,4 +1,5 @@
-import { type PluginId, type ServerSettings } from "@t3tools/contracts";
+import type { PluginId } from "@t3tools/contracts/plugins";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";

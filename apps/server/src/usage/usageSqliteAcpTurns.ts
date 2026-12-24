@@ -1,6 +1,6 @@
 import type * as NodeSqlite from "node:sqlite";
 
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
 
 export function loadAcpUsageTurns(

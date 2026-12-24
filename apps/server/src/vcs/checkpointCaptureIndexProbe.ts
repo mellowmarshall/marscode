@@ -1,12 +1,13 @@
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 
 import { IN_PROCESS_INDEX_DIFF_MAX_BYTES, indexHasAdditionalEntries } from "./gitIndexStat.ts";
 import type * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
-export const LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+const LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
 
@@ -22,6 +23,70 @@ export interface CaptureIndexMeta {
   readonly tree: string;
   readonly fingerprint: string;
 }
+
+const statSignature = (fileSystem: FileSystem.FileSystem, file: string) =>
+  fileSystem.stat(file).pipe(
+    Effect.map(
+      (info) =>
+        `${Option.match(info.mtime, { onNone: () => "", onSome: (at) => at.getTime() })}:${info.size}:${Option.getOrElse(info.ino, () => "")}`,
+    ),
+    Effect.orElseSucceed(() => "-"),
+  );
+
+/**
+ * What decides the blob `git add` records for a file whose stat is unchanged, outside the files
+ * a capture stages: conversion config and attribute files above the folder or outside the tree.
+ */
+export const makeCaptureIndexFingerprint = (
+  execute: VcsDriver.VcsDriver["Service"]["execute"],
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  lastConfigValue: (stdout: string, key: string) => string | null | undefined,
+) =>
+  Effect.fn("GitVcsDriver.checkpoints.captureIndexFingerprint")(function* (input: {
+    readonly cwd: string;
+    readonly config: string;
+    readonly gitCommonDir: string;
+    readonly topLevel: string;
+    readonly prefix: string;
+    readonly hostEnv: NodeJS.ProcessEnv;
+  }) {
+    const { HOME: home, XDG_CONFIG_HOME: xdgConfigHome } = input.hostEnv;
+    // Git expands ~, ~user and %(prefix) itself, so only a configured value costs a command.
+    const globalAttributes =
+      lastConfigValue(input.config, "core.attributesfile") === undefined
+        ? xdgConfigHome
+          ? path.join(xdgConfigHome, "git", "attributes")
+          : home
+            ? path.join(home, ".config", "git", "attributes")
+            : ""
+        : (yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: ["config", "--type=path", "--get", "core.attributesFile"],
+            allowNonZeroExit: true,
+          })).stdout.replace(/\n$/, "");
+    // Files inside the folder are staged, so a change to a tracked or untracked .gitattributes
+    // there shows in the tree; an ignored one above it, the root included, does not.
+    const parents = [""];
+    for (
+      let end = input.prefix.indexOf("/");
+      end !== -1;
+      end = input.prefix.indexOf("/", end + 1)
+    ) {
+      if (end + 1 < input.prefix.length) parents.push(input.prefix.slice(0, end + 1));
+    }
+    const signatures = yield* Effect.forEach(
+      [
+        path.join(input.gitCommonDir, "info", "attributes"),
+        // Git reads relative paths after moving to the working-tree root.
+        globalAttributes === "" ? "" : path.resolve(input.topLevel, globalAttributes),
+        ...parents.map((parent) => path.join(input.topLevel, parent, ".gitattributes")),
+      ],
+      (file) => (file === "" ? Effect.succeed("-") : statSignature(fileSystem, file)),
+    );
+    return `${input.config}\0${signatures.join("\0")}`;
+  });
 
 /** Whether a capture stages a path, given from the working-tree root. Undefined to rebuild. */
 export const stagedPaths = (input: {

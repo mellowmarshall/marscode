@@ -1,5 +1,5 @@
 // `/api/devtools/mrp/*` JSON routes and SSE stream factory for live training-run graphs.
-import { DEFAULT_PLUGINS_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_PLUGINS_SETTINGS } from "@t3tools/contracts/plugins";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";

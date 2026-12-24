@@ -4,7 +4,7 @@
  * FleetConsoleBody's badge hook and FleetGuardAuditTab and enables 0 ms tab switches.
  */
 import { useEffect, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { fetchDevtoolsJson } from "./devtoolsClient";
 import {

@@ -2,7 +2,9 @@
  * Model selection, git metadata, defect counting, and ReviewStats persistence helpers
  * for `t3 generate`. Domain seam extracted from `generate.ts`.
  */
-import type { ModelSelection, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   isCodexAstraAlias,
   pickLatestAstraFromSlugs,

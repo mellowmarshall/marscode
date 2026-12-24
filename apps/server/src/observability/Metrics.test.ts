@@ -2,8 +2,10 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { OtlpMetrics, OtlpSerialization } from "effect/observability";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as OtlpMetrics from "effect/observability/OtlpMetrics";
+import * as OtlpSerialization from "effect/observability/OtlpSerialization";
 import { describe } from "vite-plus/test";
 
 import * as Metrics from "./Metrics.ts";

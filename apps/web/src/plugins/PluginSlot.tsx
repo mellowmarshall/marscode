@@ -1,4 +1,5 @@
-import type { EnvironmentId, PluginId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PluginId } from "@t3tools/contracts/plugins";
 import type { ReactNode } from "react";
 
 import { useIsPluginEnabled } from "./usePlugin";

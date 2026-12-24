@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- intentional boundary outside Effect runtime
 import * as NodePath from "node:path";
 
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
