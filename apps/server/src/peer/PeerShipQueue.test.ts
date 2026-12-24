@@ -1219,8 +1219,12 @@ describe("PeerLink ship-queue forwarding", () => {
 
         // H1: Concurrent submits on 3 distinct branches with slow repoVisibility keep all 3 worktrees.
         let enteredVis = 0;
+        let markOneInVis!: () => void;
         let markThreeInVis!: () => void;
         let releaseVis!: () => void;
+        const oneInVis = new Promise<void>((resolve) => {
+          markOneInVis = resolve;
+        });
         const threeInVis = new Promise<void>((resolve) => {
           markThreeInVis = resolve;
         });
@@ -1238,6 +1242,7 @@ describe("PeerLink ship-queue forwarding", () => {
                 ...base.forge,
                 repoVisibility: async () => {
                   enteredVis += 1;
+                  if (enteredVis === 1) markOneInVis();
                   if (enteredVis === 3) markThreeInVis();
                   await visGate;
                   return "private" as const;
@@ -1250,39 +1255,49 @@ describe("PeerLink ship-queue forwarding", () => {
         const b1 = makeBranch("feat/par-1", "p1.txt");
         const b2 = makeBranch("feat/par-2", "p2.txt");
         const b3 = makeBranch("feat/par-3", "p3.txt");
-        const parallelFiber = yield* Effect.forkChild(
+        const submitPar = (b: { branch: string; sha: string; bundleBase64: string }, idx: number) =>
+          Effect.promise(() =>
+            slowReceiver.submit(
+              {
+                repo: "owner/my_app",
+                branch: b.branch,
+                baseBranch: "main",
+                headSha: b.sha,
+                title: `Parallel ${idx}`,
+                body: `Parallel submit.\n\nCloses #${40 + idx}\n`,
+                review: { source: "file", log: "OK\n" },
+                originEnvironmentId: "env-spoke",
+                noStart: true,
+                skipPreflight: true,
+                bundleBase64: b.bundleBase64,
+              },
+              "Spoke",
+            ),
+          );
+        const firstParFiber = yield* Effect.forkChild(
+          submitPar({ branch: "feat/par-1", ...b1 }, 0),
+        );
+        // Hold submit 1 inside repoVisibility so submits 2 & 3 sweep while its worktree exists with no job record.
+        yield* Effect.promise(() => oneInVis).pipe(Effect.timeoutOption(Duration.seconds(5)));
+        expect(enteredVis).toBe(1);
+        const restParFiber = yield* Effect.forkChild(
           Effect.forEach(
             [
-              { branch: "feat/par-1", ...b1 },
               { branch: "feat/par-2", ...b2 },
               { branch: "feat/par-3", ...b3 },
             ],
-            (b, idx) =>
-              Effect.promise(() =>
-                slowReceiver.submit(
-                  {
-                    repo: "owner/my_app",
-                    branch: b.branch,
-                    baseBranch: "main",
-                    headSha: b.sha,
-                    title: `Parallel ${idx}`,
-                    body: `Parallel submit.\n\nCloses #${40 + idx}\n`,
-                    review: { source: "file", log: "OK\n" },
-                    originEnvironmentId: "env-spoke",
-                    noStart: true,
-                    skipPreflight: true,
-                    bundleBase64: b.bundleBase64,
-                  },
-                  "Spoke",
-                ),
-              ),
+            (b, idx) => submitPar(b, idx + 1),
             { concurrency: "unbounded" },
           ),
         );
         yield* Effect.promise(() => threeInVis).pipe(Effect.timeoutOption(Duration.seconds(5)));
-        releaseVis();
-        const results = yield* Fiber.join(parallelFiber);
         expect(enteredVis).toBe(3);
+        releaseVis();
+        const [firstParRes, restParRes] = yield* Effect.all([
+          Fiber.join(firstParFiber),
+          Fiber.join(restParFiber),
+        ]);
+        const results = [firstParRes, ...restParRes];
         for (const r of results) {
           expect(r.exitCode, `stderr=${r.stderr}`).toBe(0);
           const rec = readJob(fx.controllerQueue, r.jobId!)!;
@@ -1441,8 +1456,12 @@ describe("PeerLink ship-queue forwarding", () => {
           remoteUrl: fx.bare,
         });
         let symEntered = 0;
+        let markSymOne!: () => void;
         let markSymTwo!: () => void;
         let symRelease!: () => void;
+        const symOneInVis = new Promise<void>((resolve) => {
+          markSymOne = resolve;
+        });
         const symTwoInVis = new Promise<void>((resolve) => {
           markSymTwo = resolve;
         });
@@ -1460,6 +1479,7 @@ describe("PeerLink ship-queue forwarding", () => {
                 ...base.forge,
                 repoVisibility: async () => {
                   symEntered += 1;
+                  if (symEntered === 1) markSymOne();
                   if (symEntered === 2) markSymTwo();
                   await symGate;
                   return "private" as const;
@@ -1491,6 +1511,9 @@ describe("PeerLink ship-queue forwarding", () => {
             ),
           ),
         );
+        // Wait until A holds its unrecorded worktree inside repoVisibility before B sweeps.
+        yield* Effect.promise(() => symOneInVis).pipe(Effect.timeoutOption(Duration.seconds(5)));
+        expect(symEntered).toBe(1);
         const symBFiber = yield* Effect.forkChild(
           Effect.promise(() =>
             symReceiver.submit(
@@ -1512,12 +1535,12 @@ describe("PeerLink ship-queue forwarding", () => {
           ),
         );
         yield* Effect.promise(() => symTwoInVis).pipe(Effect.timeoutOption(Duration.seconds(5)));
+        expect(symEntered).toBe(2);
         symRelease();
         const [symARes, symBRes] = yield* Effect.all([
           Fiber.join(symAFiber),
           Fiber.join(symBFiber),
         ]);
-        expect(symEntered).toBe(2);
         expect(symARes.exitCode, `stderr=${symARes.stderr}`).toBe(0);
         expect(symBRes.exitCode, `stderr=${symBRes.stderr}`).toBe(0);
         expect(NodeFS.existsSync(readJob(symQueue, symARes.jobId!)!.worktree)).toBe(true);

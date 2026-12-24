@@ -198,7 +198,7 @@ function makeLane(branch: string, file: string, content: string): Lane {
   ).href;
   const forwardUrl = NodeURL.pathToFileURL(
     NodeFS.realpathSync(
-      NodePath.join(import.meta.dirname, "../../guard-protocol/src/shipQueueForward.ts"),
+      NodePath.join(import.meta.dirname, "../../guard-protocol/src/shipQueueControllerState.ts"),
     ),
   ).href;
   const cliUrl = NodeURL.pathToFileURL(NodeFS.realpathSync(CLI)).href;

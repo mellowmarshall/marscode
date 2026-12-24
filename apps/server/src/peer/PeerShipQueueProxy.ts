@@ -1,9 +1,9 @@
 import type * as NodeNet from "node:net";
 
 import { PEER_LINK_SHIP_QUEUE_SUBMIT_ROUTE } from "@t3tools/contracts/peerLink";
+import { defaultShipQueueForwardStatePath } from "@t3tools/guard-protocol/ship-queue-controller-state";
 import {
   defaultShipQueueForwardSocketPath,
-  defaultShipQueueForwardStatePath,
   SHIP_QUEUE_FORWARD_MAX_REQUEST_BYTES,
   type ShipQueueForwardRequest,
 } from "@t3tools/guard-protocol/ship-queue-forward";

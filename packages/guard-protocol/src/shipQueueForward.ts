@@ -4,23 +4,8 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import * as NodeStringDecoder from "node:string_decoder";
 
-import {
-  DEFAULT_SHIP_QUEUE_FORWARD_STATE_NAME,
-  defaultShipQueueForwardStatePath,
-  inspectConfiguredControllerPeer,
-  resolveForwardDir,
-  setShipQueueForwardDirForTests,
-  type ConfiguredControllerState,
-} from "./shipQueueControllerState.ts";
+import { resolveForwardDir } from "./shipQueueControllerState.ts";
 import { verifyLinuxSocketPeer } from "./socketPeer.ts";
-
-export {
-  DEFAULT_SHIP_QUEUE_FORWARD_STATE_NAME,
-  defaultShipQueueForwardStatePath,
-  inspectConfiguredControllerPeer,
-  setShipQueueForwardDirForTests,
-  type ConfiguredControllerState,
-};
 
 export const SHIP_QUEUE_FORWARD_PROTOCOL_VERSION = 1;
 export const SHIP_QUEUE_FORWARD_SOCKET_ENV = "T3_SHIP_QUEUE_FORWARD_SOCKET";

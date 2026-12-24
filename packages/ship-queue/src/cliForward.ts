@@ -3,9 +3,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { inspectConfiguredControllerPeer } from "@t3tools/guard-protocol/ship-queue-controller-state";
 import {
   forwardShipQueueCommand,
-  inspectConfiguredControllerPeer,
   probeShipQueueForward,
   SHIP_QUEUE_FORWARD_MAX_BUNDLE_BYTES,
   SHIP_QUEUE_FORWARD_PROTOCOL_VERSION,
