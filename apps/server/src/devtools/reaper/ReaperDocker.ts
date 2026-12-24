@@ -1,8 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Stale ephemeral Docker containers and networks, by allowlist and safety labels.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { createDockerCommandRunner } from "../fleet/LocalProcessInspect.ts";
 import { EMPTY_DOCKER_REAP_RULES, type DockerReapRules } from "./ReaperDockerPolicy.ts";
 import type { ReaperLog } from "./ReaperTypes.ts";
 
@@ -175,19 +176,13 @@ export type DockerRunner = (
   timeoutMs: number,
 ) => Promise<DockerRunResult | null>;
 
-const runDocker: DockerRunner = (args, timeoutMs) =>
-  new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      "docker",
-      [...args],
-      { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error && (error as NodeJS.ErrnoException).code === "ENOENT") resolve(null);
-        else
-          resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout });
-      },
-    );
-  });
+const runDockerCmd = createDockerCommandRunner({ homeDir: NodeOS.homedir() });
+
+const runDocker: DockerRunner = async (args, timeoutMs) => {
+  const res = await runDockerCmd(args, timeoutMs, 64 * 1024 * 1024);
+  if (res.errnoCode === "ENOENT") return null;
+  return { code: res.exitCode ?? (res.ok ? 0 : 1), stdout: res.stdout };
+};
 
 async function inspectAll(
   run: DockerRunner,

@@ -43,11 +43,21 @@ import {
 import {
   parseDockerPorts,
   parseDockerPsLines,
+  parseDockerStatsLines,
+  parseLsofListeners,
   parseSizeBytes,
   parseSsListeners,
 } from "./DockerPsParser.ts";
-import { devListenerServiceLabel, NativeServersScanner } from "./NativeServersScanner.ts";
+import { createDockerCommandRunner } from "./LocalProcessInspect.ts";
 import {
+  devListenerServiceLabel,
+  isDockerForwarderProc,
+  PROTECTED_APP_CMD_RE,
+} from "./DevListenerPolicy.ts";
+import { NativeServersScanner } from "./NativeServersScanner.ts";
+import {
+  isProtectedSessionProcess,
+  parseDarwinCommOutput,
   parseEtimeSeconds,
   parsePsOutput,
   NativeSessionsScanner,
@@ -245,9 +255,15 @@ describe("NativeHostSampler parsers and sampling", () => {
 describe("NativeServersScanner and NativeSessionsScanner parsers & self-protection", () => {
   it("parses Docker ps output, ports, sizes, ss listeners, and ps process rows", () => {
     expect(parseSizeBytes("256MiB")).toBe(256 * 1024 * 1024);
-    expect(parseDockerPorts("127.0.0.1:5432->5432/tcp, 0.0.0.0:3000->3000/tcp")).toEqual([
+    expect(
+      parseDockerPorts(
+        "127.0.0.1:5432->5432/tcp, 0.0.0.0:3000->3000/tcp, 192.168.1.187:8080->8080/tcp, [::1]:9090->9090/tcp, 999.0.0.1:7000->7000/tcp",
+      ),
+    ).toEqual([
       { port: 5432, to: 5432, proto: "http", url: "http://127.0.0.1:5432" },
       { port: 3000, to: 3000, proto: "http", url: "http://127.0.0.1:3000" },
+      { port: 8080, to: 8080, proto: "http", url: "http://192.168.1.187:8080" },
+      { port: 9090, to: 9090, proto: "http", url: "http://[::1]:9090" },
     ]);
 
     const rows = parseDockerPsLines(
@@ -1405,5 +1421,307 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
       fleet.close();
       NodeFS.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Fleet macOS, Linux, procmon, and container fixes", () => {
+  it("parses docker stats, macOS lsof listeners, and macOS ps comm paths with spaces", () => {
+    const stats = parseDockerStatsLines(
+      [
+        "abc123456789\t1.18%\t276MiB / 11.73GiB",
+        "def987654321\t12.44%\t1.5GiB / 15GiB",
+        "bad-row",
+      ].join("\n"),
+    );
+    expect(stats.get("abc123456789")).toEqual({ cpuPct: 1.2, memBytes: 276 * 1024 * 1024 });
+    expect(stats.get("def987654321")).toEqual({
+      cpuPct: 12.4,
+      memBytes: Math.round(1.5 * 1024 ** 3),
+    });
+    expect(stats.has("bad-row")).toBe(false);
+
+    const listeners = parseLsofListeners(
+      [
+        "p658",
+        "crapportd",
+        "f12",
+        "n*:49857",
+        "p26804",
+        "cT3 Code (Nightly)",
+        "f27",
+        "n*:3773",
+        "p27144",
+        "cpython3.12",
+        "f3",
+        "n127.0.0.1:8787",
+        "n[::1]:8787",
+        "f4",
+        "n127.0.0.1:80",
+      ].join("\n"),
+    );
+    expect(listeners).toEqual([
+      { port: 49857, pid: 658, procName: "rapportd" },
+      { port: 3773, pid: 26804, procName: "T3 Code (Nightly)" },
+      { port: 8787, pid: 27144, procName: "python3.12" },
+    ]);
+
+    const comms = parseDarwinCommOutput(
+      [
+        "  26804 /Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)",
+        "  53487 /Applications/OrbStack.app/Contents/Frameworks/OrbStack Helper.app/Contents/MacOS/OrbStack Helper",
+        "  42472 /Users/dev/.local/bin/node",
+      ].join("\n"),
+    );
+    expect(comms.get(26804)).toBe("T3 Code (Nightly)");
+    expect(comms.get(53487)).toBe("OrbStack Helper");
+    expect(comms.get(42472)).toBe("node");
+  });
+
+  it("falls back to macOS/user docker paths on ENOENT and stops at real errors", async () => {
+    const tried: string[] = [];
+    const runner = createDockerCommandRunner({
+      homeDir: "/Users/dev",
+      execFile: async (bin) => {
+        tried.push(bin);
+        if (bin === "/Users/dev/.local/bin/docker") {
+          return { ok: true, stdout: "ok\n", stderr: "", exitCode: 0 };
+        }
+        return { ok: false, stdout: "", stderr: "missing", exitCode: 1, errnoCode: "ENOENT" };
+      },
+    });
+    expect((await runner(["ps"], 1000)).ok).toBe(true);
+    expect(tried).toEqual([
+      "docker",
+      "/usr/local/bin/docker",
+      "/opt/homebrew/bin/docker",
+      "/Users/dev/.orbstack/bin/docker",
+      "/Users/dev/.local/bin/docker",
+    ]);
+
+    tried.length = 0;
+    expect((await runner(["stats"], 1000)).ok).toBe(true);
+    expect(tried).toEqual(["/Users/dev/.local/bin/docker"]);
+
+    const deniedTried: string[] = [];
+    const denied = createDockerCommandRunner({
+      homeDir: "/Users/dev",
+      execFile: async (bin) => {
+        deniedTried.push(bin);
+        return { ok: false, stdout: "", stderr: "permission denied", exitCode: 1 };
+      },
+    });
+    const res = await denied(["ps"], 1000);
+    expect(res.ok).toBe(false);
+    expect(deniedTried).toEqual(["docker"]);
+  });
+
+  it("keeps container stats populated across background scans and bounds slow peer stats waits", async () => {
+    let statsCalls = 0;
+    let failStats = false;
+    let fakeNow = 1_000_000;
+    const psLine =
+      "abc123456789\tapp-db-1\trunning\tUp 5 minutes\tpostgres:17\tapp\tdb\tfalse\t/work/app\t127.0.0.1:5432->5432/tcp\n";
+    const scanner = new NativeServersScanner("darwin", "/Users/dev", {
+      now: () => fakeNow,
+      peerStatsWaitMs: 50,
+      execFile: async (bin, args) => {
+        if (bin === "/bin/sh" && args[2] === "lsof") {
+          return {
+            ok: true,
+            stdout:
+              "p658\ncrapportd\nn*:49857\np26804\ncT3 Code (Nightly)\nn*:3773\np53487\ncOrbStack Helper\nn127.0.0.1:9100\np4001\ncvite\nn127.0.0.1:5173\n",
+            stderr: "",
+          };
+        }
+        if (args[0] === "ps") {
+          return { ok: true, stdout: psLine, stderr: "" };
+        }
+        if (args[0] === "stats") {
+          statsCalls += 1;
+          if (failStats) {
+            return { ok: false, stdout: "", stderr: "timed out", exitCode: 1 };
+          }
+          return {
+            ok: true,
+            stdout: "abc123456789\t2.5%\t256MiB / 8GiB\n",
+            stderr: "",
+          };
+        }
+        return { ok: false, stdout: "", stderr: "" };
+      },
+    });
+
+    const first = await scanner.scan({ includeStats: true, awaitStats: true });
+    expect(statsCalls).toBe(1);
+    const db = first.find((s) => s.id === "app/db");
+    expect(db).toMatchObject({
+      state: "up",
+      cpu_pct: 2.5,
+      mem_bytes: 256 * 1024 * 1024,
+    });
+    // OrbStack Helper is skipped on macOS even when its port is not in dockerPorts.
+    const dev = first.filter((s) => s.kind === "dev");
+    expect(dev).toEqual([
+      expect.objectContaining({
+        id: "dev:4001:5173",
+        service: "vite",
+        port: 5173,
+        can_stop: false,
+      }),
+    ]);
+
+    // Ensure peer-side ensureStatsIfNeeded stays within cache TTL without running another stats call.
+    await scanner.ensureStatsIfNeeded(true);
+    expect(statsCalls).toBe(1);
+
+    // M1: background scan (includeStats: false) at +30s keeps warm stats (< 45s) without blanking.
+    fakeNow += 30_000;
+    const bgScan = await scanner.scan({ includeStats: false });
+    expect(bgScan.find((s) => s.id === "app/db")).toMatchObject({
+      cpu_pct: 2.5,
+      mem_bytes: 256 * 1024 * 1024,
+    });
+    expect(statsCalls).toBe(1);
+
+    // Past max stale (+46s total): a failed refresh clears expired stats and sets retry backoff.
+    fakeNow += 16_000;
+    failStats = true;
+    const staleScan = await scanner.scan({ includeStats: true, awaitStats: true });
+    expect(statsCalls).toBe(2);
+    expect(staleScan.find((s) => s.id === "app/db")?.cpu_pct).toBeUndefined();
+    await scanner.ensureStatsIfNeeded(true);
+    expect(statsCalls).toBe(2);
+
+    // M2: a hung docker stats call returns after peerStatsWaitMs instead of stalling peer polls.
+    let hungStatsCalls = 0;
+    const hungScanner = new NativeServersScanner("darwin", "/Users/dev", {
+      now: () => fakeNow,
+      peerStatsWaitMs: 25,
+      execFile: async (bin, args) => {
+        if (bin === "/bin/sh" && args[2] === "lsof") {
+          return { ok: true, stdout: "", stderr: "" };
+        }
+        if (args[0] === "ps") {
+          return { ok: true, stdout: psLine, stderr: "" };
+        }
+        if (args[0] === "stats") {
+          hungStatsCalls += 1;
+          return new Promise(() => {});
+        }
+        return { ok: false, stdout: "", stderr: "" };
+      },
+    });
+    const hungResult = await hungScanner.scan({ includeStats: true, awaitStats: true });
+    expect(hungStatsCalls).toBe(1);
+    expect(hungResult.find((s) => s.id === "app/db")).toMatchObject({ state: "up" });
+  });
+
+  it("sanitizes peer server ports while preserving peer redaction", () => {
+    const node = sanitizePeerNodeState(
+      {
+        host: {
+          name: "peer-a",
+          platform: "linux",
+          uptime_s: 100,
+          cpus: 8,
+          cpu_hist: [10],
+          mem: { used: 1, total: 2 },
+          disks: [],
+          ts: "2026-12-24T00:00:00Z",
+        },
+        servers: [
+          {
+            id: "app/web",
+            project: "app",
+            service: "web",
+            kind: "compose",
+            state: "up",
+            port: 3000,
+            ports: [
+              { port: 3000, to: 8080, proto: "http", url: "https://evil.example" },
+              { port: 99999, proto: "http" },
+              { port: 5432, to: 5432, proto: "javascript" },
+            ],
+            container: "app-web-1",
+            image: "secret/img:1",
+            cwd: "/private/path",
+            url: "http://127.0.0.1:3000",
+          },
+        ],
+      },
+      { name: "peer-a", ssh: "peer-a" },
+    );
+    const srv = node?.servers?.[0];
+    expect(srv).toEqual({
+      id: "app/web",
+      project: "app",
+      service: "web",
+      kind: "compose",
+      state: "up",
+      port: 3000,
+      ports: [
+        { port: 3000, to: 8080, proto: "http" },
+        { port: 5432, to: 5432 },
+      ],
+    });
+  });
+
+  it("protects macOS nightly/MarsCode processes and keeps full space-containing names", () => {
+    expect(
+      isProtectedSessionProcess(
+        "T3 Code (Nightly) Helper (Renderer)",
+        "/Applications/T3 Code (Nightly).app/Contents/Frameworks/T3 Code (Nightly) Helper (Renderer).app/Contents/MacOS/T3 Code (Nightly) Helper (Renderer)",
+      ),
+    ).toBe(true);
+    expect(
+      isProtectedSessionProcess("MarsCode", "/Applications/MarsCode.app/Contents/MacOS/MarsCode"),
+    ).toBe(true);
+    expect(
+      isProtectedSessionProcess("vite", "node /Users/dev/Dev/marscode/node_modules/.bin/vite"),
+    ).toBe(false);
+    expect(
+      PROTECTED_APP_CMD_RE.test("node /data/Dev/marscode/wt/node_modules/vite/bin/vite.js"),
+    ).toBe(false);
+    expect(PROTECTED_APP_CMD_RE.test("/Applications/MarsCode.app/Contents/MacOS/MarsCode")).toBe(
+      true,
+    );
+    expect(
+      PROTECTED_APP_CMD_RE.test(
+        "/Applications/MarsCode (Nightly) Helper.app/Contents/MacOS/MarsCode (Nightly) Helper",
+      ),
+    ).toBe(true);
+    expect(isDockerForwarderProc("com.docker.backe")).toBe(true);
+    expect(isDockerForwarderProc("orbstack helper")).toBe(true);
+    expect(
+      parseDarwinCommOutput(
+        "100 /Applications/MarsCode.app/Contents/MacOS/MarsCode\n200 /Applications/T3 Code (Nightly).app/Contents/Frameworks/T3 Code (Nightly) Helper (Renderer).app/Contents/MacOS/T3 Code (Nightly) Helper (Renderer)\n",
+      ),
+    ).toEqual(
+      new Map([
+        [100, "MarsCode"],
+        [200, "T3 Code (Nightly) Helper (Renderer)"],
+      ]),
+    );
+    const node = parseRemoteProbeOutput(
+      "mac-box",
+      [
+        "---OS---",
+        "Darwin",
+        "---CPUS---",
+        "10",
+        "---DOCKER---",
+        "abc123456789\texp-pg-1\trunning\tUp 5 minutes\tpostgres:17\texp\tpg\tfalse\t/work/exp\t127.0.0.1:5432->5432/tcp",
+        "---DOCKER_STATS---",
+        "abc123456789\t1.5%\t276MiB / 11.73GiB",
+        "---CPU---",
+        "---END---",
+      ].join("\n"),
+      "mac-box",
+    );
+    expect(node.servers?.[0]).toMatchObject({
+      id: "exp/pg",
+      cpu_pct: 1.5,
+      mem_bytes: 276 * 1024 * 1024,
+    });
   });
 });

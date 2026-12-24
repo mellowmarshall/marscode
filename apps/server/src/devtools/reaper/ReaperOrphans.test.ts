@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { inAgentScope } from "../../process/agentScope.ts";
-import { readLinuxProcStartTicks } from "../fleet/NativeServersScanner.ts";
+import { readLinuxProcStartTicks } from "../fleet/LocalProcessInspect.ts";
 import {
   findOrphans,
   isDarwinOrphanCommand,

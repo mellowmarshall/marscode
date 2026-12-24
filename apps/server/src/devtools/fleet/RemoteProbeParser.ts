@@ -6,7 +6,7 @@ import type {
   FleetNodeState,
   FleetServerItem,
 } from "./FleetTypes.ts";
-import { parseDockerPsLines } from "./DockerPsParser.ts";
+import { parseDockerPsLines, parseDockerStatsLines } from "./DockerPsParser.ts";
 import { parseGpuLines, parseProcMeminfo, parseProcStat } from "./NativeHostSampler.ts";
 import { parseRemoteProcs, REMOTE_PROCS_PROBE } from "./RemoteProcsParser.ts";
 
@@ -36,7 +36,7 @@ if [ -n "$tmp" ]; then
   fi
 fi
 docker=
-for d in docker /usr/local/bin/docker /opt/homebrew/bin/docker "$HOME/.orbstack/bin/docker"; do
+for d in docker /usr/local/bin/docker /opt/homebrew/bin/docker "$HOME/.orbstack/bin/docker" "$HOME/.local/bin/docker"; do
   command -v "$d" >/dev/null 2>&1 && { docker=$d; break; }
 done
 if [ "$os" = Darwin ]; then
@@ -70,18 +70,30 @@ fi
 ${REMOTE_PROCS_PROBE}echo "---CPU---"; [ -z "$cpid" ] || { wait "$cpid" 2>/dev/null; cat "$tmp/cpu" 2>/dev/null; }
 echo "---DOCKER---"
 if [ -n "$docker" ]; then
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 4 "$docker" ps -a --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}' 2>/dev/null || true
-  elif command -v gtimeout >/dev/null 2>&1; then
-    gtimeout 4 "$docker" ps -a --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}' 2>/dev/null || true
-  else
-    "$docker" ps -a --format '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.oneoff"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}' 2>/dev/null &
-    dpid=$!
-    (trap 'kill "$spid" 2>/dev/null; exit 0' TERM; sleep 4 & spid=$!; wait "$spid" 2>/dev/null && kill "$dpid" 2>/dev/null) >/dev/null 2>&1 &
-    wpid=$!
-    wait "$dpid" 2>/dev/null || true
-    kill "$wpid" 2>/dev/null || true
-    wait "$wpid" 2>/dev/null || true
+  run_d4() {
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 4 "$@" 2>/dev/null || true
+    elif command -v gtimeout >/dev/null 2>&1; then
+      gtimeout 4 "$@" 2>/dev/null || true
+    else
+      "$@" 2>/dev/null &
+      dpid=$!
+      (trap 'kill "$spid" 2>/dev/null; exit 0' TERM; sleep 4 & spid=$!; wait "$spid" 2>/dev/null && kill "$dpid" 2>/dev/null) >/dev/null 2>&1 &
+      wpid=$!
+      wait "$dpid" 2>/dev/null || true
+      kill "$wpid" 2>/dev/null || true
+      wait "$wpid" 2>/dev/null || true
+    fi
+  }
+  ps_out=$(run_d4 "$docker" ps -a --format '{{.ID}}\\t{{.Names}}\\t{{.State}}\\t{{.Status}}\\t{{.Image}}\\t{{.Label "com.docker.compose.project"}}\\t{{.Label "com.docker.compose.service"}}\\t{{.Label "com.docker.compose.oneoff"}}\\t{{.Label "com.docker.compose.project.working_dir"}}\\t{{.Ports}}')
+  if [ -n "$ps_out" ]; then
+    printf '%s\\n' "$ps_out"
+    case "$ps_out" in
+      *"\trunning\t"*)
+        echo "---DOCKER_STATS---"
+        run_d4 "$docker" stats --no-stream --format '{{.ID}}\\t{{.CPUPerc}}\\t{{.MemUsage}}'
+        ;;
+    esac
   fi
 fi
 echo "---END---"
@@ -246,9 +258,10 @@ export function parseRemoteProbeOutput(
     : parseLinuxCpuDelta(sec.get("CPU") ?? "");
   const disks = parseDfDisks(sec.get("DISK") ?? "", isDarwin);
   const gpu: FleetGpuInfo | null = !isDarwin ? parseGpuLines(sec.get("GPU") ?? "") : null;
+  const dockerStats = parseDockerStatsLines(sec.get("DOCKER_STATS") ?? "");
   const servers: ReadonlyArray<FleetServerItem> = parseDockerPsLines(
     sec.get("DOCKER") ?? "",
-    new Map(),
+    dockerStats,
   );
 
   const powerRaw = sec.get("POWER") ?? "";

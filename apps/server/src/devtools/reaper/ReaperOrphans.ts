@@ -2,10 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 
 import { inAgentScope } from "../../process/agentScope.ts";
-import {
-  collectProtectedSelfPids,
-  readLinuxProcStartTicks,
-} from "../fleet/NativeServersScanner.ts";
+import { collectProtectedSelfPids, readLinuxProcStartTicks } from "../fleet/LocalProcessInspect.ts";
 import { parsePsOutput, runUserPs, type ParsedPsProcess } from "../fleet/NativeSessionsScanner.ts";
 
 const ORPHAN_MIN_AGE_S = 1_800;

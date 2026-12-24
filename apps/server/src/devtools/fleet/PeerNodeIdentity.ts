@@ -9,7 +9,10 @@ import type {
   FleetHostTelemetry,
   FleetNodeState,
   FleetServerItem,
+  FleetServerPort,
 } from "./FleetTypes.ts";
+
+const MAX_PEER_SERVER_PORTS = 32;
 
 const SAFE_PLATFORM_RE = /^[a-z0-9._-]{1,32}$/;
 const SAFE_SSH_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/;
@@ -277,6 +280,37 @@ export function sanitizePeerNodeState(
       const cpuPct = finiteNum(sr.cpu_pct);
       const memBytes = finiteNum(sr.mem_bytes);
       const uptimeS = finiteNum(sr.uptime_s);
+      const ports: FleetServerPort[] = [];
+      if (Array.isArray(sr.ports)) {
+        for (const p of sr.ports) {
+          if (ports.length >= MAX_PEER_SERVER_PORTS) break;
+          if (!p || typeof p !== "object") continue;
+          const pr = p as Record<string, unknown>;
+          const hostPort = finiteNum(pr.port);
+          if (
+            hostPort === undefined ||
+            !Number.isInteger(hostPort) ||
+            hostPort < 1 ||
+            hostPort > 65535
+          ) {
+            continue;
+          }
+          const targetPort = finiteNum(pr.to);
+          const validTo =
+            targetPort !== undefined &&
+            Number.isInteger(targetPort) &&
+            targetPort >= 1 &&
+            targetPort <= 65535
+              ? targetPort
+              : undefined;
+          const proto = pr.proto === "http" || pr.proto === "https" ? pr.proto : undefined;
+          ports.push({
+            port: hostPort,
+            ...(validTo !== undefined ? { to: validTo } : {}),
+            ...(proto ? { proto } : {}),
+          });
+        }
+      }
       servers.push({
         id: sr.id,
         ...(typeof sr.project === "string" ? { project: sr.project } : {}),
@@ -284,6 +318,7 @@ export function sanitizePeerNodeState(
         kind: typeof sr.kind === "string" ? sr.kind : "container",
         state: typeof sr.state === "string" ? sr.state : "up",
         ...(port !== undefined ? { port } : {}),
+        ...(ports.length > 0 ? { ports } : {}),
         ...(cpuPct !== undefined ? { cpu_pct: cpuPct } : {}),
         ...(memBytes !== undefined ? { mem_bytes: memBytes } : {}),
         ...(uptimeS !== undefined ? { uptime_s: uptimeS } : {}),
