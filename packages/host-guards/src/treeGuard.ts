@@ -129,6 +129,7 @@ function hasSanctionedDrillAncestor(
   sanctionedPaths: ReadonlyArray<string>,
   config: HostGuardsConfig,
   procFs: ProcFsReader,
+  startPid?: number,
 ): boolean {
   return hasVerifiedDrillAncestor({
     repo,
@@ -136,6 +137,7 @@ function hasSanctionedDrillAncestor(
     requireCleanMerged: false,
     config,
     procFs,
+    ...(startPid !== undefined ? { startPid } : {}),
   });
 }
 
@@ -168,6 +170,8 @@ function checkCiTurnContention(
   env: NodeJS.ProcessEnv,
   procFs: ProcFsReader,
   loadavgPath?: string,
+  runPid?: number,
+  shipQueueBin?: string,
 ): GuardVerdict {
   const loadSrc = loadavgPath || "/proc/loadavg";
   const loadRaw = procFs.readText(loadSrc);
@@ -186,11 +190,35 @@ function checkCiTurnContention(
   }
 
   const homeDir = canonicalHomeDir();
-  const candidates = [
-    NodePath.join(homeDir, ".local", "bin", "ship-queue"),
-    "/usr/local/bin/ship-queue",
-    "/usr/bin/ship-queue",
-  ];
+  const effectivePid = runPid;
+  if (effectivePid === undefined || !Number.isInteger(effectivePid) || effectivePid <= 1) {
+    return {
+      verdict: "deny",
+      noOwnerModal: true,
+      reason:
+        `tree-guard: refusing this ${kind} run: caller process could not be verified for CI-turn locking.\n` +
+        `  tree: ${repo.top} (${repo.headBranch ?? "DETACHED"})`,
+    };
+  }
+  if (procFs.hasProc()) {
+    const parentComm = readProcStat(effectivePid, procFs).comm.toLowerCase();
+    if (parentComm === "systemd") {
+      return {
+        verdict: "deny",
+        noOwnerModal: true,
+        reason:
+          `tree-guard: refusing this ${kind} run: orphaned caller (systemd) cannot hold the CI turn.\n` +
+          `  tree: ${repo.top} (${repo.headBranch ?? "DETACHED"})`,
+      };
+    }
+  }
+  const candidates = shipQueueBin
+    ? [shipQueueBin]
+    : [
+        NodePath.join(homeDir, ".local", "bin", "ship-queue"),
+        "/usr/local/bin/ship-queue",
+        "/usr/bin/ship-queue",
+      ];
   for (const bin of candidates) {
     try {
       const st = NodeFS.statSync(bin);
@@ -198,13 +226,14 @@ function checkCiTurnContention(
     } catch {
       continue;
     }
+    const childHome = shipQueueBin ? NodePath.dirname(shipQueueBin) : homeDir;
     const res = NodeChildProcess.spawnSync(bin, ["ci-busy"], {
       encoding: "utf8",
       timeout: 5_000,
       env: {
         PATH: "/usr/bin:/bin",
-        HOME: homeDir,
-        TREE_GUARD_RUN_PID: String(procFs.selfPid()),
+        HOME: childHome,
+        TREE_GUARD_RUN_PID: String(effectivePid),
         TREE_GUARD_RUN_REPO: repo.slug,
         SHIP_QUEUE_ROOT: config.queueRoot,
       },
@@ -231,8 +260,12 @@ export interface TreeGuardInput {
   readonly script?: string | undefined;
   readonly args?: ReadonlyArray<string> | undefined;
   readonly cwd: string;
+  readonly skipCaller?: boolean | undefined;
+  readonly runPid?: number | undefined;
   /** Programmatic loadavg file override for unit tests only. */
   readonly loadavgPath?: string | undefined;
+  /** Programmatic ship-queue binary override for unit tests only. */
+  readonly shipQueueBin?: string | undefined;
   /** Programmatic Unix-seconds clock override for unit tests only. */
   readonly nowSec?: number | undefined;
 }
@@ -289,11 +322,12 @@ export function decideTreeGuard(
   }
 
   // A live queue worker, verified remote CI slot job, or sanctioned ancestor drill passes untouched.
+  const drillStartPid = input.skipCaller === true ? (input.runPid ?? procFs.selfPid()) : undefined;
   if (
     isQueueWorkerInAncestry(config.queueRoot, undefined, procFs) ||
     hasActiveShipQueueWorkerAncestor(config, env, procFs) ||
     hasActiveRemoteCiSlotContext(repo, input.cwd, config, env, procFs, input.nowSec) ||
-    hasSanctionedDrillAncestor(repo, sanctioned, config, procFs)
+    hasSanctionedDrillAncestor(repo, sanctioned, config, procFs, drillStartPid)
   ) {
     return ALLOW_VERDICT;
   }
@@ -399,7 +433,16 @@ export function decideTreeGuard(
   }
 
   if (matchesSharedDbRun(kind, script, args, input.cwd, repo.top, sharedDbPatterns)) {
-    return checkCiTurnContention(repo, kind, config, env, procFs, input.loadavgPath);
+    return checkCiTurnContention(
+      repo,
+      kind,
+      config,
+      env,
+      procFs,
+      input.loadavgPath,
+      input.runPid,
+      input.shipQueueBin,
+    );
   }
   return ALLOW_VERDICT;
 }

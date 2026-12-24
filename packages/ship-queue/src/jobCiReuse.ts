@@ -62,6 +62,7 @@ export interface JobCiRecordInput extends JobCiReuseInput {
   readonly ranRemote: boolean;
   readonly output: string;
   readonly remoteProof?: RemotePassProof | undefined;
+  readonly allDeclaredSecretsSent?: boolean | undefined;
 }
 
 function sha256Hex(value: string | Uint8Array): string {
@@ -186,10 +187,6 @@ function manifestDigest(
   return { ok: false, reason: "ci-hosts.json is invalid" };
 }
 
-function hasLiveSecrets(decl: ShipDeclaration): boolean {
-  return decl.ciSecrets.length > 0 || decl.ciDoppler.length > 0;
-}
-
 function pruneCiPasses(dir: string, nowSec: number): void {
   if (!NodeFS.existsSync(dir)) return;
   let names: string[];
@@ -290,9 +287,6 @@ export async function reuseJobCiPass(input: JobCiReuseInput): Promise<boolean> {
     log(`ci-reuse: skipped (${why})`);
     return false;
   };
-  if (hasLiveSecrets(input.decl)) {
-    return skip("CI receives secrets or Doppler tokens");
-  }
   if (!HEX_RE.test(input.rev) || !HEX_RE.test(input.onto)) {
     return skip("invalid commit SHA");
   }
@@ -368,11 +362,13 @@ export async function reuseJobCiPass(input: JobCiReuseInput): Promise<boolean> {
 }
 
 export async function recordJobCiPass(input: JobCiRecordInput): Promise<void> {
-  if (hasLiveSecrets(input.decl)) return;
   const log = (text: string) => appendLog(input.deps.root, input.job.id, text);
   const refuse = (why: string) => {
     log(`ci-reuse: not recorded (${why})`);
   };
+  if (input.allDeclaredSecretsSent === false) {
+    return refuse("one or more declared secrets or Doppler tokens were not sent");
+  }
   if (!HEX_RE.test(input.rev) || !HEX_RE.test(input.onto)) {
     return refuse("invalid commit SHA");
   }

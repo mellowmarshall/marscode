@@ -11,15 +11,15 @@ export interface CleanupResult {
   /** Marker lines, in order; the last is always `CLEANED`. */
   readonly markers: ReadonlyArray<string>;
   readonly log: ReadonlyArray<string>;
-  /** `remote-verified` and the remote branch is still there: the job fails, merged, and nothing else went. */
+  /** Remote branch cleanup did not finish: with `remote-verified` local state stays; caller emits `REMOTE_BRANCH_LEFT` without failing the merged job. */
   readonly remoteLeft: boolean;
 }
 
 /**
  * Removes the merged job's remote branch, worktree, and local branch; LEFT_DIRTY and LEFT_AHEAD
- * keep both. With `ship_cleanup=remote-verified` a remote branch still there fails the job early
- * and leaves worktree/local branch intact; without it, local cleanup still runs and the job fails
- * `remote_branch_left` if the remote branch remains.
+ * keep both. With `ship_cleanup=remote-verified` a remote branch still there leaves worktree/local
+ * branch intact and returns `remoteLeft: true`; without it, local cleanup still runs and the caller
+ * logs a `REMOTE_BRANCH_LEFT` warning without failing the merged job.
  */
 export async function cleanupMergedJob(
   run: ProcessRunner,

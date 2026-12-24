@@ -28,9 +28,7 @@ export function remotePassProbeScriptFor(
     Boolean(options.includeResubmitCi) &&
     !decl.passStages.includes("ci") &&
     decl.ci.trim() !== "" &&
-    decl.ci.trim() !== "pre-push" &&
-    decl.ciSecrets.length === 0 &&
-    decl.ciDoppler.length === 0;
+    decl.ci.trim() !== "pre-push";
   if (!needsPassRecordProof && !needsResubmitCiProof) return undefined;
   if (needsPassRecordProof) {
     const loaded = loadCiHostsManifest({

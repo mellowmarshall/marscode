@@ -271,6 +271,7 @@ export async function runDeclaredSteps(
     const stepOutputs = new Map<string, string>();
     let remoteProof: RemotePassProof | undefined;
     let ranRemote = false;
+    let allDeclaredSecretsSent = true;
     const runSteps = async (
       steps: ReadonlyArray<CiStep>,
       remoteAllowed: boolean,
@@ -292,6 +293,7 @@ export async function runDeclaredSteps(
         for (const [name, out] of ci.outputs) stepOutputs.set(name, out);
         remoteProof = ci.remotePassProof;
         ranRemote = Boolean(ci.ranRemote);
+        allDeclaredSecretsSent = ci.allDeclaredSecretsSent !== false;
       }
       if (ci.kind === "wait") return { kind: "wait" };
       if (ci.kind === "cancelled") return { kind: "fail", reason: "cancelled" };
@@ -351,6 +353,7 @@ export async function runDeclaredSteps(
             ranRemote,
             output,
             remoteProof,
+            allDeclaredSecretsSent,
           });
         }
       }

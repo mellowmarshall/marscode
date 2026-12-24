@@ -405,6 +405,7 @@ export class NativeFleetService {
       githubAuditPath: this.githubAuditPath,
       nowMs,
       toolDrift: this.ciHosts.getToolDriftReport(new Date(nowMs).toISOString()),
+      nodes: this.getNodesMap(true),
     });
   }
 

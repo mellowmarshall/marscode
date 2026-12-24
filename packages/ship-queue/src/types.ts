@@ -127,6 +127,8 @@ export interface JobRecord {
   /** A root grant the job waits for on a CI host; `refuse-grant` refuses it. */
   readonly needs_root?: RootGrantRequest | null | undefined;
   readonly auto_deps?: boolean | undefined;
+  /** Set once the initial no-watcher grace period elapses so retries never wait again. */
+  readonly watcher_waived_at?: string | undefined;
 }
 
 export interface ProcessResult {

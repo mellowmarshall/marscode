@@ -22,7 +22,7 @@ export async function awaitWatcher(
   deps: ShipQueueDeps,
   job: JobRecord,
 ): Promise<"ended" | "blocked" | "go"> {
-  if (job.auto_deps || job.thread_id?.trim()) return "go";
+  if (job.auto_deps || job.thread_id?.trim() || job.watcher_waived_at) return "go";
   if (hasLiveWatcher(deps.root, job.id, deps.isProcessAlive)) {
     if (job.waiting_for === "watcher" && job.state !== "queued") {
       mark(deps.root, job.id, `WATCHER_BACK job=${job.id} at=${deps.clock.now()}`);
@@ -37,8 +37,17 @@ export async function awaitWatcher(
     return "blocked";
   }
   if (elapsedMs(job.waiting_since, now) >= deps.watcherWaitMs) {
-    failJob(deps.root, job.id, "no_watcher", deps.clock);
-    return "ended";
+    updateJob(deps.root, job.id, {
+      watcher_waived_at: now,
+      waiting_for: undefined,
+      waiting_since: undefined,
+    });
+    appendLog(
+      deps.root,
+      job.id,
+      `no watcher attached after ${Math.round(deps.watcherWaitMs / 1000)}s; continuing`,
+    );
+    return "go";
   }
   return "blocked";
 }
@@ -82,8 +91,12 @@ export async function finishMergedJob(
   if (cleanup.log.length > 0) appendLog(deps.root, job.id, cleanup.log.join("\n"));
   for (const line of cleanup.markers) mark(deps.root, job.id, line);
   if (cleanup.remoteLeft) {
-    failJob(deps.root, job.id, `remote_branch_left pr=${pr} (merged)`, deps.clock);
-    return "ended";
+    mark(deps.root, job.id, `REMOTE_BRANCH_LEFT pr=${pr} (merged)`);
+    appendLog(
+      deps.root,
+      job.id,
+      `warning: PR #${pr} is merged, but remote branch cleanup was incomplete; finishing as done`,
+    );
   }
   await runPostMergeSync(deps, requireJob(deps.root, job.id), pr, {
     onBeforeInteractiveDeploy,

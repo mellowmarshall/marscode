@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Push, pull request, review comment, and merge phases of a job: each records its exit as a marker.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Push, pull request, review comment, and merge phases of a job: each records its exit as a marker.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -117,6 +117,26 @@ export async function pushPhase(
   mark(deps.root, job.id, `PUSH_EXIT=${res.exitCode}`);
   if (res.exitCode !== 0) return { ok: false, reason: "push" };
   recordPush(deps.root, job.repo, job.branch, head);
+  let track = await git(deps.run, job.worktree, [
+    "branch",
+    `--set-upstream-to=${job.remote}/${job.branch}`,
+    job.branch,
+  ]);
+  for (let attempt = 1; attempt < 3 && track.exitCode !== 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, attempt * 100));
+    track = await git(deps.run, job.worktree, [
+      "branch",
+      `--set-upstream-to=${job.remote}/${job.branch}`,
+      job.branch,
+    ]);
+  }
+  if (track.exitCode !== 0) {
+    appendLog(
+      deps.root,
+      job.id,
+      `upstream tracking note: could not set ${job.branch} -> ${job.remote}/${job.branch}: ${track.stderr.trim()}`,
+    );
+  }
   return { ok: true, value: head };
 }
 

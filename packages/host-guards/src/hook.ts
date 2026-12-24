@@ -218,7 +218,13 @@ async function checkLineRecursive(
 
     // 5. Tree guard (gates & test runners)
     const treeVerdict = decideTreeGuard(
-      { kind: "auto", args: words, cwd },
+      {
+        kind: "auto",
+        args: words,
+        cwd,
+        runPid: procFs.selfPid(),
+        ...(runtime.shipQueueBin ? { shipQueueBin: runtime.shipQueueBin } : {}),
+      },
       runtime.config,
       segEnv,
       procFs,
