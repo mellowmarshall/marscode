@@ -13,7 +13,16 @@ import {
   requestDeployApproval,
 } from "@t3tools/guard-protocol/deploy-request";
 
+import { SHIP_QUEUE_FORWARD_PROTOCOL_VERSION } from "@t3tools/guard-protocol/ship-queue-forward";
+
 import { isParkedOnChallenge, requestChallengeOverride } from "./challengeGate.ts";
+import {
+  buildForwardResume,
+  buildForwardWatchOrCancel,
+  maybeForwardDeploy,
+  maybeForwardSubmit,
+  tryForwardDirectCommand,
+} from "./cliForward.ts";
 import { makeRemoteExceptionsSyncer } from "./ciExceptionsSync.ts";
 import { makeRemoteHostSyncChecker } from "./ciHostSync.ts";
 import { manifestCiPlacer } from "./ciPlacement.ts";
@@ -72,6 +81,14 @@ export interface CliOptions {
     | undefined;
   readonly quietMs?: number | undefined;
   readonly workTickMs?: number | undefined;
+  /** Explicit local forwarding socket path (tests). */
+  readonly forwardSocketPath?: string | undefined;
+  /** Allows `T3_SHIP_QUEUE_FORWARD_SOCKET` + test home override when `HOST_GUARDS_TEST=1` (tests). */
+  readonly allowForwardTestOverride?: boolean | undefined;
+  /** Explicit T3 state directory for fail-closed controllerPeerId lookup (tests). */
+  readonly t3StateDir?: string | undefined;
+  /** Optional abort signal for interrupting forwarded streaming commands. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 export function resolveQueueRoot(env: Readonly<Record<string, string | undefined>>): string {
@@ -135,7 +152,7 @@ function stageOf(logText: string): string {
   return stage;
 }
 
-function watcherBlock(id: string, bound: boolean): string {
+export function watcherBlock(id: string, bound: boolean): string {
   return [
     bound
       ? "The job is bound to your thread, so it runs without a watch: T3 tells your thread when the owner decides, when it is CHALLENGED, and when the job ends. To follow it anyway:"
@@ -150,7 +167,7 @@ function watcherBlock(id: string, bound: boolean): string {
   ].join("\n");
 }
 
-function parseResumeArgs(args: ReadonlyArray<string>): {
+export function parseResumeArgs(args: ReadonlyArray<string>): {
   readonly id: string;
   readonly reason: string;
 } {
@@ -172,14 +189,14 @@ function parseResumeArgs(args: ReadonlyArray<string>): {
   return { id, reason };
 }
 
-function heldChallengeJobIds(root: string): string[] {
+export function heldChallengeJobIds(root: string): string[] {
   return listJobIds(root, { open: true }).filter((jobId) => {
     const job = readJob(root, jobId);
     return job !== null && !isEnded(job) && isParkedOnChallenge(job);
   });
 }
 
-function watchJobWithWorker(
+export function watchJobWithWorker(
   deps: ShipQueueDeps,
   io: CliIo,
   id: string,
@@ -216,16 +233,16 @@ function watchJobWithWorker(
     clock: deps.clock,
     quietMs: options.quietMs ?? QUIET_MS,
     write: (line) => io.stdout(`${line}\n`),
-    waitForChange: (options.waitForChange ?? ((r, j) => fileChangeWaiter(r, j, WATCH_POLL_MS)))(
-      root,
-      id,
-    ),
+    waitForChange: (
+      options.waitForChange ?? ((r, j) => fileChangeWaiter(r, j, WATCH_POLL_MS, options.signal))
+    )(root, id),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 }
 
 const DEFAULT_STATUS_LIMIT = 100;
 
-function parseStatusArgs(args: ReadonlyArray<string>):
+export function parseStatusArgs(args: ReadonlyArray<string>):
   | {
       readonly ok: true;
       readonly json: boolean;
@@ -261,7 +278,7 @@ function parseStatusArgs(args: ReadonlyArray<string>):
   return { ok: true, json, all, limit, ids };
 }
 
-function runStatus(deps: ShipQueueDeps, io: CliIo, args: ReadonlyArray<string>): number {
+export function runStatus(deps: ShipQueueDeps, io: CliIo, args: ReadonlyArray<string>): number {
   const parsed = parseStatusArgs(args);
   if (!parsed.ok) {
     io.stderr(`ship-queue: ${parsed.error}\n`);
@@ -343,6 +360,9 @@ export async function runShipQueueCli(
     return 0;
   }
   if (sub === "submit") {
+    const identifyThread = options.identifyThread ?? (() => verifiedSubmitterThread(io.env));
+    const forwarded = await maybeForwardSubmit({ rest, usage, deps, io, options, identifyThread });
+    if (forwarded !== null) return forwarded;
     return runSubmitCli({
       root,
       rest,
@@ -350,13 +370,18 @@ export async function runShipQueueCli(
       deps,
       io,
       options,
-      identifyThread: options.identifyThread ?? (() => verifiedSubmitterThread(io.env)),
+      identifyThread,
       startWorker,
       watcherBlock,
     });
   }
   if (sub === "watch" || sub === "cancel") {
     const id = rest[0] ?? "";
+    const forwardReq = buildForwardWatchOrCancel(sub, id);
+    if (forwardReq) {
+      const forwarded = await tryForwardDirectCommand(forwardReq, io, options);
+      if (forwarded !== null) return forwarded;
+    }
     if (!isJobId(id) || !readJob(root, id)) {
       io.stderr(`ship-queue: no such job: ${id} in ${root}\n`);
       return 64;
@@ -378,6 +403,11 @@ export async function runShipQueueCli(
       }
       return 64;
     }
+    const forwardReq = buildForwardResume(sub, id, reason);
+    if (forwardReq) {
+      const forwarded = await tryForwardDirectCommand(forwardReq, io, options);
+      if (forwarded !== null) return forwarded;
+    }
     const res = requestChallengeOverride(root, id, reason, deps.clock);
     if (!res.ok) {
       io.stderr(`${res.message}\n`);
@@ -387,7 +417,31 @@ export async function runShipQueueCli(
     startWorker(root, id);
     return watchJobWithWorker(deps, io, id, options, startWorker, deps.clock.now());
   }
-  if (sub === "status") return runStatus(deps, io, rest);
+  if (sub === "status") {
+    const parsed = parseStatusArgs(rest);
+    if (!parsed.ok) {
+      io.stderr(`ship-queue: ${parsed.error}\n`);
+      return 64;
+    }
+    const forwarded = await tryForwardDirectCommand(
+      {
+        v: SHIP_QUEUE_FORWARD_PROTOCOL_VERSION,
+        op: "status",
+        json: parsed.json,
+        all: parsed.all,
+        limit: parsed.limit,
+        ids: parsed.ids,
+      },
+      io,
+      options,
+    );
+    if (forwarded !== null) return forwarded;
+    return runStatus(deps, io, rest);
+  }
+  if (sub === "deploy") {
+    const forwarded = await maybeForwardDeploy({ rest, deps, io, options });
+    if (forwarded !== null) return forwarded;
+  }
   if (sub === "work") return runWork(deps, io, rest.includes("--once"), options.workTickMs);
   if (sub === "hosts") return runHostsSubcommand(root, rest, io);
   if (sub === "deps") return runDepsSubcommand(root, rest, io);

@@ -74,6 +74,10 @@
       "types": "./src/dopplerBroker.ts",
       "import": "./src/dopplerBroker.ts"
     },
+    "./gitQueries": {
+      "types": "./src/gitQueries.ts",
+      "import": "./src/gitQueries.ts"
+    },
     "./houseGate": {
       "types": "./src/houseGate.ts",
       "import": "./src/houseGate.ts"
@@ -101,6 +105,10 @@
     "./pins": {
       "types": "./src/pins.ts",
       "import": "./src/pins.ts"
+    },
+    "./preflightChecks": {
+      "types": "./src/preflightChecks.ts",
+      "import": "./src/preflightChecks.ts"
     },
     "./policyReload": {
       "types": "./src/policyReload.ts",
@@ -165,6 +173,10 @@
     "./worker": {
       "types": "./src/worker.ts",
       "import": "./src/worker.ts"
+    },
+    "./workerLauncher": {
+      "types": "./src/workerLauncher.ts",
+      "import": "./src/workerLauncher.ts"
     },
     "./workerVersion": {
       "types": "./src/workerVersion.ts",

@@ -58,6 +58,10 @@
       "types": "./src/redaction.ts",
       "import": "./src/redaction.ts"
     },
+    "./ship-queue-forward": {
+      "types": "./src/shipQueueForward.ts",
+      "import": "./src/shipQueueForward.ts"
+    },
     "./root-provision-request": {
       "types": "./src/rootProvisionRequest.ts",
       "import": "./src/rootProvisionRequest.ts"

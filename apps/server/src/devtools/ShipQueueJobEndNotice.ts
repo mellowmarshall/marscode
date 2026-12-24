@@ -238,7 +238,7 @@ export function makeShipQueueJobEndNotices(input: {
         armed.add(id);
         continue;
       }
-      if (job === null || isSystemSentinelThread(job.thread_id)) {
+      if (job === null || isSystemSentinelThread(job.thread_id) || job.origin_environment_id) {
         armed.delete(id);
         attempts.delete(id);
         challengeAttempts.delete(id);

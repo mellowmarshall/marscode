@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId } from "./baseSchemas.ts";
+
 const PLUGIN_IDS = ["cerno", "playbook", "shipQueue", "hostGuards", "mrp"] as const;
 export const PluginId = Schema.Literals(PLUGIN_IDS);
 export type PluginId = typeof PluginId.Type;
@@ -33,6 +35,7 @@ const DEFAULT_PLAYBOOK_PLUGIN_SETTINGS: PlaybookPluginSettings = Schema.decodeSy
 
 export const ShipQueuePluginSettings = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  controllerPeerId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
 });
 export type ShipQueuePluginSettings = typeof ShipQueuePluginSettings.Type;
 const DEFAULT_SHIP_QUEUE_PLUGIN_SETTINGS: ShipQueuePluginSettings = Schema.decodeSync(
@@ -94,6 +97,7 @@ export const PluginsSettingsPatch = Schema.Struct({
   shipQueue: Schema.optionalKey(
     Schema.Struct({
       enabled: Schema.optionalKey(Schema.Boolean),
+      controllerPeerId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
     }),
   ),
   hostGuards: Schema.optionalKey(

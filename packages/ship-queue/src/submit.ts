@@ -67,6 +67,10 @@ export interface SubmitInput {
    * every `ship-queue submit` presents a review log; an engine caller that omits it skips the gate.
    */
   readonly review?: SubmitReviewInput | undefined;
+  /** Pre-resolved review log supplied by a trusted server receiver for a PeerLink-forwarded submit. */
+  readonly resolvedReview?: ReviewLog | undefined;
+  /** Originating peer environment ID for a PeerLink-forwarded submit. */
+  readonly originEnvironmentId?: string | undefined;
   readonly autoDeps?: boolean | undefined;
 }
 
@@ -311,7 +315,9 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
   if (!checked.ok) return checked;
   const { repo, primary, worktree, remote, baseBranch, headSha, decl, challenged } = checked.value;
   let review: ReviewLog | null = null;
-  if (input.review) {
+  if (input.resolvedReview) {
+    review = input.resolvedReview;
+  } else if (input.review) {
     const headTime =
       (await gitOut(deps.run, worktree, ["show", "-s", "--format=%cI", headSha])) ?? "";
     const found = findReviewLog({
@@ -371,6 +377,9 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
             ? { has_post_merge: true }
             : {}),
           ...(input.identity.thread?.trim() ? { thread_id: input.identity.thread.trim() } : {}),
+          ...(input.originEnvironmentId?.trim()
+            ? { origin_environment_id: input.originEnvironmentId.trim() }
+            : {}),
           ...reviewFields,
           ...(pinnedVersion
             ? { worker_version: pinnedVersion.version, worker_entry: pinnedVersion.entryPath }
