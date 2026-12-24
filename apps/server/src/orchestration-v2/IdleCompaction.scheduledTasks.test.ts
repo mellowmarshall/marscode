@@ -1,11 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  CheckpointId,
-  DEFAULT_SERVER_SETTINGS,
-  EventId,
-  type OrchestrationV2ThreadProjection,
-  ScheduledTaskId,
-} from "@t3tools/contracts";
+import { CheckpointId, EventId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -29,6 +25,7 @@ import * as IdleCompactionService from "./IdleCompactionService.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 
 describe("IdleCompactionService scheduled tasks", () => {
   it.effect.each([
@@ -118,6 +115,9 @@ describe("IdleCompactionService scheduled tasks", () => {
         }),
         Layer.mock(BackgroundCompactions)({
           settled: () => Effect.succeed(false),
+        }),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+          get: () => Effect.succeedNone,
         }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({
           findSettled: () =>

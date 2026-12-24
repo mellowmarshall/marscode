@@ -11,9 +11,9 @@ import {
   AuthDiagnosticsReadScope,
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
-  PeerLinkError,
   type AuthEnvironmentScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -22,7 +22,7 @@ import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { HttpRouter } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";

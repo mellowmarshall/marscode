@@ -1,4 +1,4 @@
-import { CommandId, MessageId } from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import { cancelRequested, isEnded, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Effect from "effect/Effect";

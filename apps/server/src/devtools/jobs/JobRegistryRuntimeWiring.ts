@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Effect runtime service adapters supplying JobRegistry.layer.
 import * as NodeCrypto from "node:crypto";
 
-import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

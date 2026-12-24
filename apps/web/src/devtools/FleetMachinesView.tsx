@@ -1,6 +1,6 @@
 /** Main `Machines` cockpit inside Fleet Console (host telemetry, host load, localhosts). */
 import { useEffect, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 

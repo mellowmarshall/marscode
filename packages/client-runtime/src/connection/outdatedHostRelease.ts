@@ -1,4 +1,6 @@
-import { type EnvironmentId, type ServerNpmReleaseInput, WS_METHODS } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ServerNpmReleaseInput } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 
 import { reachOutdatedHost } from "./outdatedHostUpdate.ts";

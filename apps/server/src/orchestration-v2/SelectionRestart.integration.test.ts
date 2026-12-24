@@ -5,21 +5,22 @@ import {
   CommandId,
   EventId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2ProviderCapabilities,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ProviderSession,
-  type OrchestrationV2ProviderThread,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   type RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ProviderCapabilities,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -29,7 +30,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -633,7 +634,7 @@ it.live.each(["pooled", "exclusive"] as const)(
             Stream.runDrain,
             Effect.forkScoped,
           );
-        yield* orchestrator.dispatch({
+        const firstDispatch = yield* orchestrator.dispatch({
           type: "message.dispatch",
           createdBy: "user",
           creationSource: "web",
@@ -645,6 +646,10 @@ it.live.each(["pooled", "exclusive"] as const)(
           modelSelection: initialSelection,
           dispatchMode: { type: "start_immediately" },
         });
+        const firstRunId = firstDispatch.storedEvents.flatMap((entry) =>
+          entry.event.type === "run.created" ? [entry.event.payload.id] : [],
+        )[0];
+        assert.isDefined(firstRunId);
         yield* Fiber.join(running);
         yield* worker.drain();
 
@@ -691,7 +696,7 @@ it.live.each(["pooled", "exclusive"] as const)(
           worktreePath: handoffCwd,
           continuation: {
             messageId: MessageId.make("message:workspace-handoff:continuation"),
-            text: "continue in the worktree",
+            resumeRunId: firstRunId!,
           },
         });
         // The detach can settle the run at once, so its follow-up must exist in the same commit.
@@ -727,7 +732,7 @@ it.live.each(["pooled", "exclusive"] as const)(
         // regression: #39410 the handoff's tool call stayed running after its session closed.
         assert.equal(
           projection.turnItems.find((item) => item.id === handoffToolId)?.status,
-          "interrupted",
+          "completed",
         );
       }
       assert.deepEqual(

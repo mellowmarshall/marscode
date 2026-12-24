@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { compactMenuBranchLabel } from "./ThreadGitControls.logic";
+import { compactBranchLabel as compactMenuBranchLabel } from "@t3tools/client-runtime/checkout-branch";
 
 it("keeps emoji whole at both cuts of a long branch name", () => {
   expect(compactMenuBranchLabel("feature/😀-long-branch-name-😀-for-me")).toBe("feature/…-for-me");

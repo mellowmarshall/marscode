@@ -1,4 +1,4 @@
-import type { PreviewAnnotationPoint, PreviewAnnotationRect } from "@t3tools/contracts";
+import type { PreviewAnnotationPoint, PreviewAnnotationRect } from "@t3tools/contracts/ipc";
 
 import { createCanvas, readImageColorSpace } from "../../lib/imageCanvas";
 import { encodeCanvas } from "../../lib/imageCompression";

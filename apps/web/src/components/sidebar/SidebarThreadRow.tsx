@@ -1,7 +1,7 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { memo } from "react";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";

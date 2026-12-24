@@ -6,7 +6,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import type { ThreadPendingApprovalOption } from "@t3tools/client-runtime/state/thread-requests";
 import { type LegendListRef } from "@legendapp/list/react";
 import * as DateTime from "effect/DateTime";

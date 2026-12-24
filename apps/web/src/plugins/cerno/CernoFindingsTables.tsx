@@ -1,4 +1,4 @@
-import type { TimestampFormat } from "@t3tools/contracts";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { T, useGT } from "gt-react";
 import { SearchXIcon, ShieldAlertIcon } from "lucide-react";
 

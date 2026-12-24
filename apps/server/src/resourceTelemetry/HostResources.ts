@@ -1,19 +1,17 @@
 import { HostSystemProbes, type HostCpuSample } from "./HostSystemProbes.ts";
 
 export { HostSystemProbes };
-import type {
-  HostGpuSnapshot,
-  HostPressure,
-  HostPressureAgent,
-  HostPressureSevereSince,
-  HostResourcesSnapshot,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  type HostGpuSnapshot,
+  type HostPressure,
+  type HostPressureAgent,
+  type HostPressureSevereSince,
+  type HostResourcesSnapshot,
   CALM_HOST_PRESSURE,
   HOST_PRESSURE_KINDS,
   hostPressureRanking,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
 import * as AgentScope from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cache from "effect/Cache";
@@ -26,7 +24,8 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
   CALM,

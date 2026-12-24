@@ -1,8 +1,6 @@
-import {
-  type OrchestrationProjectShell,
-  type OrchestrationV2ThreadShell,
-  SourceControlProviderKind,
-} from "@t3tools/contracts";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
   displayPath,
   formatFinding,

@@ -76,14 +76,11 @@ export function SidebarThreadRowCompact({
         // A dragged row sits at the depth the drop gives it.
         (props.dragInGroup ?? outline) && "ps-5",
         outline && "relative",
-        // A thread dragged on its own can land in another group, so it drops its tint.
-        outline &&
-          props.groupTint &&
-          props.dragInGroup == null &&
+        state.groupTint &&
           cn(
             "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
             props.lastInGroup && "before:rounded-b-md",
-            projectIconTintClassName(props.groupTint),
+            projectIconTintClassName(state.groupTint),
           ),
       )}
     >

@@ -1,6 +1,6 @@
 /** Local approval and secret-prompt frequency & outcome diagnostics in Settings -> Security (#57). */
 import { useEffect, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, Var, useGT } from "gt-react";
 
 import { fetchDevtoolsJson } from "./devtoolsClient";

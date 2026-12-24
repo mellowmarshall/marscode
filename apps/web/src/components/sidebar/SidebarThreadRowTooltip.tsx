@@ -7,7 +7,8 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import {
   ArrowRightLeftIcon,

@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { DesktopStartupStatus } from "@t3tools/contracts";
+import type { DesktopStartupStatus } from "@t3tools/contracts/ipc";
 import {
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,

@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource as m, msg, useGT, plural, part } from "gt-react";
 import { KeyRoundIcon, XIcon } from "lucide-react";
 import { memo, useEffect, useState } from "react";

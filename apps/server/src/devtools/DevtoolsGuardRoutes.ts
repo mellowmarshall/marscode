@@ -1,13 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Extracts registered repo basenames for exception toggles.
 import * as NodePath from "node:path";
 
-import type { AuthEnvironmentScope } from "@t3tools/contracts";
+import type { AuthEnvironmentScope } from "@t3tools/contracts/auth";
 import { normalizeExceptions, PLAYBOOK_EXCEPTION_SECTIONS } from "@t3tools/playbook/bypass";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import type { HttpServerRequest, HttpServerResponse } from "effect/http";
+import type * as HttpServerRequest from "effect/http/HttpServerRequest";
+import type * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SecurityModalEvents from "../persistence/SecurityModalEvents.ts";

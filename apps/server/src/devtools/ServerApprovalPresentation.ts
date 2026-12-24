@@ -1,10 +1,10 @@
-import {
-  RuntimeRequestId,
-  SERVER_APPROVAL_REQUEST_ID_PREFIX,
-  type ProviderApprovalDecision,
-  type ProviderApprovalOption,
-  type ProviderRequestKind,
-} from "@t3tools/contracts";
+import { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import { SERVER_APPROVAL_REQUEST_ID_PREFIX } from "@t3tools/contracts/orchestrationV2";
+import type {
+  ProviderApprovalDecision,
+  ProviderApprovalOption,
+  ProviderRequestKind,
+} from "@t3tools/contracts/providerPolicy";
 import type { DeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import type { GuardRootProvisionSource } from "@t3tools/guard-protocol/root-provision-request";

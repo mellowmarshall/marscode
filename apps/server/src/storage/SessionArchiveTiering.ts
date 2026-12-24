@@ -3,7 +3,10 @@ import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import type { SessionArchiveSettings, StorageCleanupReportEntry } from "@t3tools/contracts";
+import type {
+  SessionArchiveSettings,
+  StorageCleanupReportEntry,
+} from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 
 import {

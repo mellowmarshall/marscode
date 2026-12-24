@@ -2,7 +2,7 @@
  * Matches Fleet Console hosts to linked T3 environments and to the jobs those
  * environments report, with the same host-name rules as the server prober.
  */
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import type { MergedFleetHost } from "./devdeckTypes";
 import { readCachedCapabilities } from "./devtoolsStreams";

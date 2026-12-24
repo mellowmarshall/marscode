@@ -1,14 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
-import type {
-  EnvironmentId,
-  ProviderApprovalDecision,
-  RuntimeRequestId,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import * as Exit from "effect/Exit";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";

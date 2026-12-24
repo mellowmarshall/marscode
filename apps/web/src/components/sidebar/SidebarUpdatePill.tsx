@@ -1,13 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedUpdatesDenial } from "@t3tools/client-runtime/contract-labels";
-import { type DesktopBridge, type DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { getMessages, msg, useGT, useMessages } from "gt-react";
 import { type ReactNode, useRef, useState } from "react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
-import { ensureLocalApi } from "../../localApi";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -37,6 +37,7 @@ import {
   shouldUseSidebarUpdateReleaseNotesPopover,
 } from "./SidebarUpdatePill.logic";
 import { ManualUpdateNotice } from "./SidebarUpdateManualNotice";
+import { SidebarUpdateReleaseNotes } from "./SidebarUpdateReleaseNotes";
 import { SidebarUpdateReleaseNotesButton } from "./SidebarUpdateReleaseNotesButton";
 import { SidebarUpdateCapsule } from "./SidebarUpdateCapsule";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog";
@@ -111,9 +112,17 @@ export async function confirmAndInstallLocalUpdate(
   if (!version) return;
   const m = await getMessages();
   try {
-    const confirmed = await ensureLocalApi().dialogs.confirm(
+    const confirmed = await requestConfirmDialog(
       getDesktopUpdateInstallConfirmationMessage(state, m),
-      { initialFocus: "confirm" },
+      {
+        initialFocus: "confirm",
+        details:
+          state.releaseNotes.length > 0 ? (
+            <section aria-label={m(msg("Update release notes"))} className="border-t pt-3">
+              <SidebarUpdateReleaseNotes embedded shell={bridge} state={state} />
+            </section>
+          ) : null,
+      },
     );
     if (!confirmed) return;
   } catch (error) {
@@ -142,6 +151,7 @@ function SidebarUpdateControl() {
   const desktopDialogCheckInFlightRef = useRef(false);
   const isCheckingProviders = providerCheck === "button";
   const [isConfirmingEverything, setIsConfirmingEverything] = useState(false);
+  const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
   const [checkAnimationKey, setCheckAnimationKey] = useState(0);
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
@@ -226,6 +236,8 @@ function SidebarUpdateControl() {
     if (isInteractionDisabled) return;
 
     if (confirmsEverything) {
+      // A screen reader's press can move focus to the dialog without Base UI closing the popover.
+      setReleaseNotesOpen(false);
       setIsConfirmingEverything(true);
       const seq = dialogCheckSeqRef.current + 1;
       dialogCheckSeqRef.current = seq;
@@ -269,6 +281,7 @@ function SidebarUpdateControl() {
     }
 
     if (action === "install") {
+      setReleaseNotesOpen(false);
       void confirmAndInstallLocalUpdate(bridge, state).finally(() => setIsActionPending(false));
       return;
     }
@@ -364,6 +377,11 @@ function SidebarUpdateControl() {
           ? [gt`Update T3 Code to ${{ version: manualVersion }} manually on this machine.`]
           : []
       }
+      releaseNotes={
+        localUpdateVersion !== null && state && state.releaseNotes.length > 0 ? (
+          <SidebarUpdateReleaseNotes embedded shell={window.desktopBridge} state={state} />
+        ) : null
+      }
       restarts={everything.restarts}
       confirmDisabled={isDesktopDialogChecking || state?.status === "checking"}
       checking={
@@ -446,6 +464,8 @@ function SidebarUpdateControl() {
             showUpdateDetails={showUpdateDetails}
             showUpdateIconState={showUpdateIconState}
             showReleaseNotesPopover={showReleaseNotesPopover}
+            releaseNotesOpen={releaseNotesOpen}
+            onReleaseNotesOpenChange={setReleaseNotesOpen}
             onClick={handleAction}
           />
         </SidebarMenuItem>

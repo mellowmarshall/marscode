@@ -1,4 +1,4 @@
-import type { PreviewStreamHostSetup } from "@t3tools/contracts";
+import type { PreviewStreamHostSetup } from "@t3tools/contracts/preview";
 
 import { withDeviceHubQuery } from "../device/hubAccess.ts";
 import type {

@@ -8,24 +8,27 @@ import {
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
   type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
+import {
   EventId,
   MessageId,
   NonNegativeInt,
   PositiveInt,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
-  type OrchestrationV2CommandOutputFrame,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2Run,
-  type OrchestrationV2ThreadShellSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2CommandOutputFrame,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2Run,
+  OrchestrationV2ThreadShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
@@ -40,7 +43,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
-import { HttpServerRequest } from "effect/http";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";

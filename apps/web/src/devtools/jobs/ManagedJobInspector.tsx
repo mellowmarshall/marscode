@@ -4,7 +4,7 @@
  * followed by plottable time-series charts, compact KPIs, steps, and artifacts.
  */
 import { useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, Var, useGT } from "gt-react";
 import {
   AlertTriangleIcon,

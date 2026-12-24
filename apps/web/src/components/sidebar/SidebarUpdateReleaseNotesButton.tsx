@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { useGT } from "gt-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -22,6 +22,8 @@ interface SidebarUpdateReleaseNotesButtonProps {
   readonly showUpdateDetails: boolean;
   readonly showUpdateIconState: boolean;
   readonly showReleaseNotesPopover: boolean;
+  readonly releaseNotesOpen: boolean;
+  readonly onReleaseNotesOpenChange: (open: boolean) => void;
   readonly onClick: () => void;
 }
 
@@ -35,6 +37,8 @@ export function SidebarUpdateReleaseNotesButton({
   showUpdateDetails,
   showUpdateIconState,
   showReleaseNotesPopover,
+  releaseNotesOpen,
+  onReleaseNotesOpenChange,
   onClick,
 }: SidebarUpdateReleaseNotesButtonProps) {
   const gt = useGT();
@@ -42,12 +46,11 @@ export function SidebarUpdateReleaseNotesButton({
   const suppressReleaseNotesFocusOpen = useRef(false);
   const releaseNotesPopupRef = useRef<HTMLDivElement>(null);
   const releaseNotesTriggerId = useId();
-  const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
   const [releaseNotesTriggerFocusVisible, setReleaseNotesTriggerFocusVisible] = useState(false);
   const [releaseNotesShownBefore, setReleaseNotesShownBefore] = useState(showReleaseNotesPopover);
   if (releaseNotesShownBefore !== showReleaseNotesPopover) {
     setReleaseNotesShownBefore(showReleaseNotesPopover);
-    setReleaseNotesOpen(showReleaseNotesPopover && releaseNotesTriggerFocusVisible);
+    onReleaseNotesOpenChange(showReleaseNotesPopover && releaseNotesTriggerFocusVisible);
   }
 
   const updateButton = (
@@ -110,7 +113,7 @@ export function SidebarUpdateReleaseNotesButton({
           return;
         }
         handleSidebarUpdateReleaseNotesPopoverOpenChange(open, details);
-        if (!details.isCanceled) setReleaseNotesOpen(open);
+        if (!details.isCanceled) onReleaseNotesOpenChange(open);
       }}
     >
       <Tooltip disabled={showReleaseNotesPopover}>

@@ -1,9 +1,8 @@
-import {
-  CommandId,
-  ThreadId,
-  type OrchestrationV2AppThread,
-  type ShipQueueThreadHold,
-} from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  ShipQueueThreadHold,
+} from "@t3tools/contracts/orchestrationV2";
 import { isEnded, listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

@@ -1,8 +1,5 @@
-import {
-  type TerminalAttachStreamEvent,
-  type TerminalSummary,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { TerminalAttachStreamEvent, TerminalSummary } from "@t3tools/contracts/terminal";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";

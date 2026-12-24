@@ -1,4 +1,4 @@
-import type { ProviderAuthState, ProviderInstallState } from "@t3tools/contracts";
+import type { ProviderAuthState, ProviderInstallState } from "@t3tools/contracts/providerSetup";
 import { msg, T, useGT } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";

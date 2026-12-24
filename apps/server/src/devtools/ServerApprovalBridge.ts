@@ -1,10 +1,6 @@
-import {
-  CommandId,
-  SERVER_APPROVAL_REQUEST_ID_PREFIX,
-  type ProviderApprovalDecision,
-  type RuntimeRequestId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { SERVER_APPROVAL_REQUEST_ID_PREFIX } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { GuardBrokerEvent, PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import * as Clock from "effect/Clock";

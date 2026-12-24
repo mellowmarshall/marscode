@@ -2,26 +2,31 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import type {
+  McpServerProjectOverrides,
+  OrchestratorMcpTaskRole,
+  ThreadToolOverrides,
+} from "@t3tools/contracts/agentTools";
 import {
   EnvironmentId,
   EventId,
-  type ModelSelection,
+  ProjectId,
+  ThreadId,
+  type ProviderSessionId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
-  type OrchestratorMcpTaskRole,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ProviderSessionId,
-  ThreadId,
-  ServerSettingsError,
-  type ThreadToolOverrides,
-  type McpServerProjectOverrides,
   missingWorkspaceMessage,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  ServerSettingsError,
   type ServerSettings as ServerSettingsType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -34,8 +39,8 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
-import { HttpServer } from "effect/http";
+import * as TestClock from "effect/testing/TestClock";
+import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { applyOrchestrationV2ProjectionEvent } from "../../../../packages/client-runtime/src/state/orchestrationV2Projection.ts";
@@ -49,6 +54,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as AgentMcpServers from "../mcp/AgentMcpServers.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -1609,6 +1615,53 @@ it.effect.each<{
   }),
 );
 
+it.effect(
+  "a replaced program reopens a shared session unless another thread is starting on it",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const replaced = yield* Ref.make(false);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const open = Effect.fnUntraced(function* (name: string) {
+          const threadId = ThreadId.make(`thread-provider-session-manager-${name}`);
+          yield* eventSink.write({
+            events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          });
+          return manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        });
+        const openFirst = Effect.scoped(yield* open("first"));
+        const openSecond = yield* open("second");
+        const original = yield* openFirst;
+        yield* Ref.set(replaced, true);
+        const reopened = yield* openFirst;
+        assert.notStrictEqual(reopened, original);
+        yield* Ref.set(replaced, false);
+        yield* Effect.gen(function* () {
+          assert.strictEqual(yield* openSecond, reopened);
+          yield* Ref.set(replaced, true);
+          assert.strictEqual(yield* openFirst, reopened);
+        }).pipe(Effect.scoped);
+        // The second thread's start ended without a turn.
+        assert.notStrictEqual(yield* openFirst, reopened);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            runtime: { programReplaced: Ref.get(replaced) },
+          }),
+        ),
+      );
+    }),
+);
+
 it.effect("ProviderSessionManagerV2 opens a duplicate session only once", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -1915,6 +1968,13 @@ it.effect.each([
 it.effect.each([
   { resume: "native resume", supportsNativeResume: true, minutes: 2 },
   { resume: "native resume and a viewer", supportsNativeResume: true, viewed: true, minutes: 8 },
+  {
+    resume: "native resume, its own process and a viewer",
+    supportsNativeResume: true,
+    shared: false,
+    viewed: true,
+    minutes: 8,
+  },
   { resume: "no native resume", supportsNativeResume: false, minutes: 30 },
   {
     resume: "turn resume but no restart resume",
@@ -1931,11 +1991,22 @@ it.effect.each([
   },
 ])(
   "ProviderSessionManagerV2 releases an idle session with $resume after $minutes minutes",
-  ({ supportsNativeResume, canResumeAfterRestart, runtimeIdleTimeoutMs, viewed, minutes }) =>
+  ({
+    supportsNativeResume,
+    canResumeAfterRestart,
+    runtimeIdleTimeoutMs,
+    shared = true,
+    viewed,
+    minutes,
+  }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const capabilities = {
         ...CodexCapabilities,
+        sessions: {
+          ...CodexCapabilities.sessions,
+          supportsMultipleProviderThreadsPerSession: shared,
+        },
         turns: { ...CodexCapabilities.turns, supportsNativeResume },
       };
       yield* Effect.gen(function* () {
@@ -1976,7 +2047,10 @@ it.effect.each([
           Option.isSome(yield* manager.get(providerSessionId, { touchActivity: false })),
         );
         if (viewed) {
-          assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["before-clear"]);
+          assert.deepEqual(
+            (yield* Ref.get(state)).unloadedNativeThreadIds,
+            shared ? ["before-clear"] : [],
+          );
         }
         yield* TestClock.adjust("1 second");
         assert.isFalse(yield* manager.isLive(providerSessionId));
@@ -3269,6 +3343,162 @@ it.effect(
         "tracker",
       ]);
       assert.deepEqual(configs[1]?.tools?.disabledAgentMcpServers, ["figma"]);
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 preserves role wildcard and global agent MCP disables across gateway tool refreshes",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const routeCalls = yield* Ref.make(0);
+      const projectId = ProjectId.make("project-provider-session-manager-gateway-role-mcp");
+      const parentThreadId = ThreadId.make("thread-provider-session-manager-gateway-role-parent");
+      const reviewThreadId = ThreadId.make("thread-provider-session-manager-gateway-role-review");
+      const implThreadId = ThreadId.make("thread-provider-session-manager-gateway-role-impl");
+
+      const sharedSettingsLayer = ServerSettings.layerTest({
+        mcpServers: {
+          docs: {
+            enabled: true,
+            transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+          },
+        },
+        projectSettingsOverrides: {
+          [projectId]: {
+            disabledAgentMcpServers: { figma: true },
+          },
+        },
+      });
+      const stubMcpGatewayLayer = Layer.succeed(McpGateway.McpGateway, {
+        route: (input) => Ref.update(routeCalls, (count) => count + 1).pipe(Effect.as(input.tools)),
+        stdio: () => Effect.undefined,
+        signInTarget: () => Effect.undefined,
+        upstream: () => Effect.undefined,
+        signInRequired: () => Effect.succeed(false),
+        routes: () => Effect.succeed(false),
+        forgetThread: () => Effect.void,
+        revokeCredential: () => Effect.void,
+        policyChanged: () => Effect.void,
+        serverChanged: () => Effect.void,
+        threadsOffering: () => Effect.succeed([]),
+      });
+      const agentMcpLayer = Layer.succeed(AgentMcpServers.AgentMcpServers, {
+        list: Effect.succeed({ servers: [] }),
+        listNames: Effect.succeed(["desktop-gui", "docs", "figma", "tracker"]),
+      });
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const serverSettings = yield* ServerSettings.ServerSettingsService;
+        const now = yield* DateTime.now;
+        yield* seedBrowserAccessProject(projectId);
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: reviewThreadId,
+              now,
+              projectId,
+              delegatedBy: parentThreadId,
+              delegatedRole: "review",
+            }),
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: implThreadId,
+              now,
+              projectId,
+              delegatedBy: parentThreadId,
+              delegatedRole: "implementation",
+            }),
+          ],
+        });
+        for (const threadId of [reviewThreadId, implThreadId]) {
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* manager
+            .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+            .pipe(Effect.ignore);
+        }
+
+        const configs = yield* Ref.get(mcpConfigs);
+        const reviewConfig = configs[0];
+        const implConfig = configs[1];
+        assert.isDefined(reviewConfig?.refreshGatewayTools);
+        assert.isDefined(implConfig?.refreshGatewayTools);
+        assert.deepEqual(reviewConfig.tools?.disabledAgentMcpServers, [
+          "desktop-gui",
+          "figma",
+          "tracker",
+        ]);
+        assert.deepEqual(implConfig.tools?.disabledAgentMcpServers, ["figma"]);
+        assert.equal(yield* Ref.get(routeCalls), 2);
+
+        const reviewThread = yield* projectionStore.getThread(reviewThreadId);
+        const implThread = yield* projectionStore.getThread(implThreadId);
+
+        // Unchanged settings keep the same fingerprint without re-routing or dropping disables.
+        const unchangedReview = yield* reviewConfig.refreshGatewayTools!(reviewThread);
+        assert.equal(yield* Ref.get(routeCalls), 2);
+        assert.deepEqual(unchangedReview?.tools?.disabledAgentMcpServers, [
+          "desktop-gui",
+          "figma",
+          "tracker",
+        ]);
+
+        // Settings edits re-route while preserving role wildcard and global "*" disables.
+        yield* serverSettings.updateSettings({
+          mcpServers: {
+            docs: {
+              enabled: true,
+              transport: { type: "stdio", command: "docs-mcp", args: [], env: [] },
+            },
+            notes: {
+              enabled: true,
+              transport: { type: "stdio", command: "notes-mcp", args: [], env: [] },
+            },
+          },
+          disabledAgentMcpServers: ["*"],
+        });
+        const refreshedReview = yield* reviewConfig.refreshGatewayTools!(reviewThread);
+        const refreshedImpl = yield* implConfig.refreshGatewayTools!(implThread);
+        assert.equal(yield* Ref.get(routeCalls), 4);
+        assert.deepEqual(
+          refreshedReview?.tools?.servers.map((server) => server.name),
+          ["docs", "notes"],
+        );
+        assert.deepEqual(refreshedReview?.tools?.disabledAgentMcpServers, [
+          "desktop-gui",
+          "figma",
+          "tracker",
+        ]);
+        assert.deepEqual(refreshedImpl?.tools?.disabledAgentMcpServers, [
+          "desktop-gui",
+          "figma",
+          "tracker",
+        ]);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerTest({
+              state,
+              idleTimeoutMs: 1_000,
+              mcpConfigs,
+              serverSettingsLayer: sharedSettingsLayer,
+            }),
+            sharedSettingsLayer,
+          ).pipe(Layer.provide(Layer.mergeAll(agentMcpLayer, stubMcpGatewayLayer))),
+        ),
+        Effect.scoped,
+      );
     }),
 );
 

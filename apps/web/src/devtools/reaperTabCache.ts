@@ -1,5 +1,6 @@
 /** Per-environment SWR cache and response envelope helpers for FleetReaperTab. */
-import type { EnvironmentId, ReaperRuleProposalView } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ReaperRuleProposalView } from "@t3tools/contracts/reaperProposals";
 
 import type { ReaperPolicyDocument, ReaperStatus, StorageScanPayload } from "./devtoolsReaperTypes";
 

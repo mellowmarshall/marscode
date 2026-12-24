@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_MAX_SCALE,
@@ -138,6 +138,7 @@ export function HtmlRenderDialog(props: {
                 threadRef={props.threadRef}
                 className="block size-full outline-none"
                 scale={scale}
+                awaitingHeight={contentHeight === undefined}
                 onContentHeight={(displayHeight) => setContentHeight(displayHeight)}
                 {...(props.onComplete ? { onComplete: props.onComplete } : {})}
                 onUnhandledEscape={props.onClose}

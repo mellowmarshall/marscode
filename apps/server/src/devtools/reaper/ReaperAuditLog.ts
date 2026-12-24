@@ -2,7 +2,8 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import type { ReaperRulePrevious, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ReaperRulePrevious } from "@t3tools/contracts/reaperProposals";
 import * as Effect from "effect/Effect";
 
 export type ReaperRuleAuditAction = "created" | "updated" | "deleted";

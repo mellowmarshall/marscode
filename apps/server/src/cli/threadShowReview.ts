@@ -3,7 +3,7 @@
  * Composes directly with `ReviewStatsThreads.ts` (`isDelegatedReviewSubagent`)
  * and `ReviewThreadVerification.ts` (`judgeThreadMessages`) with zero duplication.
  */
-import type { OrchestratorMcpThreadDetail } from "@t3tools/contracts";
+import type { OrchestratorMcpThreadDetail } from "@t3tools/contracts/orchestratorMcp";
 
 import { isDelegatedReviewSubagent } from "../devtools/ReviewStatsThreads.ts";
 import {
@@ -15,6 +15,9 @@ import {
 export interface ThreadShowMessage {
   readonly role: "assistant" | "system" | "user";
   readonly runId: string | null;
+  readonly createdBy?: string | null | undefined;
+  readonly creationSource?: string | null | undefined;
+  readonly senderThreadId?: string | null | undefined;
   readonly text: string;
 }
 

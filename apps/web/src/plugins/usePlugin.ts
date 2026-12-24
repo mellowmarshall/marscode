@@ -3,7 +3,8 @@ import {
   isPluginEnabled,
   pluginEnabledEnvironmentIds,
 } from "@t3tools/client-runtime/state/plugins";
-import type { EnvironmentId, PluginId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PluginId } from "@t3tools/contracts/plugins";
 
 import { useEnvironments } from "../state/environments";
 

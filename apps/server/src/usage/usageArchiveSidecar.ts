@@ -5,7 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { TranscriptUsageFormat } from "@t3tools/provider-core/server/usage";
 
 import type { CachedFile } from "./usageScanCache.ts";

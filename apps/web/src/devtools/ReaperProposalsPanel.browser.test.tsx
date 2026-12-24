@@ -1,4 +1,5 @@
-import { EnvironmentId, ThreadId, type ReaperRuleProposalView } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ReaperRuleProposalView } from "@t3tools/contracts/reaperProposals";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 

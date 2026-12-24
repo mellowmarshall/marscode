@@ -1,4 +1,6 @@
-import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_MAX_SCALE,
@@ -122,6 +124,7 @@ export function HtmlRenderFrame(props: {
             className="block size-full"
             containScroll
             scale={scale}
+            awaitingHeight={effectiveHeight === undefined}
             onContentHeight={(displayHeight, measured) => {
               if (manualScale === null) {
                 // Older published pages only send a height.

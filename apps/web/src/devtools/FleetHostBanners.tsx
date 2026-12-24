@@ -1,6 +1,6 @@
 /** Status, offline telemetry, host problem, and storage report banners for Fleet Console. */
 import { useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, Var, useGT } from "gt-react";
 import {
   AlertTriangleIcon,

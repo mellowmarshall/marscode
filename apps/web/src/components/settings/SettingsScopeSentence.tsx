@@ -1,4 +1,4 @@
-import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { fileDisplayName } from "@t3tools/shared/path";
 import { FolderIcon, LayersIcon } from "lucide-react";
 import { T, useGT, useMessages, Var } from "gt-react";

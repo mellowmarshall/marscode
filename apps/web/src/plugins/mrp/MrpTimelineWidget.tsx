@@ -1,5 +1,6 @@
 /** Inline chat-timeline cards for MRP commands and for training/sync commands that match a discovered run. */
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react";
 import { ChartLineIcon, LayersIcon, PanelRightIcon } from "lucide-react";
 import { useState } from "react";

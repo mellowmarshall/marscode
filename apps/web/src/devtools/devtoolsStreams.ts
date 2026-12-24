@@ -3,7 +3,7 @@
  * Supports passive (`passive=1`, sessions+nodes) vs active (Monitor modal) DevDeck modes.
  */
 import { useEffect, useSyncExternalStore } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource as m, msg } from "gt-react";
 
 import {

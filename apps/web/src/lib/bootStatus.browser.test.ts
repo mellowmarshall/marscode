@@ -1,4 +1,4 @@
-import type { DesktopStartupStatus } from "@t3tools/contracts";
+import type { DesktopStartupStatus } from "@t3tools/contracts/ipc";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import indexHtml from "../../index.html?raw";

@@ -1,10 +1,10 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PluginId } from "@t3tools/contracts/plugins";
 import {
   DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  type PluginId,
   type ServerSettings,
   type ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { formatDayAwareTimestamp } from "../timestampFormat";

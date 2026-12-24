@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/global-date-in-effect -- Live output, metric extraction, progress/ETA tracking, and safe log tailing for background jobs.
-import { ThreadId, TurnItemId, type OrchestrationV2CommandOutputFrame } from "@t3tools/contracts";
+import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2CommandOutputFrame } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";

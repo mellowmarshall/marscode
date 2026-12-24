@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { MRP_POLL_INTERVAL_MAX_MS, MRP_POLL_INTERVAL_MIN_MS } from "@t3tools/contracts";
+import { MRP_POLL_INTERVAL_MAX_MS, MRP_POLL_INTERVAL_MIN_MS } from "@t3tools/contracts/plugins";
 
 import { parseMetricsRow } from "./MrpMetricsTailer.ts";
 import {

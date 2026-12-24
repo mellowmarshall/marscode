@@ -1,5 +1,5 @@
 /** Thread right-panel "MRP Training" tab: run picker plus live Watch Metrics graphs and run/workspace cards. */
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ChartLineIcon, LayersIcon, SettingsIcon } from "lucide-react";

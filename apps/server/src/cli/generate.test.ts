@@ -1,7 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { aggregateReviewStats } from "@t3tools/playbook/statsAggregate";
 import { collectReviewRecords } from "@t3tools/playbook/statsStore";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
@@ -12,7 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import { expect } from "vite-plus/test";
 
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";

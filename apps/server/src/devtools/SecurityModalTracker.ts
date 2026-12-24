@@ -1,5 +1,8 @@
 // Subscribes to GuardGrantBroker and OrchestrationV2 domain events to record local security modal telemetry (#57).
-import { isServerApprovalRequestId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import {
+  isServerApprovalRequestId,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

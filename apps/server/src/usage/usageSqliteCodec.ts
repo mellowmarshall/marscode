@@ -1,6 +1,6 @@
 import * as NodeZlib from "node:zlib";
 
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type {
   TranscriptUsageFormat,
   UsageRecord,

@@ -11,10 +11,9 @@
             "formatDayAwareTimestamp",
             "formatDateTimeTimestamp",
             "formatShortTimestamp",
-            "formatFullTimestamp",
-            "formatExpiresInLabel"
+            "formatFullTimestamp"
           ],
-          "useFor": "Format ISO timestamps, dates, clocks, and expiry durations honoring the user's timezone and timestampFormat setting.",
+          "useFor": "Format ISO timestamps, dates, and clocks honoring the user's timezone and timestampFormat setting.",
           "replaces": [
             "Intl.DateTimeFormat",
             "Date.prototype.toLocaleTimeString",
@@ -27,9 +26,10 @@
           "exports": [
             "formatRelativeTimeLabel",
             "formatCompactRelativeTime",
-            "formatRelativeElapsed"
+            "formatRelativeElapsed",
+            "formatExpiresInLabel"
           ],
-          "useFor": "Format relative elapsed durations (standalone, compact, or split parts) consistently across web and mobile.",
+          "useFor": "Format relative elapsed durations and expiry countdowns (standalone, compact, or split parts) consistently across web and mobile.",
           "replaces": ["ad-hoc relative-age formatting"]
         },
         {

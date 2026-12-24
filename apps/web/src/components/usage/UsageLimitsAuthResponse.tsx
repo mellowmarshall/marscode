@@ -1,4 +1,4 @@
-import type { ProviderAuthInteraction } from "@t3tools/contracts";
+import type { ProviderAuthInteraction } from "@t3tools/contracts/providerSetup";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 

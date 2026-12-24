@@ -2,7 +2,7 @@
  * Selector-aware external store for the unified Fleet Console and active guard grants.
  */
 import { useSyncExternalStore } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import type { UnifiedActiveGrant } from "@t3tools/guard-protocol/protocol";
 import { readDefaultFleetConsoleTab } from "./devtoolsPreferences";

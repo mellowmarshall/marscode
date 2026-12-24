@@ -3,12 +3,11 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "@effect/vitest";
-import {
-  ThreadId,
-  TurnItemId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShellSnapshot,
-} from "@t3tools/contracts";
+import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";

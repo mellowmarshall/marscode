@@ -3,7 +3,7 @@
  * subscriptions, legacy `/ship-queue/events` fallback, and throttled detail fetching.
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource as m, msg } from "gt-react";
 
 import { getClientSettings } from "../../hooks/useSettings";

@@ -1,6 +1,6 @@
 /** Spacious on-demand terminal dialog for a Ship Queue job's log tail (lazy-loaded only when opened). */
 import { useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useGT } from "gt-react";
 import { CheckIcon, CopyIcon, RefreshCwIcon, SearchIcon, TerminalIcon } from "lucide-react";
 

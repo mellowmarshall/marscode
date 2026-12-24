@@ -3,7 +3,7 @@
  * Queries connected environments in parallel and merges multi-host data; UsageReviewsTable shows it.
  */
 import { startTransition, useDeferredValue, useEffect, useRef, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { RefreshCwIcon } from "lucide-react";
 

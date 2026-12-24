@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
-import type { PullRequestLabel } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import type { PullRequestLabel } from "@t3tools/contracts/pullRequest";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";

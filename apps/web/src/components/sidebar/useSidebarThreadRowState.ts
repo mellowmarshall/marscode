@@ -10,7 +10,7 @@ import {
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { useGT, useMessages } from "gt-react";
 import {
   useState,
@@ -309,12 +309,16 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
   };
 
   const sortable = props.sortable;
+  // A thread dragged on its own can land in another group, so it drops its tint.
+  const groupTint =
+    variant === "outline" && props.dragInGroup == null ? props.groupTint : undefined;
   const rowSurfaceClassName = buildSidebarRowSurfaceClassName({
     variantAction,
     isActive: props.isActive,
     isSelected,
     sweepAction: props.sweepAction,
     hasUnsentDraft,
+    groupTint,
     shouldRecede,
     status,
     isFileDragOver,
@@ -377,6 +381,7 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     handlePrClick,
     openLinkedItems,
     rowSurfaceClassName,
+    groupTint,
     sortableRootProps,
     destinationVerb,
     accessibility,

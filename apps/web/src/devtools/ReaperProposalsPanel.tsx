@@ -1,5 +1,5 @@
 /** Cleanup rules an Agent cleanup review proposed; each waits for the user to accept or reject it. */
-import type { ReaperRulePreview, ReaperRuleProposalView } from "@t3tools/contracts";
+import type { ReaperRulePreview, ReaperRuleProposalView } from "@t3tools/contracts/reaperProposals";
 import { T, Var, useGT } from "gt-react";
 import { BotIcon, CheckIcon, GitBranchIcon, XIcon } from "lucide-react";
 

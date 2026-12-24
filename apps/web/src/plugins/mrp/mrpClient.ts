@@ -1,5 +1,5 @@
 /** MRP training-run client: JSON fetchers and EventSource subscriptions over a pluggable transport. */
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import {
   buildDevtoolsStreamUrl,

@@ -1,4 +1,4 @@
-import type { ProviderAuthInteraction } from "@t3tools/contracts";
+import type { ProviderAuthInteraction } from "@t3tools/contracts/providerSetup";
 import { userEvent } from "vite-plus/test/browser";
 import { expect, it } from "vite-plus/test";
 

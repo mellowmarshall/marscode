@@ -1,6 +1,6 @@
 /** Dedicated `Exceptions` tab inside Fleet Console for per-repo playbook, guard, and dependency waivers. */
 import { useEffect, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource as m, msg, T, useGT } from "gt-react";
 import { RefreshCwIcon, SlidersHorizontalIcon } from "lucide-react";
 

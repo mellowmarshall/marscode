@@ -1,8 +1,8 @@
-import {
-  AuthProvidersManageScope,
-  type ProviderAuthRespondInput,
-  type ProviderAuthResponse,
-} from "@t3tools/contracts";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type {
+  ProviderAuthRespondInput,
+  ProviderAuthResponse,
+} from "@t3tools/contracts/providerSetup";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

@@ -1,6 +1,6 @@
 /** Thread details card summarizing the workspace's live MRP training run; renders nothing without runs. */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useGT, useMessages } from "gt-react";
 import { ChartLineIcon, LayersIcon } from "lucide-react";
 

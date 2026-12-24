@@ -2,7 +2,8 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import type { ProviderApprovalDecision, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import type { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import { cancelRequested, isEnded, listJobIds, readJob } from "@t3tools/ship-queue/jobStore";
 import * as Effect from "effect/Effect";

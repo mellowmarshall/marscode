@@ -1,6 +1,6 @@
 /** Per-repo Auto-Deploy toggle controls for `default` and `test` targets (production is always blocked). */
 import { useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react";
 import { RocketIcon } from "lucide-react";
 

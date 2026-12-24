@@ -1,8 +1,8 @@
-import {
-  type ProviderApprovalDecision,
-  type ProviderApprovalOption,
-  type RuntimeRequestId,
-} from "@t3tools/contracts";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProviderApprovalDecision,
+  ProviderApprovalOption,
+} from "@t3tools/contracts/providerPolicy";
 import type { DeployApprovalEnv } from "@t3tools/guard-protocol/deploy-approval";
 import type { PendingGuardRequest } from "@t3tools/guard-protocol/protocol";
 import type * as DateTime from "effect/DateTime";

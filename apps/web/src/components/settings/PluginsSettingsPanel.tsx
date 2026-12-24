@@ -1,4 +1,5 @@
-import type { PluginId, ServerSettingsPatch } from "@t3tools/contracts";
+import type { PluginId } from "@t3tools/contracts/plugins";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import { T, useGT, useMessages } from "gt-react";
 
 import "../../devtools/devtoolsSurface.css";
