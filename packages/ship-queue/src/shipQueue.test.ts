@@ -23,6 +23,7 @@ import { submitJob } from "./submit.ts";
 import type { GuardCheck, ProcessRunner, ShipForge, ShipQueueDeps } from "./types.ts";
 import { MarkerTail, WATCH_EXIT, watchJob } from "./watcher.ts";
 import { cancelJob, runDueWork, runJob } from "./worker.ts";
+import { awaitWatcher } from "./workerLifecycle.ts";
 
 const REPO = "acme-fixture/sample-repo";
 const SELF = currentProcessIdentity();
@@ -278,7 +279,7 @@ describe("ship-queue engine", () => {
     expect(sh(fx.remoteDir, ["branch", "--list", "feat/5-second"])).toBe("");
   });
 
-  it("waits for a live watcher, prunes dead ones, and fails once the wait runs out", async () => {
+  it("waits for a live watcher, prunes dead ones, and continues with a warning once the wait runs out", async () => {
     const fx = makeFixture();
     const wt = fx.worktree("feat/6-unwatched", { "d.txt": "d\n" });
     const id = await fx.submitOk(wt, "feat/6-unwatched");
@@ -292,7 +293,10 @@ describe("ship-queue engine", () => {
 
     fx.clock.advance(61);
     expect((await runDueWork(fx.deps)).ended).toEqual([id]);
-    expect(readJob(fx.root, id)).toMatchObject({ state: "failed", reason: "no_watcher" });
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+    expect(readJob(fx.root, id)?.watcher_waived_at).toBeTruthy();
+    expect(await awaitWatcher(fx.deps, readJob(fx.root, id)!)).toBe("go");
+    expect(readLog(fx.root, id)).toContain("no watcher attached after 60s; continuing");
     expect(fx.markers(id).filter((l) => l.startsWith("WAITING_WATCHER"))).toHaveLength(1);
   });
 
@@ -413,6 +417,34 @@ describe("ship-queue engine", () => {
     expect(fx.markers(id)).toContain("PUSH_EXIT=1");
     expect(sh(fx.remoteDir, ["log", "--format=%s", "-1", "feat/19-raced"])).toBe("their work");
     expect(fx.forge.prs.size).toBe(0);
+  });
+
+  it("sets branch upstream tracking to origin/<branch> after pushPhase succeeds", async () => {
+    const fx = makeFixture();
+    const wt = fx.worktree("feat/19b-upstream", { "u.txt": "u\n" });
+    sh(wt, ["branch", "--set-upstream-to=origin/main", "feat/19b-upstream"]);
+    const id = await fx.submitOk(wt, "feat/19b-upstream");
+    registerWatcher(fx.root, id, SELF);
+    let upstreamAtPr = "";
+    const deps: ShipQueueDeps = {
+      ...fx.deps,
+      forge: {
+        ...fx.deps.forge,
+        createPullRequest: async (input) => {
+          upstreamAtPr = sh(wt, [
+            "rev-parse",
+            "--abbrev-ref",
+            "--symbolic-full-name",
+            "@{upstream}",
+          ]);
+          return fx.deps.forge.createPullRequest(input);
+        },
+      },
+    };
+
+    expect(await runJob(deps, id)).toBe("ended");
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+    expect(upstreamAtPr).toBe("origin/feat/19b-upstream");
   });
 
   it("takes over stale and unreadable locks only with its own verified claim", () => {

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { declarationKeyProblems, declaredKeys } from "./declarationKeys.ts";
 import { readJob, readLog, updateJob } from "./jobStore.ts";
+import { isMarkerLine, SHIP_QUEUE_STAGE_MARKERS } from "./markers.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { runPassSubcommand } from "./passCli.ts";
 import { passContext } from "./passTree.ts";
@@ -191,21 +192,23 @@ describe("after-merge keys", () => {
     );
   }
 
-  it("with remote-verified, fails a job whose remote branch stays and removes nothing else", async () => {
+  it("with remote-verified, keeps local worktree and ends done with REMOTE_BRANCH_LEFT when the remote branch stays", async () => {
     const fx = makeFixture({ declaration: "ship_cleanup=worktree branch remote-verified\n" });
     refuseDeletes(fx);
     const wt = fx.worktree("feat/149-verified", { "v.txt": "v\n" });
     const id = await fx.submit(wt, "feat/149-verified");
     expect(await runJob(fx.deps, id)).toBe("ended");
-    expect(readJob(fx.root, id)).toMatchObject({
-      state: "failed",
-      reason: "remote_branch_left pr=1 (merged)",
-    });
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+    expect(fx.markers(id)).toContain("REMOTE_BRANCH_LEFT pr=1 (merged)");
+    expect(isMarkerLine("REMOTE_BRANCH_LEFT pr=1 (merged)")).toBe(true);
+    expect(
+      SHIP_QUEUE_STAGE_MARKERS.some((p) => "REMOTE_BRANCH_LEFT pr=1 (merged)".startsWith(p)),
+    ).toBe(false);
     expect(NodeFS.existsSync(wt)).toBe(true);
     expect(fx.markers(id).some((l) => l.startsWith("CLEANED"))).toBe(false);
   });
 
-  it("with remote-verified, refuses to report deletion or remove local state when ls-remote fails", async () => {
+  it("with remote-verified, refuses to report deletion or remove local state when ls-remote fails and still finishes done", async () => {
     const fx = makeFixture({ declaration: "ship_cleanup=worktree branch remote-verified\n" });
     const wt = fx.worktree("feat/149-unverified-err", { "v.txt": "v\n" });
     let failRemoteProbe = false;
@@ -237,10 +240,12 @@ describe("after-merge keys", () => {
     };
     const id = await fx.submit(wt, "feat/149-unverified-err", deps);
     expect(await runJob(deps, id)).toBe("ended");
-    expect(readJob(fx.root, id)).toMatchObject({
-      state: "failed",
-      reason: "remote_branch_left pr=1 (merged)",
-    });
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+    expect(fx.markers(id)).toContain("REMOTE_BRANCH_LEFT pr=1 (merged)");
+    expect(isMarkerLine("REMOTE_BRANCH_LEFT pr=1 (merged)")).toBe(true);
+    expect(
+      SHIP_QUEUE_STAGE_MARKERS.some((p) => "REMOTE_BRANCH_LEFT pr=1 (merged)".startsWith(p)),
+    ).toBe(false);
     expect(NodeFS.existsSync(wt)).toBe(true);
     expect(fx.markers(id).some((l) => l.startsWith("REMOTE_DELETED"))).toBe(false);
     expect(fx.markers(id).some((l) => l.startsWith("CLEANED"))).toBe(false);
@@ -336,16 +341,14 @@ describe("after-merge keys", () => {
     expect(fx.markers(id)).toContain("KILLED_ORPHAN pid=99 cmd=branch-preclean");
   });
 
-  it("without remote-verified, cleans worktree and reports remote_state=left while still failing remote_branch_left", async () => {
+  it("without remote-verified, cleans worktree and reports remote_state=left while still finishing done", async () => {
     const fx = makeFixture();
     refuseDeletes(fx);
     const wt = fx.worktree("feat/149-unverified", { "w.txt": "w\n" });
     const id = await fx.submit(wt, "feat/149-unverified");
     expect(await runJob(fx.deps, id)).toBe("ended");
-    expect(readJob(fx.root, id)).toMatchObject({
-      state: "failed",
-      reason: "remote_branch_left pr=1 (merged)",
-    });
+    expect(readJob(fx.root, id)).toMatchObject({ state: "done" });
+    expect(fx.markers(id)).toContain("REMOTE_BRANCH_LEFT pr=1 (merged)");
     expect(NodeFS.existsSync(wt)).toBe(false);
     expect(fx.markers(id).find((l) => l.startsWith("CLEANED"))).toContain("remote_state=left");
   });

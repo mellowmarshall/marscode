@@ -213,16 +213,60 @@ describe("readGitHubAuditAlerts", () => {
     expect(detailOf(garbage)).toBe("Audit report is invalid");
   });
 
-  it("combines port and audit items into one panel", () => {
+  it("combines port, audit, and disk alert items into one panel without firing at >=10% free", () => {
     const path = writeAudit(mkTempDir("t3-audit-"), HEALTHY_AUDIT);
+    const makeNode = (
+      name: string,
+      used: number,
+      total: number,
+      status: "up" | "offline" = "up",
+      ts = AUDIT_AT,
+    ) => ({
+      host: {
+        name,
+        uptime_s: 100,
+        cpus: 8,
+        cpu_hist: [10],
+        mem: { used: 1, total: 10 },
+        disks: [{ mount: "/data", label: "data", used, total }],
+        ts,
+      },
+      status,
+      updated_at: ts,
+    });
     const panel = buildFleetAlertsPanel({
       servers: [devServer(1, 3000, "a"), devServer(2, 3000, "b")],
       portShadows: [],
       githubAuditPath: path,
       nowMs: AUDIT_AT_MS,
+      nodes: {
+        "host-low": makeNode("host-low", 9004, 10000),
+        "host-boundary": makeNode("host-boundary", 90, 100),
+        "host-off": makeNode("host-off", 99, 100, "offline"),
+        "host-stale": makeNode("host-stale", 99, 100, "up", "2026-11-27T09:50:00Z"),
+        "host-zero": makeNode("host-zero", 0, 0),
+      },
     });
     expect(panel.items[0]?.name).toBe("port collision");
     expect(panel.items.some((i) => i.source === "GitHub audit")).toBe(true);
+    const diskItems = panel.items.filter((i) => i.source === "Disk");
+    expect(diskItems).toHaveLength(1);
+    expect(diskItems[0]).toMatchObject({
+      state: "firing",
+      name: "low disk: host-low (/data)",
+    });
+    expect(diskItems[0]?.detail).toContain("9.9% free");
+
+    const okPanel = buildFleetAlertsPanel({
+      servers: [],
+      portShadows: [],
+      githubAuditPath: path,
+      nowMs: AUDIT_AT_MS,
+      nodes: { "host-ok": makeNode("host-ok", 90, 100) },
+    });
+    expect(okPanel.items.filter((i) => i.source === "Disk")).toMatchObject([
+      { state: "ok", name: "Host disks", detail: "1 disks have >=10% free" },
+    ]);
   });
 });
 

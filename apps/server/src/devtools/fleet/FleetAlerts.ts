@@ -5,11 +5,13 @@ import * as NodePath from "node:path";
 
 import type { ToolDriftReport } from "@t3tools/ship-queue/toolDrift";
 
+import { buildDiskAlerts } from "./FleetDiskAlerts.ts";
 import { buildToolDriftAlerts } from "./FleetToolDriftAlerts.ts";
 import type {
   FleetAlertItem,
   FleetAlertState,
   FleetAlertsPanel,
+  FleetNodeState,
   FleetPortListener,
   FleetServerItem,
 } from "./FleetTypes.ts";
@@ -371,12 +373,14 @@ export function buildFleetAlertsPanel(input: {
   readonly githubAuditPath: string;
   readonly nowMs: number;
   readonly toolDrift?: ToolDriftReport | null | undefined;
+  readonly nodes?: Readonly<Record<string, FleetNodeState>> | undefined;
 }): FleetAlertsPanel {
   return {
     items: [
       ...detectPortCollisions(input.servers, input.portShadows),
       ...readGitHubAuditAlerts(input.githubAuditPath, input.nowMs),
       ...(input.toolDrift ? buildToolDriftAlerts(input.toolDrift) : []),
+      ...buildDiskAlerts(input.nodes, input.nowMs),
     ],
   };
 }

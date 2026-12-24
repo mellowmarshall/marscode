@@ -53,6 +53,7 @@ export type CiStepsOutcome =
       readonly outputs: ReadonlyMap<string, string>;
       readonly ranRemote?: boolean | undefined;
       readonly remotePassProof?: RemotePassProof | undefined;
+      readonly allDeclaredSecretsSent?: boolean | undefined;
     }
   | { readonly kind: "wait" }
   | { readonly kind: "cancelled" }
@@ -299,19 +300,25 @@ export async function runCiSteps(input: {
       mark(deps.root, job.id, `STEP name=${name} host=${at} exit=${ok ? 0 : 1} ms=${ms}`);
     };
 
+  let allDeclaredSecretsSent = true;
   try {
     // Minted inside the try whose finally revokes them: a throw after the mint leaks none.
-    Object.assign(
-      secrets,
-      await mintJobDopplerTokens({
-        deps: doppler,
-        root: deps.root,
-        jobId: job.id,
-        decl: secretDecl,
-        nowMs: Date.now(),
-        log,
-      }),
+    const dopplerTokens = await mintJobDopplerTokens({
+      deps: doppler,
+      root: deps.root,
+      jobId: job.id,
+      decl: secretDecl,
+      nowMs: Date.now(),
+      log,
+    });
+    Object.assign(secrets, dopplerTokens);
+    const missingPlainSecret = secretDecl.ciSecrets.some(
+      (name) => name !== "DOPPLER_TOKEN" && !Object.hasOwn(secrets, name),
     );
+    const missingDoppler =
+      secretDecl.ciSecrets.includes("DOPPLER_TOKEN") &&
+      (secretDecl.ciDoppler.length === 0 || Object.keys(dopplerTokens).length === 0);
+    allDeclaredSecretsSent = !missingPlainSecret && !missingDoppler;
     let ranRemote = false;
     let remotePassProof: RemotePassProof | undefined;
     if (placement.kind === "remote") {
@@ -462,6 +469,7 @@ export async function runCiSteps(input: {
       kind: "pass",
       outputs: own,
       ranRemote,
+      allDeclaredSecretsSent,
       ...(remotePassProof ? { remotePassProof } : {}),
     };
   } finally {

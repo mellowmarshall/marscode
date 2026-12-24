@@ -34,6 +34,7 @@ export interface OverrideRuntime {
   readonly allowTestOverride?: boolean | undefined;
   readonly allowEnvThreadId?: boolean | undefined;
   readonly testMode?: boolean | undefined;
+  readonly shipQueueBin?: string | undefined;
 }
 
 export interface OverrideState {

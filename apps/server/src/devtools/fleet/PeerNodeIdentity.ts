@@ -243,11 +243,13 @@ export function sanitizePeerNodeState(
       const dr = d as Record<string, unknown>;
       const total = finiteNum(dr.total);
       const used = finiteNum(dr.used);
-      if (typeof dr.mount !== "string" || total === undefined || total <= 0) continue;
+      if (typeof dr.mount !== "string" || total === undefined || total <= 0 || used === undefined) {
+        continue;
+      }
       disks.push({
         mount: dr.mount,
         label: typeof dr.label === "string" && dr.label ? dr.label : dr.mount,
-        used: Math.max(0, used ?? 0),
+        used: Math.max(0, used),
         total,
       });
     }

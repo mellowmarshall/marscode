@@ -19,6 +19,7 @@ export const MARKER_PREFIXES = [
   "PR=",
   "MERGE_EXIT=",
   "REMOTE_DELETED ",
+  "REMOTE_BRANCH_LEFT ",
   "LEFT_DIRTY ",
   "LEFT_AHEAD ",
   "CLEANED ",

@@ -226,13 +226,48 @@ describe("identical-diff ship_ci resubmit reuse", () => {
     expect(readLog(fx.root, id2)).toContain("ci-reuse: none (no prior passing ship_ci");
   });
 
-  it("never records or reuses when CI declares secrets or Doppler tokens", async () => {
+  it("records and reuses passing remote ship_ci with declared secrets when sent, and refuses to record when missing", async () => {
     const fx = makeFixture({ declaration: "ship_ci_secret=HCLOUD_TOKEN\n" });
-    const wt = fx.worktree("feat/781-secrets", { "s.txt": "s\n" });
+    const home = NodePath.join(fx.tmp, "ci-secret-home");
+    const hostClone = NodePath.join(home, "Dev", "sample-repo");
+    NodeFS.mkdirSync(NodePath.dirname(hostClone), { recursive: true });
+    sh(fx.tmp, [
+      "clone",
+      "-q",
+      NodePath.join(fx.tmp, "remotes", "acme-fixture", "sample-repo.git"),
+      hostClone,
+    ]);
+
+    const runRemote: RemoteCommandRunner = (_alias, script, options = {}) =>
+      nodeProcessRunner({
+        command: "bash",
+        args: ["-c", script],
+        cwd: home,
+        env: { HOME: home, PATH: process.env.PATH ?? "" },
+        replaceEnv: true,
+        stdin: options.stdin,
+      });
+    const run: ProcessRunner = (input) =>
+      nodeProcessRunner({
+        ...input,
+        args: input.args.map((a) => a.replace(/^ssh:\/\/ci-1(?=\/)/, "")),
+      });
 
     let failCreate = true;
     const deps: ShipQueueDeps = {
       ...fx.deps,
+      run,
+      runRemote,
+      ciPlacer: async () => ({
+        kind: "remote",
+        host: {
+          name: "ci-1",
+          ssh: "ci-1",
+          role: "ci",
+          data_root: NodePath.join(home, "data"),
+        },
+        note: "ci host ci-1: room",
+      }),
       forge: {
         ...fx.deps.forge,
         createPullRequest: async (input) => {
@@ -242,20 +277,36 @@ describe("identical-diff ship_ci resubmit reuse", () => {
       },
     };
 
-    const id1 = await submitWithBody(deps, wt, "feat/781-secrets", "Closes #781\n");
-    expect(await runJob(deps, id1)).toBe("ended");
-    expect(readLog(fx.root, id1)).toContain(
-      "ci-reuse: skipped (CI receives secrets or Doppler tokens)",
-    );
-    expect(NodeFS.existsSync(NodePath.join(fx.root, "ci-passes"))).toBe(false);
+    const prevToken = process.env.HCLOUD_TOKEN;
+    try {
+      delete process.env.HCLOUD_TOKEN;
+      const wtMissing = fx.worktree("feat/781-secrets-missing", { "sm.txt": "s\n" });
+      const idMiss = await submitWithBody(
+        deps,
+        wtMissing,
+        "feat/781-secrets-missing",
+        "Closes #781\n",
+      );
+      expect(await runJob(deps, idMiss)).toBe("ended");
+      expect(readLog(fx.root, idMiss)).toContain(
+        "ci-reuse: not recorded (one or more declared secrets or Doppler tokens were not sent)",
+      );
 
-    failCreate = false;
-    const id2 = await submitWithBody(deps, wt, "feat/781-secrets", "Closes #781\n");
-    expect(await runJob(deps, id2)).toBe("ended");
-    expect(fx.ciRuns()).toBe(2);
-    expect(readLog(fx.root, id2)).toContain(
-      "ci-reuse: skipped (CI receives secrets or Doppler tokens)",
-    );
+      process.env.HCLOUD_TOKEN = "test-secret-value";
+      const wt = fx.worktree("feat/781-secrets", { "s.txt": "s\n" });
+      const id1 = await submitWithBody(deps, wt, "feat/781-secrets", "Closes #781\n");
+      expect(await runJob(deps, id1)).toBe("ended");
+      expect(readLog(fx.root, id1)).toContain(`ci-reuse: recorded ship_ci from job ${id1}`);
+
+      failCreate = false;
+      const id2 = await submitWithBody(deps, wt, "feat/781-secrets", "Closes #781\n");
+      expect(await runJob(deps, id2)).toBe("ended");
+      expect(readJob(fx.root, id2)).toMatchObject({ state: "done" });
+      expect(readLog(fx.root, id2)).toContain(`ci-reuse: reused ship_ci from job ${id1}`);
+    } finally {
+      if (prevToken === undefined) delete process.env.HCLOUD_TOKEN;
+      else process.env.HCLOUD_TOKEN = prevToken;
+    }
   });
 
   it("refuses to record when CI prints pass-record: incomplete or leaves untracked files", async () => {
