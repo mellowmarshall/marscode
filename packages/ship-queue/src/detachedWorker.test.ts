@@ -196,6 +196,11 @@ function makeLane(branch: string, file: string, content: string): Lane {
       NodePath.join(import.meta.dirname, "../../guard-protocol/src/configHome.ts"),
     ),
   ).href;
+  const forwardUrl = NodeURL.pathToFileURL(
+    NodeFS.realpathSync(
+      NodePath.join(import.meta.dirname, "../../guard-protocol/src/shipQueueForward.ts"),
+    ),
+  ).href;
   const cliUrl = NodeURL.pathToFileURL(NodeFS.realpathSync(CLI)).href;
   // The CLI and its detached worker run under a temporary HOME, never the real one.
   const testHomeEnv = tempHomeEnv();
@@ -204,9 +209,11 @@ function makeLane(branch: string, file: string, content: string): Lane {
     [
       `import { setCanonicalGuardSocketDirForTests } from ${JSON.stringify(clientUrl)};`,
       `import { setCanonicalConfigHomeDirForTests } from ${JSON.stringify(configHomeUrl)};`,
+      `import { setShipQueueForwardDirForTests } from ${JSON.stringify(forwardUrl)};`,
       `import { runShipQueueCli } from ${JSON.stringify(cliUrl)};`,
       `setCanonicalGuardSocketDirForTests(${JSON.stringify(brokerDir)});`,
       `setCanonicalConfigHomeDirForTests(${JSON.stringify(testHomeEnv.HOME)});`,
+      `setShipQueueForwardDirForTests(${JSON.stringify(brokerDir)});`,
       "process.exitCode = await runShipQueueCli(process.argv.slice(2));",
       "",
     ].join("\n"),
@@ -281,6 +288,8 @@ function submit(
 async function watchToEnd(lane: Lane, id: string, env: Record<string, string | undefined>) {
   const printed: string[] = [];
   const code = await runShipQueueCli(["watch", id], {
+    forwardSocketPath: "",
+    t3StateDir: lane.tmp,
     io: { stdout: (t) => printed.push(t), stderr: (t) => printed.push(t), env, cwd: lane.tmp },
   });
   return { code, lines: printed.join("").trim().split("\n") };

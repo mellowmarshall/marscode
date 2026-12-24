@@ -81,7 +81,13 @@ const admitFullAccessLink = Effect.gen(function* () {
     return jsonError(403, "Only a full-access peer link may use ship-queue forwarding.");
   }
   const current = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
-  if (current !== null && !current.plugins.shipQueue.enabled) {
+  if (current === null) {
+    return jsonError(
+      503,
+      "Ship Queue settings are unavailable on this controller; refusing inbound forwarding.",
+    );
+  }
+  if (!current.plugins.shipQueue.enabled) {
     return jsonError(503, "Ship Queue is disabled on this controller.");
   }
   const envOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);

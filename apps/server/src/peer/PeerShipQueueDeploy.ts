@@ -12,6 +12,7 @@ import { resolveRepoSlug } from "@t3tools/ship-queue/gitQueries";
 import { readRegistration, repoKey } from "@t3tools/ship-queue/jobStore";
 import { discoverRegisteredRepos } from "@t3tools/ship-queue/repoRequirements";
 import type { ShipQueueDeps } from "@t3tools/ship-queue/types";
+import { resolveSystemdScopeRunner } from "@t3tools/ship-queue/workerLauncher";
 
 const SAFE_DEPLOY_WHERE_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/;
 const SAFE_THREAD_ID_RE = /^[A-Za-z0-9%:_.-]{1,256}$/;
@@ -103,9 +104,57 @@ async function resolveRegisteredPrimaryForDeploy(
   return null;
 }
 
+export function buildDeploySpawnSpec(input: {
+  readonly bin: string;
+  readonly fullArgs: ReadonlyArray<string>;
+  readonly runId: string;
+  readonly root: string;
+  readonly platform: NodeJS.Platform;
+  readonly baseEnv: Readonly<Record<string, string | undefined>>;
+  readonly resolveScope?: typeof resolveSystemdScopeRunner | undefined;
+}): {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env: Record<string, string | undefined>;
+} {
+  // Disable forward-socket probing inside the controller-spawned child so a concurrent
+  // settings flip can never create a forwarding loop (fails closed if configured, runs locally otherwise).
+  const env: Record<string, string | undefined> = {
+    ...input.baseEnv,
+    SHIP_QUEUE_ROOT: input.root,
+    T3_SHIP_QUEUE_FORWARD_SOCKET: "",
+  };
+  const scope = (input.resolveScope ?? resolveSystemdScopeRunner)(input.platform, env);
+  if (scope) {
+    env.XDG_RUNTIME_DIR = scope.runtimeDir;
+    if (scope.dbusAddress && !env.DBUS_SESSION_BUS_ADDRESS?.trim()) {
+      env.DBUS_SESSION_BUS_ADDRESS = scope.dbusAddress;
+    }
+    // Run inside a transient systemd user scope so restarting T3's KillMode=mixed unit never kills the deploy.
+    return {
+      command: scope.bin,
+      args: [
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        `--description=ship-queue-deploy-${input.runId}`,
+        "-p",
+        "TimeoutStopSec=5s",
+        "--",
+        input.bin,
+        ...input.fullArgs,
+      ],
+      env,
+    };
+  }
+  return { command: input.bin, args: input.fullArgs, env };
+}
+
 /**
- * Spawns `ship-queue deploy` detached with output directed to a managed 0600 log file so a
- * controller server restart never kills an in-flight deploy, then tails that log file live.
+ * Spawns `ship-queue deploy` detached (inside a transient systemd user scope on Linux when
+ * available) with output directed to managed 0600 log files so a controller server restart never
+ * kills an in-flight deploy, then tails those log files live.
  */
 export function runDetachedDeployFromLog(input: {
   readonly root: string;
@@ -113,6 +162,7 @@ export function runDetachedDeployFromLog(input: {
   readonly repoSlug: string;
   readonly runId: string;
   readonly args: ReadonlyArray<string>;
+  readonly platform?: NodeJS.Platform | undefined;
   readonly bin?: string | null | undefined;
   readonly write: (event: PeerShipQueueDeployEvent) => void;
 }): Promise<number> {
@@ -155,16 +205,22 @@ export function runDetachedDeployFromLog(input: {
     ...input.args,
   ];
 
+  const spec = buildDeploySpawnSpec({
+    bin,
+    fullArgs,
+    runId: input.runId,
+    root: input.root,
+    platform: input.platform ?? "linux",
+    baseEnv: process.env,
+  });
   let child: NodeChildProcess.ChildProcess;
   try {
-    child = NodeChildProcess.spawn(bin, fullArgs, {
+    child = NodeChildProcess.spawn(spec.command, spec.args, {
       cwd: input.primary,
       detached: true,
       stdio: ["ignore", outFd, errFd],
       shell: false,
-      // Disable forward-socket probing inside the controller-spawned child so a concurrent
-      // settings flip can never create a forwarding loop (fails closed if configured, runs locally otherwise).
-      env: { ...process.env, SHIP_QUEUE_ROOT: input.root, T3_SHIP_QUEUE_FORWARD_SOCKET: "" },
+      env: spec.env,
     });
     child.unref();
   } catch (err) {
@@ -252,6 +308,7 @@ export async function handlePeerDeploy(input: {
   readonly deps: ShipQueueDeps;
   readonly payload: PeerShipQueueDeployPayload;
   readonly callerLabel: string;
+  readonly platform?: NodeJS.Platform | undefined;
   readonly runDeploy?:
     | ((args: {
         readonly root: string;
@@ -259,6 +316,7 @@ export async function handlePeerDeploy(input: {
         readonly repoSlug: string;
         readonly runId: string;
         readonly args: ReadonlyArray<string>;
+        readonly platform?: NodeJS.Platform | undefined;
         readonly write: (event: PeerShipQueueDeployEvent) => void;
       }) => Promise<number>)
     | undefined;
@@ -309,6 +367,14 @@ export async function handlePeerDeploy(input: {
   args.push("--actor", actor);
   if (payload.json) args.push("--json");
   const runner = input.runDeploy ?? runDetachedDeployFromLog;
-  const exitCode = await runner({ root, primary, repoSlug, runId, args, write });
+  const exitCode = await runner({
+    root,
+    primary,
+    repoSlug,
+    runId,
+    args,
+    platform: input.platform,
+    write,
+  });
   write({ type: "exit", code: exitCode });
 }

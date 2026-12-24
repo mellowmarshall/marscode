@@ -142,23 +142,33 @@ export function makePeerShipQueueReceiver(
     options.startWorker ??
     ((r: string, jobId?: string) => defaultStartControllerWorker(r, platform, jobId));
   const branchLocks = new Map<string, Promise<unknown>>();
+  const repoLocks = new Map<string, Promise<unknown>>();
+  const inFlightWorktrees = new Set<string>();
 
-  const withBranchLock = async <T>(key: string, fn: () => Promise<T>): Promise<T> => {
-    const previous = branchLocks.get(key) ?? Promise.resolve();
+  const withMapLock = async <T>(
+    map: Map<string, Promise<unknown>>,
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const previous = map.get(key) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => {
       release = resolve;
     });
     const chain = previous.then(() => current);
-    branchLocks.set(key, chain);
+    map.set(key, chain);
     await previous;
     try {
       return await fn();
     } finally {
       release();
-      if (branchLocks.get(key) === chain) branchLocks.delete(key);
+      if (map.get(key) === chain) map.delete(key);
     }
   };
+
+  const withBranchLock = <T>(key: string, fn: () => Promise<T>) =>
+    withMapLock(branchLocks, key, fn);
+  const withRepoLock = <T>(repo: string, fn: () => Promise<T>) => withMapLock(repoLocks, repo, fn);
 
   const getDeps = () => {
     NodeFS.mkdirSync(root, { recursive: true });
@@ -172,6 +182,8 @@ export function makePeerShipQueueReceiver(
       payload,
       startWorker,
       withBranchLock,
+      withRepoLock,
+      inFlightWorktrees,
     });
 
   const status: PeerShipQueueReceiver["Service"]["status"] = async (input) => {
@@ -312,6 +324,7 @@ export function makePeerShipQueueReceiver(
       deps: getDeps(),
       payload,
       callerLabel,
+      platform,
       runDeploy: options.runDeploy,
       write,
     });

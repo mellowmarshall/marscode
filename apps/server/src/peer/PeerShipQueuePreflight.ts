@@ -19,6 +19,7 @@ import {
   readRegistration,
   repoKey,
 } from "@t3tools/ship-queue/jobStore";
+import { junkAllowProblem } from "@t3tools/ship-queue/junkGate";
 import { runLocalPreflightGates } from "@t3tools/ship-queue/preflightChecks";
 import { discoverRegisteredRepos } from "@t3tools/ship-queue/repoRequirements";
 import type { CheckedSubmission } from "@t3tools/ship-queue/submit";
@@ -77,7 +78,7 @@ export interface PreflightFailure {
   readonly stderr: string;
 }
 
-export async function runDetachedPreflight(input: {
+export async function runDetachedChecks(input: {
   readonly root: string;
   readonly deps: ShipQueueDeps;
   readonly primary: string;
@@ -90,6 +91,7 @@ export async function runDetachedPreflight(input: {
   readonly bundlesDir: string;
   readonly nonce: string;
   readonly challenged: ReadonlyArray<JobRecord>;
+  readonly skipPreflight: boolean;
 }): Promise<
   | { readonly ok: true; readonly stdout: string; readonly stderr: string }
   | { readonly ok: false; readonly result: PreflightFailure }
@@ -107,6 +109,7 @@ export async function runDetachedPreflight(input: {
     bundlesDir,
     nonce,
     challenged,
+    skipPreflight,
   } = input;
   const fail = (stderr: string): { readonly ok: false; readonly result: PreflightFailure } => ({
     ok: false,
@@ -129,6 +132,17 @@ export async function runDetachedPreflight(input: {
 
   const baseSha = await revParse(deps.run, preflightWt, `origin/${baseBranch}`);
   const baseRef = baseSha ?? baseBranch;
+  const conf = baseSha
+    ? await gitOut(deps.run, preflightWt, ["show", `${baseSha}:.tree-guard.conf`])
+    : null;
+  const playbook =
+    baseSha && conf !== null
+      ? ((await gitOut(deps.run, preflightWt, ["show", `${baseSha}:playbook.json`])) ?? "")
+      : "";
+  const decl = conf !== null ? parseShipDeclaration(conf, playbook, ".tree-guard.conf") : null;
+  const declWhy = decl ? junkAllowProblem(decl, `origin/${baseBranch}`) : null;
+  if (declWhy) return fail(`ship-queue: refused: ${declWhy}\n`);
+
   for (const other of listJobIds(root, { open: true })
     .map((id) => readJob(root, id))
     .filter((job): job is JobRecord => job !== null && !isEnded(job))) {
@@ -141,14 +155,7 @@ export async function runDetachedPreflight(input: {
     }
   }
 
-  const conf = baseSha
-    ? await gitOut(deps.run, preflightWt, ["show", `${baseSha}:.tree-guard.conf`])
-    : null;
-  const playbook =
-    baseSha && conf !== null
-      ? ((await gitOut(deps.run, preflightWt, ["show", `${baseSha}:playbook.json`])) ?? "")
-      : "";
-  const decl = conf !== null ? parseShipDeclaration(conf, playbook, ".tree-guard.conf") : null;
+  if (skipPreflight) return { ok: true, stdout: "", stderr: "" };
   const checked: CheckedSubmission = {
     repo,
     primary,

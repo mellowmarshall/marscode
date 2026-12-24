@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { PEER_LINK_SHIP_QUEUE_MAX_BUNDLE_BYTES } from "@t3tools/contracts/peerLink";
-import { isParkedOnChallenge, supersedeChallengedJob } from "@t3tools/ship-queue/challengeGate";
+import { isParkedOnChallenge } from "@t3tools/ship-queue/challengeGate";
 import { watcherBlock } from "@t3tools/ship-queue/cli";
 import {
   git,
@@ -19,7 +19,7 @@ import type { JobRecord, ShipQueueDeps } from "@t3tools/ship-queue/types";
 
 import {
   resolveRegisteredPrimaryForSlug,
-  runDetachedPreflight,
+  runDetachedChecks,
   validateGitBranchName,
 } from "./PeerShipQueuePreflight.ts";
 
@@ -138,7 +138,7 @@ function wasRemoteJobBranchTip(root: string, repo: string, branch: string, sha: 
     const job = readJob(root, id);
     if (!job || !job.origin_environment_id) continue;
     if (job.repo.toLowerCase() !== slugLower || job.branch !== branch) continue;
-    if (job.head_sha === sha || job.pushed_sha === sha) return true;
+    if (job.head_sha === sha || job.pushed_sha === sha || job.rebased_head_sha === sha) return true;
   }
   return false;
 }
@@ -148,6 +148,7 @@ async function sweepStaleRemoteWorktrees(
   deps: ShipQueueDeps,
   primary: string,
   worktreesDir: string,
+  inFlightWorktrees: ReadonlySet<string>,
 ): Promise<void> {
   let entries: NodeFS.Dirent[];
   try {
@@ -166,7 +167,8 @@ async function sweepStaleRemoteWorktrees(
     if (removed >= MAX_SWEEP_ENTRIES) break;
     if (!entry.isDirectory() || entry.name.startsWith("preflight-")) continue;
     const candidate = NodePath.join(worktreesDir, entry.name);
-    if (activeWorktrees.has(canonicalPath(candidate))) continue;
+    const canon = canonicalPath(candidate);
+    if (activeWorktrees.has(canon) || inFlightWorktrees.has(canon)) continue;
     await git(deps.run, primary, ["worktree", "remove", "--force", candidate]).catch(() => {});
     NodeFS.rmSync(candidate, { recursive: true, force: true });
     removed += 1;
@@ -182,8 +184,11 @@ export async function handlePeerSubmit(input: {
   readonly payload: PeerShipQueueSubmitPayload;
   readonly startWorker: (root: string, jobId?: string) => string;
   readonly withBranchLock: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
+  readonly withRepoLock: <T>(repo: string, fn: () => Promise<T>) => Promise<T>;
+  readonly inFlightWorktrees: Set<string>;
 }): Promise<PeerShipQueueJsonResult> {
-  const { root, deps, payload, startWorker, withBranchLock } = input;
+  const { root, deps, payload, startWorker, withBranchLock, withRepoLock, inFlightWorktrees } =
+    input;
   const refuse = (reason: string, httpStatus = 200): PeerShipQueueJsonResult => ({
     httpStatus,
     exitCode: 1,
@@ -261,7 +266,6 @@ export async function handlePeerSubmit(input: {
     const worktreesDir = NodePath.join(repoDirPath, "remote-worktrees");
     NodeFS.mkdirSync(bundlesDir, { recursive: true, mode: 0o700 });
     NodeFS.mkdirSync(worktreesDir, { recursive: true, mode: 0o700 });
-    await sweepStaleRemoteWorktrees(root, deps, primary, worktreesDir);
 
     const nonce = NodeCrypto.randomBytes(6).toString("hex");
     const bundlePath = NodePath.join(bundlesDir, `${nonce}.bundle`);
@@ -269,11 +273,22 @@ export async function handlePeerSubmit(input: {
     const safeBranch = branch.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 64);
     const preflightWt = NodePath.join(worktreesDir, `preflight-${nonce}`);
     const wtPath = NodePath.join(worktreesDir, `${safeBranch}-${nonce}`);
+    const preflightCanon = canonicalPath(preflightWt);
+    const wtCanon = canonicalPath(wtPath);
     let createdPreflight = false;
     let createdWorktree = false;
+    let detachedExistingHolder: string | null = null;
     let keepWorktree = false;
     let prevBranchSha: string | null = null;
     const branchRef = `refs/heads/${branch}`;
+
+    // Reserve both candidate paths and sweep under the repo lock so concurrent submits on other
+    // branches can never delete an in-flight worktree before submitJob writes its job record.
+    await withRepoLock(repo, async () => {
+      inFlightWorktrees.add(preflightCanon);
+      inFlightWorktrees.add(wtCanon);
+      await sweepStaleRemoteWorktrees(root, deps, primary, worktreesDir, inFlightWorktrees);
+    });
 
     NodeFS.writeFileSync(bundlePath, bundleBytes, { mode: 0o600 });
     try {
@@ -329,56 +344,51 @@ export async function handlePeerSubmit(input: {
         );
       }
 
-      let stdout = "";
-      let stderr = "";
-      if (!payload.skipPreflight) {
-        const preAdd = await git(deps.run, primary, [
-          "worktree",
-          "add",
-          "--detach",
-          preflightWt,
-          payload.headSha,
-        ]);
-        if (preAdd.exitCode !== 0) {
+      const preAdd = await git(deps.run, primary, [
+        "worktree",
+        "add",
+        "--detach",
+        preflightWt,
+        payload.headSha,
+      ]);
+      if (preAdd.exitCode !== 0) {
+        return refuse(
+          `could not prepare preflight worktree for ${branch}: ${preAdd.stderr.trim() || `exit ${preAdd.exitCode}`}`,
+        );
+      }
+      createdPreflight = true;
+      const checked = await runDetachedChecks({
+        root,
+        deps,
+        primary,
+        repo,
+        branch,
+        baseBranch,
+        headSha: payload.headSha,
+        body: payload.body,
+        preflightWt,
+        bundlesDir,
+        nonce,
+        challenged,
+        skipPreflight: payload.skipPreflight,
+      });
+      if (!checked.ok) return checked.result;
+      let stdout = checked.stdout;
+      let stderr = checked.stderr;
+      await git(deps.run, primary, ["worktree", "remove", "--force", preflightWt]).catch(() => {});
+      NodeFS.rmSync(preflightWt, { recursive: true, force: true });
+      await git(deps.run, primary, ["worktree", "prune"]).catch(() => {});
+      createdPreflight = false;
+
+      if (existingHolder) {
+        // Detach rather than removing so a later submitJob failure can restore the CHALLENGED job's worktree.
+        const detached = await git(deps.run, existingHolder.worktree, ["checkout", "--detach"]);
+        if (detached.exitCode !== 0) {
           return refuse(
-            `could not prepare preflight worktree for ${branch}: ${preAdd.stderr.trim() || `exit ${preAdd.exitCode}`}`,
+            `could not detach existing worktree for ${branch}: ${detached.stderr.trim() || `exit ${detached.exitCode}`}`,
           );
         }
-        createdPreflight = true;
-        const preflight = await runDetachedPreflight({
-          root,
-          deps,
-          primary,
-          repo,
-          branch,
-          baseBranch,
-          headSha: payload.headSha,
-          body: payload.body,
-          preflightWt,
-          bundlesDir,
-          nonce,
-          challenged,
-        });
-        if (!preflight.ok) return preflight.result;
-        stdout += preflight.stdout;
-        stderr += preflight.stderr;
-        await git(deps.run, primary, ["worktree", "remove", "--force", preflightWt]).catch(
-          () => {},
-        );
-        NodeFS.rmSync(preflightWt, { recursive: true, force: true });
-        await git(deps.run, primary, ["worktree", "prune"]).catch(() => {});
-        createdPreflight = false;
-      }
-
-      for (const job of challenged) {
-        if (!supersedeChallengedJob(deps, job)) {
-          return refuse(`${repo} ${branch} is already queued or running`);
-        }
-      }
-      if (existingHolder) {
-        await git(deps.run, primary, ["worktree", "remove", "--force", existingHolder.worktree]);
-        NodeFS.rmSync(existingHolder.worktree, { recursive: true, force: true });
-        await git(deps.run, primary, ["worktree", "prune"]);
+        detachedExistingHolder = existingHolder.worktree;
       }
 
       prevBranchSha = await revParse(deps.run, primary, branchRef);
@@ -415,10 +425,22 @@ export async function handlePeerSubmit(input: {
       });
       if (!res.ok) return refuse(res.reason);
       keepWorktree = true;
+      if (detachedExistingHolder) {
+        await git(deps.run, primary, [
+          "worktree",
+          "remove",
+          "--force",
+          detachedExistingHolder,
+        ]).catch(() => {});
+        NodeFS.rmSync(detachedExistingHolder, { recursive: true, force: true });
+        await git(deps.run, primary, ["worktree", "prune"]).catch(() => {});
+        detachedExistingHolder = null;
+      }
       for (const warning of res.warnings) stderr += `ship-queue: warning: ${warning}\n`;
       stderr +=
         "ship-queue: warning: remote PeerLink submits are not bound to a controller-local guard thread; if the job changes protected files it fails with reason=unbound on the controller instead of prompting here\n";
-      stdout += `job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id, false, { remote: true })}\n`;
+      const hasVerifiedThread = Boolean(res.record.thread_id?.trim());
+      stdout += `job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id, hasVerifiedThread, { remote: true })}\n`;
       if (!payload.noStart) stdout += `${startWorker(root, res.id)}\n`;
       return { httpStatus: 200, exitCode: 0, stdout, stderr, jobId: res.id };
     } finally {
@@ -448,6 +470,13 @@ export async function handlePeerSubmit(input: {
           );
         }
       }
+      if (detachedExistingHolder && !keepWorktree) {
+        await git(deps.run, detachedExistingHolder, ["checkout", "-f", branch]).catch(() => {});
+      }
+      await withRepoLock(repo, async () => {
+        inFlightWorktrees.delete(preflightCanon);
+        inFlightWorktrees.delete(wtCanon);
+      });
     }
   });
 }

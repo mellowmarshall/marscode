@@ -1,5 +1,7 @@
-// oxlint-disable effecttsgo/global-timers -- Wire protocol parsing, socket framing, and O(n) newline reader for PeerShipQueueProxy.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Wire protocol parsing, socket framing, O(n) newline reader, and atomic controller state persistence for PeerShipQueueProxy.
+import * as NodeFS from "node:fs";
 import type * as NodeNet from "node:net";
+import * as NodePath from "node:path";
 import * as NodeStringDecoder from "node:string_decoder";
 
 import {
@@ -182,6 +184,20 @@ export async function pumpNdjsonResponse(
     if (sawExit) socket.end();
     else failSocketWithMessage(socket, "controller stream ended before command completed");
   }
+}
+
+export function writeControllerStateFile(
+  statePath: string,
+  controllerPeerId: string | null,
+  selfEnvironmentId: string,
+): void {
+  const dir = NodePath.dirname(statePath);
+  NodeFS.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${statePath}.${process.pid}.tmp`;
+  const payload = `${JSON.stringify({ v: 1, controllerPeerId, selfEnvironmentId })}\n`;
+  NodeFS.writeFileSync(tmpPath, payload, { mode: 0o600 });
+  NodeFS.chmodSync(tmpPath, 0o600);
+  NodeFS.renameSync(tmpPath, statePath);
 }
 
 export function writeSocketEvent(socket: NodeNet.Socket, event: Record<string, unknown>): void {

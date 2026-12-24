@@ -12,7 +12,7 @@ import {
   PEER_LINK_SHIP_QUEUE_STATUS_ROUTE,
   PEER_LINK_SHIP_QUEUE_SUBMIT_ROUTE,
 } from "@t3tools/contracts/peerLink";
-import { defaultDeps, runShipQueueCli } from "@t3tools/ship-queue/cli";
+import { defaultDeps, runShipQueueCli, watcherBlock } from "@t3tools/ship-queue/cli";
 import {
   createJob,
   jobReviewPath,
@@ -656,10 +656,13 @@ describe("PeerLink ship-queue forwarding", () => {
         );
 
         const socketPath = mkSockPath("t3sqb-");
+        const statePath = NodePath.join(NodePath.dirname(socketPath), "t3-sq-ctrl.json");
         const primaryCtx = yield* Layer.build(
           PeerShipQueueProxy.makeProxyLayer({
             socketPath,
+            statePath,
             shortTimeoutMs: 150,
+            submitTimeoutMs: 150,
             resolvePeerThreadId: async () => ({
               verified: true,
               threadId: "11111111-1111-4111-8111-111111111111",
@@ -673,6 +676,12 @@ describe("PeerLink ship-queue forwarding", () => {
         expect(Context.get(primaryCtx, PeerShipQueueProxy.PeerShipQueueProxy).socketPath).toBe(
           socketPath,
         );
+        expect(JSON.parse(NodeFS.readFileSync(statePath, "utf8"))).toEqual({
+          v: 1,
+          controllerPeerId: null,
+          selfEnvironmentId: spokeDescriptor.environmentId,
+        });
+        expect(NodeFS.statSync(statePath).mode & 0o077).toBe(0);
 
         // Second proxy on the same live socket must degrade cleanly instead of stopping the server.
         const secondCtx = yield* Layer.build(
@@ -689,6 +698,12 @@ describe("PeerLink ship-queue forwarding", () => {
         yield* linkTo(links, controller, "full-access");
         yield* settings.updateSettings({
           plugins: { shipQueue: { controllerPeerId: controllerDescriptor.environmentId } },
+        });
+        yield* Effect.yieldNow;
+        expect(JSON.parse(NodeFS.readFileSync(statePath, "utf8"))).toEqual({
+          v: 1,
+          controllerPeerId: controllerDescriptor.environmentId,
+          selfEnvironmentId: spokeDescriptor.environmentId,
         });
         const timeoutRes = yield* Effect.promise(() =>
           runCli(["status", "--json"], {
@@ -1133,7 +1148,339 @@ describe("PeerLink ship-queue forwarding", () => {
           }),
         );
         expect(failCode).toBe(7);
+
+        // Linux systemd user scope wraps deploy outside T3's KillMode=mixed unit.
+        const spec = PeerShipQueueDeploy.buildDeploySpawnSpec({
+          bin: fakeBin,
+          fullArgs: ["deploy", fx.controllerPrimary, "--run-id", "dep-scope"],
+          runId: "dep-scope",
+          root: fx.controllerQueue,
+          platform: "linux",
+          baseEnv: {},
+          resolveScope: () => ({
+            bin: "/usr/bin/systemd-run",
+            runtimeDir: "/run/user/1000",
+            dbusAddress: "unix:path=/run/user/1000/bus",
+          }),
+        });
+        expect(spec.command).toBe("/usr/bin/systemd-run");
+        expect(spec.args).toEqual([
+          "--user",
+          "--scope",
+          "--quiet",
+          "--collect",
+          "--description=ship-queue-deploy-dep-scope",
+          "-p",
+          "TimeoutStopSec=5s",
+          "--",
+          fakeBin,
+          "deploy",
+          fx.controllerPrimary,
+          "--run-id",
+          "dep-scope",
+        ]);
+        expect(spec.env.T3_SHIP_QUEUE_FORWARD_SOCKET).toBe("");
+        expect(spec.env.XDG_RUNTIME_DIR).toBe("/run/user/1000");
+        expect(spec.env.DBUS_SESSION_BUS_ADDRESS).toBe("unix:path=/run/user/1000/bus");
+
+        // Remote watcherBlock warns unverified (e.g. macOS) peers that the job requires a watcher.
+        expect(watcherBlock("1001", false, { remote: true })).toContain(
+          "the job does not start without one",
+        );
+        expect(watcherBlock("1001", true, { remote: true })).not.toContain(
+          "the job does not start without one",
+        );
       }),
+  );
+
+  it.live(
+    "protects in-flight multi-branch worktrees from sweep, accepts rebased_head_sha resubmit, preserves CHALLENGED jobs on skipPreflight refusal, and warns on submit timeout",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeControllerAndSpokeGit();
+        const makeBranch = (name: string, file: string, fromRef = "origin/main") => {
+          const wt = NodePath.join(fx.tmp, `wt-${name.replace(/\//g, "_")}`);
+          runGit(fx.spokePrimary, ["worktree", "add", "-b", name, wt, fromRef]);
+          NodeFS.writeFileSync(NodePath.join(wt, file), `${name}\n`);
+          runGit(wt, ["add", file]);
+          runGit(wt, ["commit", "-m", `feat: ${name}`]);
+          const sha = runGit(wt, ["rev-parse", "HEAD"]);
+          const bp = NodePath.join(fx.tmp, `${name.replace(/\//g, "_")}.bundle`);
+          runGit(wt, ["bundle", "create", bp, `^${fromRef}`, `refs/heads/${name}`]);
+          return { sha, bundleBase64: NodeFS.readFileSync(bp).toString("base64") };
+        };
+
+        // H1: Concurrent submits on 3 distinct branches with slow repoVisibility keep all 3 worktrees.
+        let enteredVis = 0;
+        let markThreeInVis!: () => void;
+        let releaseVis!: () => void;
+        const threeInVis = new Promise<void>((resolve) => {
+          markThreeInVis = resolve;
+        });
+        const visGate = new Promise<void>((resolve) => {
+          releaseVis = resolve;
+        });
+        const slowReceiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot: fx.controllerQueue,
+          makeDeps: (root) => {
+            const base = defaultDeps(root);
+            return {
+              ...base,
+              clock: { now: () => "2026-12-24T12:00:00.000Z" },
+              forge: {
+                ...base.forge,
+                repoVisibility: async () => {
+                  enteredVis += 1;
+                  if (enteredVis === 3) markThreeInVis();
+                  await visGate;
+                  return "private" as const;
+                },
+              },
+            };
+          },
+          startWorker: () => "worker=mock",
+        });
+        const b1 = makeBranch("feat/par-1", "p1.txt");
+        const b2 = makeBranch("feat/par-2", "p2.txt");
+        const b3 = makeBranch("feat/par-3", "p3.txt");
+        const parallelFiber = yield* Effect.forkChild(
+          Effect.forEach(
+            [
+              { branch: "feat/par-1", ...b1 },
+              { branch: "feat/par-2", ...b2 },
+              { branch: "feat/par-3", ...b3 },
+            ],
+            (b, idx) =>
+              Effect.promise(() =>
+                slowReceiver.submit(
+                  {
+                    repo: "owner/my_app",
+                    branch: b.branch,
+                    baseBranch: "main",
+                    headSha: b.sha,
+                    title: `Parallel ${idx}`,
+                    body: `Parallel submit.\n\nCloses #${40 + idx}\n`,
+                    review: { source: "file", log: "OK\n" },
+                    originEnvironmentId: "env-spoke",
+                    noStart: true,
+                    skipPreflight: true,
+                    bundleBase64: b.bundleBase64,
+                  },
+                  "Spoke",
+                ),
+              ),
+            { concurrency: "unbounded" },
+          ),
+        );
+        yield* Effect.promise(() => threeInVis).pipe(Effect.timeoutOption(Duration.seconds(5)));
+        releaseVis();
+        const results = yield* Fiber.join(parallelFiber);
+        expect(enteredVis).toBe(3);
+        for (const r of results) {
+          expect(r.exitCode, `stderr=${r.stderr}`).toBe(0);
+          const rec = readJob(fx.controllerQueue, r.jobId!)!;
+          expect(NodeFS.existsSync(rec.worktree)).toBe(true);
+        }
+
+        // H2: Resubmit after worker rebase + failed gate succeeds because rebased_head_sha is recognized.
+        const receiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot: fx.controllerQueue,
+          makeDeps: (root) => ({
+            ...defaultDeps(root),
+            clock: { now: () => "2026-12-24T12:00:00.000Z" },
+          }),
+          startWorker: () => "worker=mock",
+        });
+        const reb = makeBranch("feat/rebased-retry", "rr.txt");
+        const firstReb = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/rebased-retry",
+              baseBranch: "main",
+              headSha: reb.sha,
+              title: "Rebased retry",
+              body: "First.\n\nCloses #50\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: reb.bundleBase64,
+            },
+            "Spoke",
+          ),
+        );
+        expect(firstReb.exitCode).toBe(0);
+        const firstRebJob = readJob(fx.controllerQueue, firstReb.jobId!)!;
+        runGit(firstRebJob.worktree, ["commit", "--allow-empty", "-m", "simulated rebase"]);
+        const rebasedTip = runGit(firstRebJob.worktree, ["rev-parse", "HEAD"]);
+        updateJob(fx.controllerQueue, firstReb.jobId!, {
+          state: "failed",
+          reason: "house",
+          rebased_head_sha: rebasedTip,
+        });
+        const secondReb = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/rebased-retry",
+              baseBranch: "main",
+              headSha: reb.sha,
+              title: "Rebased retry 2",
+              body: "Second.\n\nCloses #50\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: reb.bundleBase64,
+            },
+            "Spoke",
+          ),
+        );
+        expect(secondReb.exitCode, `stderr=${secondReb.stderr}`).toBe(0);
+
+        // H3: Refused resubmit with skipPreflight=true (stacked branch) preserves CHALLENGED job and its worktree.
+        const baseOpen = makeBranch("feat/open-base", "ob.txt");
+        const baseOpenRes = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/open-base",
+              baseBranch: "main",
+              headSha: baseOpen.sha,
+              title: "Open base",
+              body: "Base.\n\nCloses #51\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: baseOpen.bundleBase64,
+            },
+            "Spoke",
+          ),
+        );
+        expect(baseOpenRes.exitCode).toBe(0);
+        const stackedTarget = makeBranch("feat/stacked-ch", "st.txt");
+        const stackedInit = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/stacked-ch",
+              baseBranch: "main",
+              headSha: stackedTarget.sha,
+              title: "Initial unstacked",
+              body: "Init.\n\nCloses #52\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: stackedTarget.bundleBase64,
+            },
+            "Spoke",
+          ),
+        );
+        expect(stackedInit.exitCode).toBe(0);
+        const heldJob = readJob(fx.controllerQueue, stackedInit.jobId!)!;
+        updateJob(fx.controllerQueue, stackedInit.jobId!, {
+          state: "waiting",
+          waiting_for: "challenge",
+          waiting_since: "2026-12-24T12:00:00.000Z",
+        });
+        const stackedResubmitWt = NodePath.join(fx.tmp, "wt-feat_stacked-ch");
+        runGit(stackedResubmitWt, ["reset", "--hard", baseOpen.sha]);
+        NodeFS.writeFileSync(NodePath.join(stackedResubmitWt, "st2.txt"), "stacked\n");
+        runGit(stackedResubmitWt, ["add", "st2.txt"]);
+        runGit(stackedResubmitWt, ["commit", "-m", "stacked commit"]);
+        const stackedResubSha = runGit(stackedResubmitWt, ["rev-parse", "HEAD"]);
+        const stackedBundle = NodePath.join(fx.tmp, "stacked-ch-2.bundle");
+        runGit(stackedResubmitWt, [
+          "bundle",
+          "create",
+          stackedBundle,
+          "^origin/main",
+          "refs/heads/feat/stacked-ch",
+        ]);
+        const refusedStacked = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/stacked-ch",
+              baseBranch: "main",
+              headSha: stackedResubSha,
+              title: "Stacked resubmit",
+              body: "Oops stacked.\n\nCloses #52\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: NodeFS.readFileSync(stackedBundle).toString("base64"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(refusedStacked.exitCode).toBe(1);
+        expect(refusedStacked.stderr).toContain("stacked branches do not ship");
+        expect(readJob(fx.controllerQueue, stackedInit.jobId!)?.state).toBe("waiting");
+        expect(readJob(fx.controllerQueue, stackedInit.jobId!)?.waiting_for).toBe("challenge");
+        expect(NodeFS.existsSync(heldJob.worktree)).toBe(true);
+
+        // L1 & L2: Failing settings read returns 503 (never fails open); submit timeout tells user to check status.
+        const slowSubmitReceiver: PeerShipQueueReceiver.PeerShipQueueReceiver["Service"] = {
+          ...receiver,
+          submit: () =>
+            new Promise(() => {
+              // Hang past submitTimeoutMs.
+            }),
+        };
+        const timeoutCtrl = yield* serveShipQueuePeer(
+          controllerDescriptor,
+          ShipQueuePeerHttp.layer.pipe(
+            Layer.provide(
+              Layer.succeed(PeerShipQueueReceiver.PeerShipQueueReceiver, slowSubmitReceiver),
+            ),
+          ),
+        );
+        const submitSock = mkSockPath("t3sqs-");
+        const submitCtx = yield* Layer.build(
+          PeerShipQueueProxy.makeProxyLayer({
+            socketPath: submitSock,
+            submitTimeoutMs: 150,
+            resolvePeerThreadId: async () => ({
+              verified: false,
+              error: "not Linux",
+            }),
+          }).pipe(
+            Layer.provideMerge(layerLinkingEnvironment(spokeDescriptor)),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        );
+        const links = Context.get(submitCtx, PeerLinks.PeerLinks);
+        const settings = Context.get(submitCtx, ServerSettings.ServerSettingsService);
+        yield* linkTo(links, timeoutCtrl, "full-access");
+        yield* settings.updateSettings({
+          plugins: { shipQueue: { controllerPeerId: controllerDescriptor.environmentId } },
+        });
+        const submitTimeoutRes = yield* Effect.promise(() =>
+          runCli(
+            [
+              "submit",
+              "--skip-preflight",
+              "--review",
+              fx.reviewFile,
+              fx.spokeWorktree,
+              "feat/peer-ship",
+              "Slow submit",
+              fx.bodyFile,
+            ],
+            {
+              deps: { root: fx.spokeQueue },
+              forwardSocketPath: submitSock,
+            },
+          ),
+        );
+        expect(submitTimeoutRes.code).toBe(124);
+        expect(submitTimeoutRes.stderr).toContain("check ship-queue status before resubmitting");
+      }).pipe(Effect.scoped),
   );
 
   it.effect(

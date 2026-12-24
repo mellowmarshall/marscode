@@ -8,7 +8,6 @@ import * as NodePath from "node:path";
 import {
   forwardShipQueueCommand,
   inspectConfiguredControllerPeer,
-  readConfiguredControllerPeerId,
   resolveShipQueueForwardSocketPath,
   type ShipQueueForwardEvent,
   type ShipQueueForwardRequest,
@@ -163,9 +162,48 @@ describe("ship-queue CLI PeerLink forwarding", () => {
       NodePath.join(stateDir, "settings.json"),
       JSON.stringify({ plugins: { shipQueue: { enabled: true, controllerPeerId: "env-ctrl" } } }),
     );
-    expect(readConfiguredControllerPeerId({}, { t3StateDir: stateDir })).toBe("env-ctrl");
+    expect(inspectConfiguredControllerPeer({}, { t3StateDir: stateDir })).toEqual({
+      kind: "configured",
+      peerId: "env-ctrl",
+    });
     NodeFS.writeFileSync(NodePath.join(stateDir, "environment-id"), "env-ctrl\n");
-    expect(readConfiguredControllerPeerId({}, { t3StateDir: stateDir })).toBeNull();
+    expect(inspectConfiguredControllerPeer({}, { t3StateDir: stateDir })).toEqual({
+      kind: "unconfigured",
+    });
+  });
+
+  it("reads server-written controller state file and rejects unsafe permissions or corrupt JSON", () => {
+    const dir = mkTempDir("sq-fwd-ctrl-");
+    const statePath = NodePath.join(dir, "t3-ship-queue-controller.json");
+    expect(inspectConfiguredControllerPeer({}, { controllerStatePath: statePath })).toEqual({
+      kind: "unconfigured",
+    });
+    NodeFS.writeFileSync(
+      statePath,
+      JSON.stringify({ v: 1, controllerPeerId: "env-ctrl", selfEnvironmentId: "env-spoke" }),
+      { mode: 0o600 },
+    );
+    expect(inspectConfiguredControllerPeer({}, { controllerStatePath: statePath })).toEqual({
+      kind: "configured",
+      peerId: "env-ctrl",
+    });
+    NodeFS.writeFileSync(
+      statePath,
+      JSON.stringify({ v: 1, controllerPeerId: "env-spoke", selfEnvironmentId: "env-spoke" }),
+      { mode: 0o600 },
+    );
+    expect(inspectConfiguredControllerPeer({}, { controllerStatePath: statePath })).toEqual({
+      kind: "unconfigured",
+    });
+    NodeFS.chmodSync(statePath, 0o644);
+    expect(inspectConfiguredControllerPeer({}, { controllerStatePath: statePath }).kind).toBe(
+      "error",
+    );
+    NodeFS.chmodSync(statePath, 0o600);
+    NodeFS.writeFileSync(statePath, "{bad", { mode: 0o600 });
+    expect(inspectConfiguredControllerPeer({}, { controllerStatePath: statePath }).kind).toBe(
+      "error",
+    );
   });
 
   it("fails closed when controllerPeerId is configured and the local server socket is unavailable", async () => {
@@ -423,7 +461,6 @@ describe("ship-queue CLI PeerLink forwarding", () => {
     const badJsonState = mkTempDir("sq-fwd-badjson-");
     NodeFS.writeFileSync(NodePath.join(badJsonState, "settings.json"), "{not valid json");
     expect(inspectConfiguredControllerPeer({}, { t3StateDir: badJsonState }).kind).toBe("error");
-    expect(readConfiguredControllerPeerId({}, { t3StateDir: badJsonState })).toBeNull();
 
     const badShapeState = mkTempDir("sq-fwd-badshape-");
     NodeFS.writeFileSync(

@@ -3,6 +3,7 @@ import type * as NodeNet from "node:net";
 import { PEER_LINK_SHIP_QUEUE_SUBMIT_ROUTE } from "@t3tools/contracts/peerLink";
 import {
   defaultShipQueueForwardSocketPath,
+  defaultShipQueueForwardStatePath,
   SHIP_QUEUE_FORWARD_MAX_REQUEST_BYTES,
   type ShipQueueForwardRequest,
 } from "@t3tools/guard-protocol/ship-queue-forward";
@@ -48,6 +49,7 @@ import {
   pumpNdjsonResponse,
   readBoundedText,
   routeForNonSubmit,
+  writeControllerStateFile,
   writeSocketEvent,
 } from "./PeerShipQueueWire.ts";
 
@@ -59,6 +61,7 @@ const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schem
 
 export interface PeerShipQueueProxyOptions {
   readonly socketPath?: string | undefined;
+  readonly statePath?: string | undefined;
   readonly listen?: boolean | undefined;
   readonly shortTimeoutMs?: number | undefined;
   readonly submitTimeoutMs?: number | undefined;
@@ -118,6 +121,8 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const httpClient = yield* HttpClient.HttpClient;
   const socketPath = options.socketPath ?? defaultShipQueueForwardSocketPath();
+  const statePath =
+    options.statePath ?? (options.socketPath ? undefined : defaultShipQueueForwardStatePath());
   const shortTimeoutMs = options.shortTimeoutMs ?? DEFAULT_SHORT_REQUEST_TIMEOUT_MS;
   const submitTimeoutMs = options.submitTimeoutMs ?? DEFAULT_SUBMIT_REQUEST_TIMEOUT_MS;
   const resolvePeerThreadId = options.resolvePeerThreadId ?? defaultResolvePeerThreadId;
@@ -338,7 +343,11 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
         return;
       }
       if (timedOut && !socket.destroyed) {
-        const message = `timed out talking to controller peer "${peer.link.label}"`;
+        const suffix =
+          req.op === "submit"
+            ? "; the controller may still finish queuing the job; check ship-queue status before resubmitting"
+            : "";
+        const message = `timed out talking to controller peer "${peer.link.label}"${suffix}`;
         await runPromise(
           links
             .recordOutcome(peer.link.environmentId, { error: message })
@@ -419,6 +428,20 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
       );
     },
   );
+
+  if (bound !== null && statePath !== undefined) {
+    const selfId = yield* environment.getEnvironmentId;
+    const syncState = (controllerPeerId: string | null) =>
+      Effect.sync(() => {
+        writeControllerStateFile(statePath, controllerPeerId, selfId);
+      }).pipe(Effect.ignoreCause({ log: true }));
+    const changes = yield* settings.subscribeChanges;
+    const initial = yield* settings.getSettings;
+    yield* syncState(initial.plugins.shipQueue.controllerPeerId ?? null);
+    yield* Stream.runForEach(changes, (next) =>
+      syncState(next.plugins.shipQueue.controllerPeerId ?? null),
+    ).pipe(Effect.forkScoped);
+  }
 
   return PeerShipQueueProxy.of({ socketPath: bound === null ? null : socketPath });
 });

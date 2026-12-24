@@ -94,6 +94,10 @@
       "types": "./src/jobStore.ts",
       "import": "./src/jobStore.ts"
     },
+    "./junkGate": {
+      "types": "./src/junkGate.ts",
+      "import": "./src/junkGate.ts"
+    },
     "./markers": {
       "types": "./src/markers.ts",
       "import": "./src/markers.ts"

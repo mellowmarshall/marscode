@@ -44,6 +44,8 @@ async function cli(
   const err: string[] = [];
   const code = await runShipQueueCli(argv, {
     deps: fx.deps,
+    forwardSocketPath: "",
+    t3StateDir: fx.root,
     io: {
       stdout: (t) => out.push(t),
       stderr: (t) => err.push(t),

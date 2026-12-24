@@ -184,7 +184,7 @@ export async function runJob(
   if (job.rebased_onto !== rebase.onto) {
     mark(deps.root, id, `REBASED ${markerValue(rebase.oneline)}`);
   }
-  job = updateJob(deps.root, id, { rebased_onto: rebase.onto });
+  job = updateJob(deps.root, id, { rebased_onto: rebase.onto, rebased_head_sha: rebase.head });
   if (cancelled()) return "ended";
 
   forgetStaleReview(deps.root, id, rebase.head);

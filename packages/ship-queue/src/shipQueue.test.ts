@@ -1045,6 +1045,8 @@ describe("ship-queue CLI", () => {
     const cli = (argv: ReadonlyArray<string>) =>
       runShipQueueCli(argv, {
         deps: fx.deps,
+        forwardSocketPath: "",
+        t3StateDir: fx.root,
         identifyThread: async () => "",
         io: { stdout: (t) => out.push(t), stderr: (t) => err.push(t), env: {}, cwd: fx.tmp },
         startWorker: () => {
@@ -1111,6 +1113,8 @@ describe("ship-queue CLI", () => {
     const cli = (argv: ReadonlyArray<string>) =>
       runShipQueueCli(argv, {
         deps: fx.deps,
+        forwardSocketPath: "",
+        t3StateDir: fx.root,
         identifyThread: async () => "",
         io: { stdout: (t) => out.push(t), stderr: (t) => err.push(t), env: {}, cwd: fx.tmp },
       });
@@ -1242,6 +1246,8 @@ describe("ship-queue CLI", () => {
       const err: string[] = [];
       const code = await runShipQueueCli(["status", "--json", ...args], {
         deps,
+        forwardSocketPath: "",
+        t3StateDir: fx.root,
         io: {
           stdout: (t) => out.push(t),
           stderr: (t) => err.push(t),
