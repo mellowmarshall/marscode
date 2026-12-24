@@ -9,22 +9,27 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   PEER_LINK_SHIP_QUEUE_CANCEL_ROUTE,
   PEER_LINK_SHIP_QUEUE_DEPLOY_ROUTE,
+  PEER_LINK_SHIP_QUEUE_STATUS_ROUTE,
   PEER_LINK_SHIP_QUEUE_SUBMIT_ROUTE,
 } from "@t3tools/contracts/peerLink";
 import { defaultDeps, runShipQueueCli } from "@t3tools/ship-queue/cli";
 import {
   createJob,
   jobReviewPath,
+  listJobIds,
   mark,
   readJob,
   readLog,
+  repoKey,
   updateJob,
   writeRegistration,
 } from "@t3tools/ship-queue/jobStore";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
@@ -36,6 +41,7 @@ import { makeShipQueueThreadHolds } from "../devtools/ShipQueueThreadHoldSync.ts
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import * as PeerShipQueueDeploy from "./PeerShipQueueDeploy.ts";
 import * as PeerShipQueueProxy from "./PeerShipQueueProxy.ts";
 import * as PeerShipQueueReceiver from "./PeerShipQueueReceiver.ts";
 import * as ShipQueuePeerHttp from "./shipQueueHttp.ts";
@@ -184,6 +190,14 @@ describe("PeerLink ship-queue forwarding", () => {
         let watchTick = new Promise<void>((resolve) => {
           notifyWatch = resolve;
         });
+        let liveWatchEntered!: () => void;
+        let liveWatchAborted!: () => void;
+        const watchAbortEntered = new Promise<void>((resolve) => {
+          liveWatchEntered = resolve;
+        });
+        const watchAbortFired = new Promise<void>((resolve) => {
+          liveWatchAborted = resolve;
+        });
         const pulseWatch = () => {
           const prev = notifyWatch;
           watchTick = new Promise<void>((resolve) => {
@@ -210,13 +224,19 @@ describe("PeerLink ship-queue forwarding", () => {
             write({ type: "stdout", text: JSON.stringify({ ok: true, exitCode: 0 }) + "\n" });
             return 0;
           },
-          waitForChange: (_root, _id, signal) => () =>
+          waitForChange: (_root, id, signal) => () =>
             new Promise<void>((resolve) => {
+              const isAbortJob = readJob(fx.controllerQueue, id)?.branch === "feat/watch-abort";
+              if (isAbortJob) liveWatchEntered();
               if (signal?.aborted) {
+                if (isAbortJob) liveWatchAborted();
                 resolve();
                 return;
               }
-              const onAbort = () => resolve();
+              const onAbort = () => {
+                if (isAbortJob) liveWatchAborted();
+                resolve();
+              };
               signal?.addEventListener("abort", onAbort, { once: true });
               void watchTick.then(() => {
                 signal?.removeEventListener("abort", onAbort);
@@ -277,6 +297,9 @@ describe("PeerLink ship-queue forwarding", () => {
         );
         expect(submitRes.code, `stderr=${submitRes.stderr} stdout=${submitRes.stdout}`).toBe(0);
         expect(submitRes.stdout).toContain("worker=mock");
+        expect(submitRes.stdout).toContain("remote controller");
+        expect(submitRes.stdout).not.toContain("T3 tells your thread");
+        expect(submitRes.stderr).toContain("reason=unbound");
         const jobMatch = /job=(\d+)/.exec(submitRes.stdout);
         expect(jobMatch?.[1]).toBeTruthy();
         const jobId = jobMatch![1]!;
@@ -336,7 +359,7 @@ describe("PeerLink ship-queue forwarding", () => {
         expect(watchRes.code).toBe(0);
         expect(watchRes.stdout).toContain(`DONE job=${jobId} pr=77`);
 
-        // 4b. WATCH abort cleanly disconnects without writing a spurious QUIET marker.
+        // 4b. WATCH live disconnect aborts the controller watcher promptly without writing QUIET.
         const openJob = createJob(
           fx.controllerQueue,
           {
@@ -352,14 +375,21 @@ describe("PeerLink ship-queue forwarding", () => {
           "Closes #4\n",
           { now: () => "2026-12-24T12:00:00.000Z" },
         );
-        const abortRes = yield* Effect.promise(() =>
-          runCli(["watch", openJob.id], {
-            deps: { root: fx.spokeQueue },
-            forwardSocketPath: socketPath,
-            signal: AbortSignal.abort(),
-          }),
+        const watchFiber = yield* Effect.forkChild(
+          Effect.promise((signal) =>
+            runCli(["watch", openJob.id], {
+              deps: { root: fx.spokeQueue },
+              forwardSocketPath: socketPath,
+              signal,
+            }),
+          ),
         );
-        expect(abortRes.code).toBe(130);
+        yield* Effect.promise(() => watchAbortEntered);
+        yield* Fiber.interrupt(watchFiber);
+        const abortedInTime = yield* Effect.promise(() => watchAbortFired).pipe(
+          Effect.timeoutOption(Duration.seconds(2)),
+        );
+        expect(abortedInTime._tag).toBe("Some");
         expect(readLog(fx.controllerQueue, openJob.id)).not.toContain("QUIET");
 
         // 5. CANCEL a queued job on controller
@@ -582,6 +612,528 @@ describe("PeerLink ship-queue forwarding", () => {
         expect(missingRes.code).toBe(1);
         expect(missingRes.stderr).toContain("not linked");
       }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "survives proxy bind failure, enforces non-streaming timeouts, blocks mutual controllers, and forces remote origin on missing senderEnvironmentId",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeControllerAndSpokeGit();
+        let markHangEntered!: () => void;
+        let releaseHang!: () => void;
+        const hangEntered = new Promise<void>((resolve) => {
+          markHangEntered = resolve;
+        });
+        const hangGate = new Promise<void>((resolve) => {
+          releaseHang = resolve;
+        });
+        const receiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot: fx.controllerQueue,
+          makeDeps: (root) => ({
+            ...defaultDeps(root),
+            clock: { now: () => "2026-12-24T12:00:00.000Z" },
+          }),
+          startWorker: () => "worker=mock",
+        });
+        const slowReceiver: PeerShipQueueReceiver.PeerShipQueueReceiver["Service"] = {
+          ...receiver,
+          status: async () => {
+            markHangEntered();
+            await hangGate;
+            return {
+              httpStatus: 200,
+              exitCode: 0,
+              stdout: '{"jobs":[]}\n',
+              stderr: "",
+            };
+          },
+        };
+        const controller = yield* serveShipQueuePeer(
+          controllerDescriptor,
+          ShipQueuePeerHttp.layer.pipe(
+            Layer.provide(Layer.succeed(PeerShipQueueReceiver.PeerShipQueueReceiver, slowReceiver)),
+          ),
+        );
+
+        const socketPath = mkSockPath("t3sqb-");
+        const primaryCtx = yield* Layer.build(
+          PeerShipQueueProxy.makeProxyLayer({
+            socketPath,
+            shortTimeoutMs: 150,
+            resolvePeerThreadId: async () => ({
+              verified: true,
+              threadId: "11111111-1111-4111-8111-111111111111",
+              peerPid: process.pid,
+            }),
+          }).pipe(
+            Layer.provideMerge(layerLinkingEnvironment(spokeDescriptor)),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        );
+        expect(Context.get(primaryCtx, PeerShipQueueProxy.PeerShipQueueProxy).socketPath).toBe(
+          socketPath,
+        );
+
+        // Second proxy on the same live socket must degrade cleanly instead of stopping the server.
+        const secondCtx = yield* Layer.build(
+          PeerShipQueueProxy.makeProxyLayer({ socketPath }).pipe(
+            Layer.provideMerge(layerLinkingEnvironment(spokeDescriptor)),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        );
+        expect(Context.get(secondCtx, PeerShipQueueProxy.PeerShipQueueProxy).socketPath).toBeNull();
+
+        // Real proxy timeout interrupts FetchHttpClient and exits 124.
+        const links = Context.get(primaryCtx, PeerLinks.PeerLinks);
+        const settings = Context.get(primaryCtx, ServerSettings.ServerSettingsService);
+        yield* linkTo(links, controller, "full-access");
+        yield* settings.updateSettings({
+          plugins: { shipQueue: { controllerPeerId: controllerDescriptor.environmentId } },
+        });
+        const timeoutRes = yield* Effect.promise(() =>
+          runCli(["status", "--json"], {
+            deps: { root: fx.spokeQueue },
+            forwardSocketPath: socketPath,
+          }),
+        );
+        yield* Effect.promise(() => hangEntered);
+        releaseHang();
+        expect(timeoutRes.code).toBe(124);
+        expect(timeoutRes.stderr).toContain('timed out talking to controller peer "Controller"');
+
+        // Omitting senderEnvironmentId still marks the submitted job as remote via peer session.
+        const http = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer));
+        const resolved = yield* links.resolve(controllerDescriptor.environmentId);
+        const bundlePath = NodePath.join(fx.tmp, "missing-origin.bundle");
+        runGit(fx.spokeWorktree, [
+          "bundle",
+          "create",
+          bundlePath,
+          "^origin/main",
+          "refs/heads/feat/peer-ship",
+        ]);
+        const noOriginSubmit = yield* http.execute(
+          HttpClientRequest.post(`${controller.url}${PEER_LINK_SHIP_QUEUE_SUBMIT_ROUTE}`).pipe(
+            HttpClientRequest.bearerToken(resolved.token),
+            HttpClientRequest.setHeader("content-type", "application/json"),
+            HttpClientRequest.setBody(
+              HttpBody.text(
+                JSON.stringify({
+                  repo: "owner/my_app",
+                  branch: "feat/peer-ship",
+                  baseBranch: "main",
+                  headSha: fx.headSha,
+                  title: "No origin header",
+                  body: "Tests session fallback.\n\nCloses #10\n",
+                  review: { source: "file", log: "Reviewed.\n" },
+                  noStart: true,
+                  skipPreflight: true,
+                  bundleBase64: NodeFS.readFileSync(bundlePath).toString("base64"),
+                }),
+                "application/json",
+              ),
+            ),
+          ),
+        );
+        const noOriginJson = (yield* noOriginSubmit.json) as { exitCode: number; jobId?: string };
+        expect(noOriginSubmit.status).toBe(200);
+        expect(noOriginJson.exitCode).toBe(0);
+        const storedNoOrigin = readJob(fx.controllerQueue, noOriginJson.jobId!)!;
+        expect(storedNoOrigin.origin_environment_id).toMatch(/^peer-session:/);
+
+        // Mutual controller configuration refuses all inbound forwarding with HTTP 409.
+        yield* controller.settings.updateSettings({
+          plugins: {
+            shipQueue: {
+              enabled: true,
+              controllerPeerId: spokeDescriptor.environmentId,
+            },
+          },
+        });
+        const loopStatus = yield* http.execute(
+          HttpClientRequest.post(`${controller.url}${PEER_LINK_SHIP_QUEUE_STATUS_ROUTE}`).pipe(
+            HttpClientRequest.bearerToken(resolved.token),
+            HttpClientRequest.setHeader("content-type", "application/json"),
+            HttpClientRequest.setBody(
+              HttpBody.text(
+                JSON.stringify({ json: true, all: false, ids: [] }),
+                "application/json",
+              ),
+            ),
+          ),
+        );
+        expect(loopStatus.status).toBe(409);
+        const loopDeploy = yield* http.execute(
+          HttpClientRequest.post(`${controller.url}${PEER_LINK_SHIP_QUEUE_DEPLOY_ROUTE}`).pipe(
+            HttpClientRequest.bearerToken(resolved.token),
+            HttpClientRequest.setHeader("content-type", "application/json"),
+            HttpClientRequest.setBody(
+              HttpBody.text(
+                JSON.stringify({ where: "owner/my_app", json: false }),
+                "application/json",
+              ),
+            ),
+          ),
+        );
+        expect(loopDeploy.status).toBe(409);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "protects CHALLENGED jobs on failed resubmit, checks ancestry, serializes concurrent submits, rolls back failures, and runs detached preflight",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeControllerAndSpokeGit();
+        const makeBundle = (branch: string, baseRef = "origin/main") => {
+          const p = NodePath.join(fx.tmp, `${branch.replace(/\//g, "_")}.bundle`);
+          runGit(fx.spokeWorktree, ["bundle", "create", p, `^${baseRef}`, `refs/heads/${branch}`]);
+          return NodeFS.readFileSync(p).toString("base64");
+        };
+        const makeTestDeps = (root: string) => ({
+          ...defaultDeps(root),
+          clock: { now: () => "2026-12-24T12:00:00.000Z" },
+          secretScan: async () => [],
+          vulnerabilityScan: async () => ({ kind: "pass" as const, log: "" }),
+          hygieneScan: async () => ({ kind: "pass" as const, log: "" }),
+          commentHygieneScan: async () => ({ ok: true as const }),
+          declarationChallenge: async () => ({ output: "", report: null }),
+        });
+        const receiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot: fx.controllerQueue,
+          makeDeps: makeTestDeps,
+          startWorker: () => "worker=mock",
+        });
+
+        // Unregistered repository returns 404.
+        const unreg = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/unknown",
+              branch: "feat/peer-ship",
+              baseBranch: "main",
+              headSha: fx.headSha,
+              title: "Unknown repo",
+              body: "Body.\n\nCloses #1\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: makeBundle("feat/peer-ship"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(unreg.httpStatus).toBe(404);
+
+        // Controller-only non-ancestor commits on the same branch name are refused.
+        const localOnlyBranch = "feat/controller-owned";
+        runGit(fx.controllerPrimary, ["branch", localOnlyBranch, "origin/main"]);
+        const ctrlTip = runGit(fx.controllerPrimary, ["rev-parse", localOnlyBranch]);
+        const otherWt = NodePath.join(fx.tmp, "spoke-ctrl-owned");
+        runGit(fx.spokePrimary, ["worktree", "add", "-b", localOnlyBranch, otherWt, "origin/main"]);
+        NodeFS.writeFileSync(NodePath.join(otherWt, "a.txt"), "diverged\n");
+        runGit(otherWt, ["add", "a.txt"]);
+        runGit(otherWt, ["commit", "-m", "spoke commit"]);
+        // Advance controller-owned branch to a different commit so spoke commit is not a descendant.
+        const ctrlWt = NodePath.join(fx.tmp, "ctrl-local-wt");
+        runGit(fx.controllerPrimary, ["worktree", "add", ctrlWt, localOnlyBranch]);
+        NodeFS.writeFileSync(NodePath.join(ctrlWt, "ctrl.txt"), "controller-only\n");
+        runGit(ctrlWt, ["add", "ctrl.txt"]);
+        runGit(ctrlWt, ["commit", "-m", "controller commit"]);
+        const newCtrlTip = runGit(ctrlWt, ["rev-parse", "HEAD"]);
+        runGit(fx.controllerPrimary, ["worktree", "remove", "--force", ctrlWt]);
+        const spokeDivergedSha = runGit(otherWt, ["rev-parse", "HEAD"]);
+        const divergedBundlePath = NodePath.join(fx.tmp, "diverged.bundle");
+        runGit(otherWt, [
+          "bundle",
+          "create",
+          divergedBundlePath,
+          "^origin/main",
+          `refs/heads/${localOnlyBranch}`,
+        ]);
+        const divergedRes = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: localOnlyBranch,
+              baseBranch: "main",
+              headSha: spokeDivergedSha,
+              title: "Overwrite attempt",
+              body: "Should fail.\n\nCloses #1\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: NodeFS.readFileSync(divergedBundlePath).toString("base64"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(divergedRes.exitCode).toBe(1);
+        expect(divergedRes.stderr).toContain("commits not in");
+        expect(runGit(fx.controllerPrimary, ["rev-parse", `refs/heads/${localOnlyBranch}`])).toBe(
+          newCtrlTip,
+        );
+        expect(newCtrlTip).not.toBe(ctrlTip);
+
+        // Missing prerequisite commits are refused cleanly.
+        const childWt = NodePath.join(fx.tmp, "spoke-child");
+        runGit(fx.spokePrimary, [
+          "worktree",
+          "add",
+          "-b",
+          "feat/missing-prereq",
+          childWt,
+          fx.headSha,
+        ]);
+        NodeFS.writeFileSync(NodePath.join(childWt, "child.txt"), "child\n");
+        runGit(childWt, ["add", "child.txt"]);
+        runGit(childWt, ["commit", "-m", "child commit"]);
+        const childSha = runGit(childWt, ["rev-parse", "HEAD"]);
+        const prereqBundle = NodePath.join(fx.tmp, "prereq.bundle");
+        runGit(childWt, [
+          "bundle",
+          "create",
+          prereqBundle,
+          `^${fx.headSha}`,
+          "refs/heads/feat/missing-prereq",
+        ]);
+        const missingPrereq = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/missing-prereq",
+              baseBranch: "main",
+              headSha: childSha,
+              title: "Missing prereq",
+              body: "Should fail.\n\nCloses #1\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: NodeFS.readFileSync(prereqBundle).toString("base64"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(missingPrereq.exitCode).toBe(1);
+        expect(missingPrereq.stderr).toContain("missing prerequisite commits");
+
+        // Non-skipPreflight submit runs detached preflight and succeeds.
+        const validBundle = makeBundle("feat/peer-ship");
+        const firstSubmit = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/peer-ship",
+              baseBranch: "main",
+              headSha: fx.headSha,
+              title: "With preflight",
+              body: "Runs real detached preflight.\n\nCloses #20\n",
+              review: { source: "file", log: "Reviewed.\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: false,
+              bundleBase64: validBundle,
+            },
+            "Spoke",
+          ),
+        );
+        expect(firstSubmit.exitCode, `stderr=${firstSubmit.stderr}`).toBe(0);
+        const jobId = firstSubmit.jobId!;
+
+        // Park the job on CHALLENGED; a failing preflight resubmit must leave it untouched.
+        updateJob(fx.controllerQueue, jobId, {
+          state: "waiting",
+          waiting_for: "challenge",
+          waiting_since: "2026-12-24T12:00:00.000Z",
+        });
+        const failingReceiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot: fx.controllerQueue,
+          makeDeps: (root) => {
+            const base = makeTestDeps(root);
+            return {
+              ...base,
+              run: async (input) =>
+                input.command === "gitleaks"
+                  ? { exitCode: 1, stdout: "", stderr: "leaked fake secret" }
+                  : base.run(input),
+            };
+          },
+          startWorker: () => "worker=mock",
+        });
+        const failedResubmit = yield* Effect.promise(() =>
+          failingReceiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/peer-ship",
+              baseBranch: "main",
+              headSha: fx.headSha,
+              title: "Failing resubmit",
+              body: "Fixed.\n\n## Premise\nAdjusted approach.\n\nCloses #20\n",
+              review: { source: "file", log: "Reviewed again.\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: false,
+              bundleBase64: validBundle,
+            },
+            "Spoke",
+          ),
+        );
+        expect(failedResubmit.exitCode).toBe(1);
+        expect(readJob(fx.controllerQueue, jobId)?.state).toBe("waiting");
+        expect(readJob(fx.controllerQueue, jobId)?.waiting_for).toBe("challenge");
+
+        // Valid resubmit with ## Premise supersedes the CHALLENGED job cleanly.
+        const goodResubmit = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/peer-ship",
+              baseBranch: "main",
+              headSha: fx.headSha,
+              title: "Passing resubmit",
+              body: "Fixed.\n\n## Premise\nAdjusted approach.\n\nCloses #20\n",
+              review: { source: "file", log: "Reviewed again.\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: false,
+              bundleBase64: validBundle,
+            },
+            "Spoke",
+          ),
+        );
+        expect(goodResubmit.exitCode, `stderr=${goodResubmit.stderr}`).toBe(0);
+        expect(readJob(fx.controllerQueue, jobId)?.reason).toBe("superseded");
+        expect(goodResubmit.jobId).not.toBe(jobId);
+
+        // Concurrent submits on the same branch serialize via branch lock: one succeeds, one is refused.
+        const raceWt = NodePath.join(fx.tmp, "spoke-race");
+        runGit(fx.spokePrimary, ["worktree", "add", "-b", "feat/race", raceWt, "origin/main"]);
+        NodeFS.writeFileSync(NodePath.join(raceWt, "race.txt"), "race\n");
+        runGit(raceWt, ["add", "race.txt"]);
+        runGit(raceWt, ["commit", "-m", "race commit"]);
+        const raceSha = runGit(raceWt, ["rev-parse", "HEAD"]);
+        const raceBundlePath = NodePath.join(fx.tmp, "race.bundle");
+        runGit(raceWt, [
+          "bundle",
+          "create",
+          raceBundlePath,
+          "^origin/main",
+          "refs/heads/feat/race",
+        ]);
+        const racePayload = {
+          repo: "owner/my_app",
+          branch: "feat/race",
+          baseBranch: "main",
+          headSha: raceSha,
+          title: "Race submit",
+          body: "Race.\n\nCloses #30\n",
+          review: { source: "file" as const, log: "Reviewed.\n" },
+          originEnvironmentId: "env-spoke",
+          noStart: true,
+          skipPreflight: true,
+          bundleBase64: NodeFS.readFileSync(raceBundlePath).toString("base64"),
+        };
+        const [r1, r2] = yield* Effect.promise(() =>
+          Promise.all([
+            receiver.submit(racePayload, "Spoke"),
+            receiver.submit(racePayload, "Spoke"),
+          ]),
+        );
+        expect([r1.exitCode, r2.exitCode].toSorted()).toEqual([0, 1]);
+        expect((r1.exitCode === 1 ? r1 : r2).stderr).toContain("already queued or running");
+
+        // Rollback removes temporary remote worktrees on failed submit (bad review sha mismatch via bundle).
+        const wtDir = NodePath.join(
+          fx.controllerQueue,
+          "repos",
+          repoKey("owner/my_app"),
+          "remote-worktrees",
+        );
+        const beforeCount = listJobIds(fx.controllerQueue).length;
+        const mismatch = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              ...racePayload,
+              branch: "feat/mismatch",
+              headSha: "f".repeat(40),
+            },
+            "Spoke",
+          ),
+        );
+        expect(mismatch.exitCode).toBe(1);
+        expect(listJobIds(fx.controllerQueue)).toHaveLength(beforeCount);
+        const lingeringPreflight = NodeFS.readdirSync(wtDir).filter((name) =>
+          name.startsWith("preflight-"),
+        );
+        expect(lingeringPreflight).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "runs detached deploy via executable script, separates log/stdout/stderr, disables forward socket, and preserves exit code",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeControllerAndSpokeGit();
+        const fakeBin = NodePath.join(fx.tmp, "fake-ship-queue.mjs");
+        NodeFS.writeFileSync(
+          fakeBin,
+          [
+            "#!/usr/bin/env node",
+            'import * as fs from "node:fs";',
+            "const args = process.argv.slice(2);",
+            'const logIdx = args.indexOf("--log-file");',
+            'const logFile = logIdx >= 0 ? args[logIdx + 1] : "";',
+            'const fwdVal = Object.prototype.hasOwnProperty.call(process.env, "T3_SHIP_QUEUE_FORWARD_SOCKET") ? JSON.stringify(process.env.T3_SHIP_QUEUE_FORWARD_SOCKET) : "MISSING";',
+            "fs.appendFileSync(logFile, `STEP_LOG fwd=${fwdVal}\\n`);",
+            'process.stdout.write(`STDOUT_JSON ${args.join(" ")}\\n`);',
+            'process.stderr.write("STDERR_WARN\\n");',
+            'process.exit(args.includes("--env") && args.includes("prod") ? 7 : 0);',
+            "",
+          ].join("\n"),
+        );
+        NodeFS.chmodSync(fakeBin, 0o755);
+
+        const okEvents: PeerShipQueueDeploy.PeerShipQueueDeployEvent[] = [];
+        const okCode = yield* Effect.promise(() =>
+          PeerShipQueueDeploy.runDetachedDeployFromLog({
+            root: fx.controllerQueue,
+            primary: fx.controllerPrimary,
+            repoSlug: "owner/my_app",
+            runId: "dep-test-ok",
+            args: ["--env", "test"],
+            bin: fakeBin,
+            write: (ev) => okEvents.push(ev),
+          }),
+        );
+        expect(okCode).toBe(0);
+        const stdoutText = okEvents
+          .filter((ev) => ev.type === "stdout")
+          .map((ev) => ev.text)
+          .join("");
+        const stderrText = okEvents
+          .filter((ev) => ev.type === "stderr")
+          .map((ev) => ev.text)
+          .join("");
+        expect(stdoutText).toContain('STEP_LOG fwd=""');
+        expect(stdoutText).toContain("--run-id dep-test-ok");
+        expect(stderrText).toBe("STDERR_WARN\n");
+
+        const failEvents: PeerShipQueueDeploy.PeerShipQueueDeployEvent[] = [];
+        const failCode = yield* Effect.promise(() =>
+          PeerShipQueueDeploy.runDetachedDeployFromLog({
+            root: fx.controllerQueue,
+            primary: fx.controllerPrimary,
+            repoSlug: "owner/my_app",
+            runId: "dep-test-fail",
+            args: ["--env", "prod"],
+            bin: fakeBin,
+            write: (ev) => failEvents.push(ev),
+          }),
+        );
+        expect(failCode).toBe(7);
+      }),
   );
 
   it.effect(

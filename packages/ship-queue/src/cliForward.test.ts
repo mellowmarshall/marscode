@@ -6,6 +6,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  forwardShipQueueCommand,
+  inspectConfiguredControllerPeer,
   readConfiguredControllerPeerId,
   resolveShipQueueForwardSocketPath,
   type ShipQueueForwardEvent,
@@ -18,8 +20,11 @@ import { createJob } from "./jobStore.ts";
 
 const cleanupDirs: string[] = [];
 const cleanupServers: NodeNet.Server[] = [];
+const cleanupSockets = new Set<NodeNet.Socket>();
 
 afterEach(async () => {
+  for (const socket of cleanupSockets) socket.destroy();
+  cleanupSockets.clear();
   for (const server of cleanupServers.splice(0).toReversed()) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -88,6 +93,8 @@ async function startMockForwardServer(
   const socketPath = NodePath.join(dir, "t3-ship-queue-forward.sock");
   const requests: ShipQueueForwardRequest[] = [];
   const server = NodeNet.createServer((socket) => {
+    cleanupSockets.add(socket);
+    socket.once("close", () => cleanupSockets.delete(socket));
     let buf = "";
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
@@ -204,7 +211,7 @@ describe("ship-queue CLI PeerLink forwarding", () => {
     const payload = JSON.parse(res.stdout) as { total_count: number };
     expect(payload.total_count).toBe(1);
     expect(mock.requests).toHaveLength(1);
-    expect(mock.requests[0]?.op).toBe("status");
+    expect(mock.requests[0]?.op).toBe("probe");
   });
 
   it("forwards submit with a valid git bundle, resolved review log, and commit flag", async () => {
@@ -263,6 +270,9 @@ describe("ship-queue CLI PeerLink forwarding", () => {
   it("forwards status, watch, cancel, and resume/override cleanly", async () => {
     const root = mkTempDir("sq-fwd-root-");
     const mock = await startMockForwardServer((req) => {
+      if (req.op === "probe") {
+        return [{ type: "remote", controllerPeerId: "env-ctrl" }];
+      }
       if (req.op === "status") {
         return [
           { type: "stdout", text: '{"jobs":[]}\n' },
@@ -319,7 +329,7 @@ describe("ship-queue CLI PeerLink forwarding", () => {
     });
     expect(rs.code).toBe(0);
     expect(rs.stdout).toContain("resume recorded");
-    expect(mock.requests[3]).toEqual({
+    expect(mock.requests.at(-1)).toEqual({
       v: 1,
       op: "resume",
       jobId: "1042",
@@ -359,5 +369,90 @@ describe("ship-queue CLI PeerLink forwarding", () => {
       sha: fx.headSha,
       json: true,
     });
+  });
+
+  it("handles probe timeout by falling back locally when unconfigured and failing closed when configured", async () => {
+    const root = mkTempDir("sq-fwd-root-");
+    const unconfiguredState = mkTempDir("sq-fwd-unconf-");
+    const configuredState = mkTempDir("sq-fwd-conf-");
+    NodeFS.writeFileSync(
+      NodePath.join(configuredState, "settings.json"),
+      JSON.stringify({ plugins: { shipQueue: { enabled: true, controllerPeerId: "env-ctrl" } } }),
+    );
+    const dir = mkTempDir("sq-fwd-hang-");
+    const socketPath = NodePath.join(dir, "t3-ship-queue-forward.sock");
+    const server = NodeNet.createServer((socket) => {
+      // Hold connection open past probe timeout without replying.
+      cleanupSockets.add(socket);
+      socket.once("close", () => cleanupSockets.delete(socket));
+      socket.on("error", () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    NodeFS.chmodSync(socketPath, 0o600);
+    cleanupServers.push(server);
+
+    const unconfRes = await runCli(["status", "--json"], {
+      deps: { root },
+      forwardSocketPath: socketPath,
+      t3StateDir: unconfiguredState,
+    });
+    expect(unconfRes.code).toBe(0);
+    expect((JSON.parse(unconfRes.stdout) as { total_count: number }).total_count).toBe(0);
+
+    const confRes = await runCli(["status", "--json"], {
+      deps: { root },
+      forwardSocketPath: socketPath,
+      t3StateDir: configuredState,
+    });
+    expect(confRes.code).toBe(1);
+    expect(confRes.stderr).toContain("env-ctrl");
+    expect(confRes.stderr).toContain("probe in time");
+
+    let stderr = "";
+    const directTimeout = await forwardShipQueueCommand(
+      { v: 1, op: "status", json: true, all: false, ids: [] },
+      { stdout: () => {}, stderr: (t) => (stderr += t) },
+      { socketPath, timeoutMs: 100 },
+    );
+    expect(directTimeout).toEqual({ kind: "forwarded", exitCode: 124 });
+    expect(stderr).toContain("timed out");
+  });
+
+  it("fails closed on corrupt or bad-shape settings.json instead of treating it as unconfigured", async () => {
+    const root = mkTempDir("sq-fwd-root-");
+    const badJsonState = mkTempDir("sq-fwd-badjson-");
+    NodeFS.writeFileSync(NodePath.join(badJsonState, "settings.json"), "{not valid json");
+    expect(inspectConfiguredControllerPeer({}, { t3StateDir: badJsonState }).kind).toBe("error");
+    expect(readConfiguredControllerPeerId({}, { t3StateDir: badJsonState })).toBeNull();
+
+    const badShapeState = mkTempDir("sq-fwd-badshape-");
+    NodeFS.writeFileSync(
+      NodePath.join(badShapeState, "settings.json"),
+      JSON.stringify({ plugins: { shipQueue: { controllerPeerId: 42 } } }),
+    );
+    expect(inspectConfiguredControllerPeer({}, { t3StateDir: badShapeState }).kind).toBe("error");
+
+    const res = await runCli(["status", "--json"], {
+      deps: { root },
+      forwardSocketPath: NodePath.join(root, "missing.sock"),
+      t3StateDir: badJsonState,
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("cannot be verified");
+  });
+
+  it("treats empty T3_SHIP_QUEUE_FORWARD_SOCKET outside test mode as unavailable (fail-closed if configured, local if not)", () => {
+    expect(
+      resolveShipQueueForwardSocketPath({
+        T3_SHIP_QUEUE_FORWARD_SOCKET: "",
+        HOST_GUARDS_TEST: "1",
+      }),
+    ).toBeNull();
+    expect(
+      resolveShipQueueForwardSocketPath(
+        { T3_SHIP_QUEUE_FORWARD_SOCKET: "", HOST_GUARDS_TEST: "1" },
+        { allowTestOverride: true },
+      ),
+    ).toBeNull();
   });
 });

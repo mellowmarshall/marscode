@@ -14,6 +14,7 @@ export const SHIP_QUEUE_FORWARD_MAX_BUNDLE_BYTES = 24 * 1024 * 1024;
 export const SHIP_QUEUE_FORWARD_MAX_REQUEST_BYTES = 36 * 1024 * 1024;
 export const SHIP_QUEUE_FORWARD_MAX_REPLY_LINE_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 export const SHIP_QUEUE_FORWARD_PROBE_TIMEOUT_MS = 2_000;
+export const SHIP_QUEUE_FORWARD_SHORT_TIMEOUT_MS = 65_000;
 
 export interface ShipQueueForwardReview {
   readonly source: "file" | "thread" | "body";
@@ -77,9 +78,15 @@ export type ShipQueueForwardEvent =
 
 export type ShipQueueForwardResult =
   | { readonly kind: "unavailable" }
+  | { readonly kind: "probe_timeout" }
   | { readonly kind: "local" }
   | { readonly kind: "remote"; readonly controllerPeerId?: string | undefined }
   | { readonly kind: "forwarded"; readonly exitCode: number };
+
+export type ConfiguredControllerState =
+  | { readonly kind: "unconfigured" }
+  | { readonly kind: "configured"; readonly peerId: string }
+  | { readonly kind: "error"; readonly message: string };
 
 export interface ShipQueueForwardResolveOptions {
   /** Must be set explicitly by tests; caller-controlled `HOST_GUARDS_TEST=1` alone never unlocks custom socket paths. */
@@ -128,9 +135,76 @@ export function resolveShipQueueForwardSocketPath(
 
 /**
  * Reads `plugins.shipQueue.controllerPeerId` from T3's persisted `settings.json` when the local
- * forwarding socket is unreachable, so a spoke fails closed instead of silently writing to a local
- * split-brain queue. Returns `null` when unset or equal to this host's own `environment-id`.
+ * forwarding socket is unreachable or times out, so a spoke fails closed instead of silently
+ * writing to a local split-brain queue. Only `ENOENT` means "unconfigured"; unreadable or corrupt
+ * settings return `"error"` so callers fail closed.
  */
+export function inspectConfiguredControllerPeer(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  options?: {
+    readonly allowTestOverride?: boolean | undefined;
+    readonly t3StateDir?: string | undefined;
+  },
+): ConfiguredControllerState {
+  const home = canonicalConfigHomeDir(env, { allowTestOverride: options?.allowTestOverride });
+  const stateDir = options?.t3StateDir?.trim() || NodePath.join(home, ".t3", "userdata");
+  const settingsPath = NodePath.join(stateDir, "settings.json");
+  let rawText: string;
+  try {
+    rawText = NodeFS.readFileSync(settingsPath, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { kind: "unconfigured" };
+    }
+    return {
+      kind: "error",
+      message: `could not read ${settingsPath} (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText) as unknown;
+  } catch (err) {
+    return {
+      kind: "error",
+      message: `could not parse ${settingsPath} (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { kind: "error", message: `${settingsPath} is not a JSON object` };
+  }
+  const plugins = (parsed as Record<string, unknown>).plugins;
+  if (plugins === undefined || plugins === null) return { kind: "unconfigured" };
+  if (typeof plugins !== "object" || Array.isArray(plugins)) {
+    return { kind: "error", message: `${settingsPath}: plugins is not a JSON object` };
+  }
+  const shipQueue = (plugins as Record<string, unknown>).shipQueue;
+  if (shipQueue === undefined || shipQueue === null) return { kind: "unconfigured" };
+  if (typeof shipQueue !== "object" || Array.isArray(shipQueue)) {
+    return { kind: "error", message: `${settingsPath}: plugins.shipQueue is not a JSON object` };
+  }
+  const raw = (shipQueue as Record<string, unknown>).controllerPeerId;
+  if (raw === undefined || raw === null) return { kind: "unconfigured" };
+  if (typeof raw !== "string") {
+    return {
+      kind: "error",
+      message: `${settingsPath}: plugins.shipQueue.controllerPeerId must be a string`,
+    };
+  }
+  const controllerPeerId = raw.trim();
+  if (!controllerPeerId) return { kind: "unconfigured" };
+  try {
+    const selfId = NodeFS.readFileSync(NodePath.join(stateDir, "environment-id"), "utf8").trim();
+    if (selfId && selfId === controllerPeerId) return { kind: "unconfigured" };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      // Unknown self environment id: fail closed.
+    }
+  }
+  return { kind: "configured", peerId: controllerPeerId };
+}
+
+/** Backwards-compatible convenience returning the configured controller peer ID, or null when unconfigured/self. */
 export function readConfiguredControllerPeerId(
   env: Readonly<Record<string, string | undefined>> = process.env,
   options?: {
@@ -138,30 +212,8 @@ export function readConfiguredControllerPeerId(
     readonly t3StateDir?: string | undefined;
   },
 ): string | null {
-  const home = canonicalConfigHomeDir(env, { allowTestOverride: options?.allowTestOverride });
-  const stateDir = options?.t3StateDir?.trim() || NodePath.join(home, ".t3", "userdata");
-  const settingsPath = NodePath.join(stateDir, "settings.json");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(NodeFS.readFileSync(settingsPath, "utf8")) as unknown;
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const plugins = (parsed as Record<string, unknown>).plugins;
-  if (!plugins || typeof plugins !== "object" || Array.isArray(plugins)) return null;
-  const shipQueue = (plugins as Record<string, unknown>).shipQueue;
-  if (!shipQueue || typeof shipQueue !== "object" || Array.isArray(shipQueue)) return null;
-  const raw = (shipQueue as Record<string, unknown>).controllerPeerId;
-  const controllerPeerId = typeof raw === "string" ? raw.trim() : "";
-  if (!controllerPeerId) return null;
-  try {
-    const selfId = NodeFS.readFileSync(NodePath.join(stateDir, "environment-id"), "utf8").trim();
-    if (selfId && selfId === controllerPeerId) return null;
-  } catch {
-    // Unknown self environment id: fail closed.
-  }
-  return controllerPeerId;
+  const state = inspectConfiguredControllerPeer(env, options);
+  return state.kind === "configured" ? state.peerId : null;
 }
 
 export interface ForwardCommandOptions extends ShipQueueForwardResolveOptions {
@@ -214,6 +266,8 @@ export function forwardShipQueueCommand(
             socket.destroy();
             if (!wroteRequest) {
               resolve({ kind: "unavailable" });
+            } else if (request.op === "probe") {
+              resolve({ kind: "probe_timeout" });
             } else {
               handlers.stderr(
                 "ship-queue: timed out waiting for local T3 server to forward command\n",

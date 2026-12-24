@@ -152,11 +152,18 @@ function stageOf(logText: string): string {
   return stage;
 }
 
-export function watcherBlock(id: string, bound: boolean): string {
-  return [
-    bound
+export function watcherBlock(
+  id: string,
+  bound: boolean,
+  options?: { readonly remote?: boolean | undefined },
+): string {
+  const heading = options?.remote
+    ? "This job was forwarded to a remote controller (thread notices are not delivered back here yet); follow it with:"
+    : bound
       ? "The job is bound to your thread, so it runs without a watch: T3 tells your thread when the owner decides, when it is CHALLENGED, and when the job ends. To follow it anyway:"
-      : "Arm the watcher now, before anything else: the job does not start without one.",
+      : "Arm the watcher now, before anything else: the job does not start without one.";
+  return [
+    heading,
     `  ship-queue watch ${id}`,
     "The watch prints each marker as it lands and exits on DONE job= (0) or FAILED reason= (1).",
     "It exits 2 on QUIET job= (the job keeps running; look, then re-arm or cancel), 3 on",

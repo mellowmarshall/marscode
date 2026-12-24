@@ -24,6 +24,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerShipQueueReceiver from "./PeerShipQueueReceiver.ts";
@@ -82,6 +83,15 @@ const admitFullAccessLink = Effect.gen(function* () {
   const current = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
   if (current !== null && !current.plugins.shipQueue.enabled) {
     return jsonError(503, "Ship Queue is disabled on this controller.");
+  }
+  const envOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const selfId = envOpt._tag === "Some" ? yield* envOpt.value.getEnvironmentId : undefined;
+  const controllerPeerId = current?.plugins.shipQueue.controllerPeerId ?? null;
+  if (controllerPeerId && controllerPeerId !== selfId) {
+    return jsonError(
+      409,
+      "This environment forwards ship-queue commands to another controller and refuses inbound forwarding to prevent loops.",
+    );
   }
   return {
     caller: client.value,
@@ -265,6 +275,9 @@ function makeSubmitRoute(receiver: PeerShipQueueReceiver.PeerShipQueueReceiver["
           admitted.linkExpiresAt,
         );
       }
+      const rawOrigin =
+        typeof body.senderEnvironmentId === "string" ? body.senderEnvironmentId.trim() : "";
+      const originEnvironmentId = rawOrigin || `peer-session:${admitted.caller.sessionId}`;
       const result = yield* Effect.promise(() =>
         receiver.submit(
           {
@@ -281,9 +294,7 @@ function makeSubmitRoute(receiver: PeerShipQueueReceiver.PeerShipQueueReceiver["
             },
             ...(typeof body.session === "string" ? { session: body.session } : {}),
             ...(typeof body.threadId === "string" ? { threadId: body.threadId } : {}),
-            ...(typeof body.senderEnvironmentId === "string"
-              ? { senderEnvironmentId: body.senderEnvironmentId }
-              : {}),
+            originEnvironmentId,
             noStart: body.noStart as boolean,
             skipPreflight: body.skipPreflight as boolean,
             bundleBase64: body.bundleBase64 as string,

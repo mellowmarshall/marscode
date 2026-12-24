@@ -5,10 +5,11 @@ import * as NodePath from "node:path";
 
 import {
   forwardShipQueueCommand,
+  inspectConfiguredControllerPeer,
   probeShipQueueForward,
-  readConfiguredControllerPeerId,
   SHIP_QUEUE_FORWARD_MAX_BUNDLE_BYTES,
   SHIP_QUEUE_FORWARD_PROTOCOL_VERSION,
+  SHIP_QUEUE_FORWARD_SHORT_TIMEOUT_MS,
   type ShipQueueForwardRequest,
 } from "@t3tools/guard-protocol/ship-queue-forward";
 
@@ -41,22 +42,34 @@ function forwardOpts(io: CliIo, options: CliOptions) {
   };
 }
 
-function handleUnavailable(io: CliIo, options: CliOptions): number | null {
-  const peerId = readConfiguredControllerPeerId(io.env, {
+function handleUnavailable(
+  io: CliIo,
+  options: CliOptions,
+  reason: "unavailable" | "probe_timeout",
+): number | null {
+  const configured = inspectConfiguredControllerPeer(io.env, {
     allowTestOverride: options.allowForwardTestOverride,
     t3StateDir: options.t3StateDir,
   });
-  if (!peerId) return null;
+  if (configured.kind === "unconfigured") return null;
+  if (configured.kind === "error") {
+    io.stderr(
+      `ship-queue: local T3 Code server is ${reason === "probe_timeout" ? "unresponsive" : "unreachable"} and controller configuration cannot be verified (${configured.message}); refusing to fall back locally\n`,
+    );
+    return 1;
+  }
+  const detail =
+    reason === "probe_timeout" ? "did not answer the forwarding probe in time" : "is unreachable";
   io.stderr(
-    `ship-queue: configured to forward to controller peer ${peerId}, but the local T3 Code server is unreachable. Start T3 Code and retry.\n`,
+    `ship-queue: configured to forward to controller peer ${configured.peerId}, but the local T3 Code server ${detail}. Start or inspect T3 Code and retry.\n`,
   );
   return 1;
 }
 
 /**
  * Resolves whether this invocation should forward to a remote controller (`"remote"`) or run
- * locally (`"local"`), or returns a fail-closed exit code when a controller is configured and the
- * local T3 server is unreachable.
+ * locally (`"local"`), or returns a fail-closed exit code when a controller is configured (or
+ * settings are unreadable) and the local T3 server is unreachable or timed out.
  */
 async function resolveForwardMode(
   io: CliIo,
@@ -66,7 +79,8 @@ async function resolveForwardMode(
   if (res.kind === "remote") return "remote";
   if (res.kind === "local") return "local";
   if (res.kind === "forwarded") return res.exitCode;
-  return handleUnavailable(io, options) ?? "local";
+  const unavailableKind = res.kind === "probe_timeout" ? "probe_timeout" : "unavailable";
+  return handleUnavailable(io, options, unavailableKind) ?? "local";
 }
 
 /**
@@ -78,15 +92,24 @@ export async function tryForwardDirectCommand(
   io: CliIo,
   options: CliOptions,
 ): Promise<number | null> {
+  const mode = await resolveForwardMode(io, options);
+  if (mode === "local") return null;
+  if (typeof mode === "number") return mode;
+  const timeoutMs =
+    request.op === "status" || request.op === "cancel"
+      ? SHIP_QUEUE_FORWARD_SHORT_TIMEOUT_MS
+      : undefined;
   const res = await forwardShipQueueCommand(
     request,
     { stdout: io.stdout, stderr: io.stderr },
-    forwardOpts(io, options),
+    { ...forwardOpts(io, options), ...(timeoutMs ? { timeoutMs } : {}) },
   );
   if (res.kind === "forwarded") return res.exitCode;
-  if (res.kind === "local") return null;
-  if (res.kind === "remote") return null;
-  return handleUnavailable(io, options);
+  if (res.kind === "local" || res.kind === "remote") return null;
+  io.stderr(
+    "ship-queue: local T3 Code server became unavailable before command completed; refusing to fall back locally\n",
+  );
+  return 1;
 }
 
 async function createBranchBundleBase64(input: {
