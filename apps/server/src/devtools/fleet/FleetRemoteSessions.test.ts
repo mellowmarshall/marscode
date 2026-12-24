@@ -206,7 +206,8 @@ describe("Fleet SSH probe hot processes", () => {
     expect(node.sessions?.[0]?.close_allowed).toBe(false);
   });
 
-  it("runs the POSIX docker timeout fallback without GNU timeout or gtimeout", () => {
+  it("runs the POSIX docker timeout fallback without GNU timeout or gtimeout, collecting stats only for running containers", () => {
+    expect(REMOTE_PROBE_SCRIPT).toContain('"$HOME/.local/bin/docker"');
     const dockerStart = REMOTE_PROBE_SCRIPT.indexOf('echo "---DOCKER---"');
     const dockerEnd = REMOTE_PROBE_SCRIPT.indexOf('echo "---END---"');
     expect(dockerStart).toBeGreaterThan(-1);
@@ -218,26 +219,65 @@ describe("Fleet SSH probe hot processes", () => {
       const binDir = NodePath.join(dir, "bin");
       NodeFS.mkdirSync(binDir, { recursive: true });
       const fakeDocker = NodePath.join(binDir, "docker");
+      const statsMarker = NodePath.join(dir, "stats-called");
       NodeFS.writeFileSync(
         fakeDocker,
-        `#!/bin/sh\nprintf 'abc123\\tweb-1\\trunning\\tUp 2m\\tnginx:latest\\tproj\\tweb\\tfalse\\t/app\\t80/tcp\\n'\n`,
+        `#!/bin/sh
+if [ "$1" = "ps" ]; then
+  if [ "$FAKE_RUNNING" = "1" ]; then
+    printf 'abc123\\tweb-1\\trunning\\tUp 2m\\tnginx:latest\\tproj\\tweb\\tfalse\\t/app\\t80/tcp\\n'
+  else
+    printf 'def456\\told-1\\texited\\tExited (0)\\tnginx:latest\\tproj\\told\\tfalse\\t/app\\t\\n'
+  fi
+elif [ "$1" = "stats" ]; then
+  echo called > "${statsMarker}"
+  printf 'abc123\\t3.2%%\\t64MiB / 8GiB\\n'
+fi
+`,
         { mode: 0o755 },
       );
       // Symlink only `sleep` so neither `timeout` nor `gtimeout` exists on PATH.
       const sleepBin = ["/bin/sleep", "/usr/bin/sleep"].find((p) => NodeFS.existsSync(p));
       if (sleepBin) NodeFS.symlinkSync(sleepBin, NodePath.join(binDir, "sleep"));
 
-      const res = NodeChildProcess.spawnSync(
+      const runningRes = NodeChildProcess.spawnSync(
         "/bin/sh",
         ["-c", `docker="${fakeDocker}"\n${snippet}`],
         {
-          env: { PATH: binDir },
+          env: { PATH: binDir, FAKE_RUNNING: "1" },
           encoding: "utf8",
         },
       );
-      expect(res.status).toBe(0);
-      expect(res.stdout).toContain("---DOCKER---");
-      expect(res.stdout).toContain("abc123\tweb-1\trunning");
+      expect(runningRes.status).toBe(0);
+      expect(runningRes.stdout).toContain("---DOCKER---");
+      expect(runningRes.stdout).toContain("abc123\tweb-1\trunning");
+      expect(runningRes.stdout).toContain("---DOCKER_STATS---");
+      expect(runningRes.stdout).toContain("abc123\t3.2%\t64MiB / 8GiB");
+      expect(NodeFS.existsSync(statsMarker)).toBe(true);
+
+      const parsed = parseRemoteProbeOutput(
+        "ci-box",
+        `---OS---\nLinux\n---CPUS---\n4\n${runningRes.stdout}---END---\n`,
+        "ci-box",
+      );
+      expect(parsed.servers?.[0]).toMatchObject({
+        id: "proj/web",
+        cpu_pct: 3.2,
+        mem_bytes: 64 * 1024 * 1024,
+      });
+
+      NodeFS.rmSync(statsMarker);
+      const stoppedRes = NodeChildProcess.spawnSync(
+        "/bin/sh",
+        ["-c", `docker="${fakeDocker}"\n${snippet}`],
+        {
+          env: { PATH: binDir, FAKE_RUNNING: "0" },
+          encoding: "utf8",
+        },
+      );
+      expect(stoppedRes.status).toBe(0);
+      expect(stoppedRes.stdout).not.toContain("---DOCKER_STATS---");
+      expect(NodeFS.existsSync(statsMarker)).toBe(false);
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }

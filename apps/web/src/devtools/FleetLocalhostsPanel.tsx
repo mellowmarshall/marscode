@@ -128,7 +128,10 @@ export function FleetLocalhostsPanel({
     const up = isServerUp(srv);
     const openUrl = up ? serverOpenUrl(srv, host.isLocal) : null;
     const verb: "start" | "stop" = up ? "stop" : "start";
-    const canAct = host.isLocal && serverActionPath(srv, verb) !== null;
+    const canAct =
+      host.isLocal &&
+      serverActionPath(srv, verb) !== null &&
+      (verb === "stop" ? srv.can_stop !== false : srv.can_start !== false);
     const isBusy = busyKeys.has(`srv:${key}:${verb}`);
     const name = srv.service || srv.container || srv.id || key;
     const cpuText =

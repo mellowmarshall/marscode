@@ -246,12 +246,12 @@ export class NativeFleetService {
     }
   }
 
-  private async scanLocalWorkloads(includeStats: boolean): Promise<void> {
+  private async scanLocalWorkloads(includeStats: boolean, awaitStats = false): Promise<void> {
     if (this.closed || this.scanningLocal) return;
     this.scanningLocal = true;
     try {
       const [servers, sessions] = await Promise.all([
-        this.serversScanner.scan({ includeStats }),
+        this.serversScanner.scan({ includeStats, awaitStats }),
         this.sessionsScanner.scan(),
       ]);
       this.lastWorkloadScanAt = Date.now();
@@ -279,13 +279,23 @@ export class NativeFleetService {
     }
   }
 
-  private async ensureRecentWorkloadScan(allowStale = false): Promise<void> {
-    if (Date.now() - this.lastWorkloadScanAt < ON_DEMAND_SCAN_TTL_MS) return;
-    if (allowStale && this.lastWorkloadScanAt > 0) {
-      void this.scanLocalWorkloads(false).catch(() => undefined);
+  private async ensureRecentWorkloadScan(
+    allowStale = false,
+    options?: { readonly includeStats?: boolean; readonly awaitStats?: boolean },
+  ): Promise<void> {
+    const includeStats = options?.includeStats ?? false;
+    const awaitStats = options?.awaitStats ?? false;
+    if (Date.now() - this.lastWorkloadScanAt < ON_DEMAND_SCAN_TTL_MS) {
+      if (includeStats) {
+        await this.serversScanner.ensureStatsIfNeeded(awaitStats);
+      }
       return;
     }
-    await this.scanLocalWorkloads(false);
+    if (allowStale && this.lastWorkloadScanAt > 0) {
+      void this.scanLocalWorkloads(includeStats, false).catch(() => undefined);
+      return;
+    }
+    await this.scanLocalWorkloads(includeStats, awaitStats);
   }
 
   async probeAllRemotes(): Promise<void> {
@@ -339,8 +349,8 @@ export class NativeFleetService {
     if (!this.hostSampler.getLatest()) {
       await this.sampleLocalHost(false);
     }
-    // Peers read hot processes from here, so a stale scan refreshes first (TTL-bounded).
-    await this.ensureRecentWorkloadScan();
+    // Peers read hot processes and container CPU/memory from here (TTL-bounded).
+    await this.ensureRecentWorkloadScan(false, { includeStats: true, awaitStats: true });
     return this.getSelfNodeState({ includeSessions: true, redactPeer: true, forRouting: false });
   }
 

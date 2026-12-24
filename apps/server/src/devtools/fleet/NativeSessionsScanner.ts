@@ -10,7 +10,7 @@ import {
   type SystemdUserServiceDeps,
 } from "./FleetSystemdUnits.ts";
 import type { FleetSessionItem } from "./FleetTypes.ts";
-import { collectProtectedSelfPids, readLinuxProcStartTicks } from "./NativeServersScanner.ts";
+import { collectProtectedSelfPids, readLinuxProcStartTicks } from "./LocalProcessInspect.ts";
 
 const PS_TIMEOUT_MS = 2_000;
 const HIGH_CPU_PCT = 15;
@@ -19,10 +19,14 @@ const HIGH_MEM_BYTES = 256 * 1024 * 1024;
 const MAX_RETURNED_SESSIONS = 40;
 
 const PROTECTED_COMM_RE =
-  /^(?:systemd|init|sshd|tailscaled|dbus-daemon|pipewire|wireplumber|pulseaudio|gnome-shell|kwin|mutter|xwayland|sway|hyprland|t3code|t3-resource-monitor|electron|antigravity|dockerd|containerd|fusermount3?)$/i;
+  /^(?:systemd|init|sshd|tailscaled|dbus-daemon|pipewire|wireplumber|pulseaudio|gnome-shell|kwin|mutter|xwayland|sway|hyprland|t3code|t3-resource-monitor|electron|antigravity|dockerd|containerd|fusermount3?|t3 code(?: \([^)]+\))?(?: helper.*)?|marscode(?: \([^)]+\))?(?: helper.*)?)$/i;
 
 const PROTECTED_CMD_RE =
-  /(?:T3-Code\.AppImage|T3 Code\.app|T3 Code Helper|apps\/server\/dist\/bin\.mjs|t3-resource-monitor|antigravity\s+acp|acp-mcp-bridge)/i;
+  /(?:T3-Code\.AppImage|T3 Code(?:\s+\([^)]+\))?\.app|T3 Code(?:\s+\([^)]+\))? Helper|MarsCode(?:\s+\([^)]+\))?\.app|MarsCode(?:\s+\([^)]+\))? Helper|MarsCode(?:-[^/\s]+)?\.AppImage|apps\/server\/dist\/bin\.mjs|t3-resource-monitor|antigravity\s+acp|acp-mcp-bridge)/i;
+
+export function isProtectedSessionProcess(comm: string, args: string): boolean {
+  return PROTECTED_CMD_RE.test(args) || PROTECTED_COMM_RE.test(comm);
+}
 
 export interface ParsedPsProcess {
   readonly pid: number;
@@ -119,6 +123,39 @@ export function runUserPs(): Promise<string> {
   });
 }
 
+/** Parses `ps -u <uid> -o pid=,comm= -ww` on macOS so `.app` paths with spaces keep full basenames. */
+export function parseDarwinCommOutput(output: string): ReadonlyMap<number, string> {
+  const map = new Map<number, string>();
+  for (const rawLine of output.split("\n")) {
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(rawLine);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (!Number.isInteger(pid) || pid <= 1) continue;
+    const name = NodePath.posix.basename(m[2]!.trim());
+    if (name) map.set(pid, name);
+  }
+  return map;
+}
+
+function runDarwinCommPs(): Promise<string> {
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "";
+  const args = uid ? ["-u", uid, "-o", "pid=,comm=", "-ww"] : ["-eo", "pid=,comm=", "-ww"];
+  return new Promise((resolve) => {
+    NodeChildProcess.execFile(
+      "ps",
+      args,
+      {
+        timeout: PS_TIMEOUT_MS,
+        maxBuffer: 2 * 1024 * 1024,
+        env: { ...process.env, LC_ALL: "C" },
+      },
+      (err, stdout) => {
+        resolve(err ? "" : stdout);
+      },
+    );
+  });
+}
+
 export class NativeSessionsScanner {
   private readonly platform: NodeJS.Platform;
   private latestById = new Map<
@@ -152,19 +189,28 @@ export class NativeSessionsScanner {
   }
 
   async scan(): Promise<ReadonlyArray<FleetSessionItem>> {
-    const [psOut, ancestorProtected] = await Promise.all([
+    const [psOut, darwinCommOut, ancestorProtected] = await Promise.all([
       runUserPs(),
+      this.platform === "darwin" ? runDarwinCommPs() : Promise.resolve(""),
       collectProtectedSelfPids(this.platform),
     ]);
     if (!psOut) return this.latestList;
 
-    const procs = parsePsOutput(psOut);
+    const darwinCommByPid =
+      this.platform === "darwin" && darwinCommOut ? parseDarwinCommOutput(darwinCommOut) : null;
+    const rawProcs = parsePsOutput(psOut);
+    const procs = darwinCommByPid
+      ? rawProcs.map((p) => {
+          const fullComm = darwinCommByPid.get(p.pid);
+          return fullComm ? { ...p, comm: fullComm } : p;
+        })
+      : rawProcs;
     this.latestProcessTable = procs;
     // Protect T3 ancestors and named runtime/ACP helpers, while still surfacing runaway
     // child build/test processes (e.g. vitest, tsc, cargo) so users can inspect or stop them.
     const protectedPids = new Set<number>(ancestorProtected);
     for (const p of procs) {
-      if (PROTECTED_CMD_RE.test(p.args) || PROTECTED_COMM_RE.test(p.comm)) {
+      if (isProtectedSessionProcess(p.comm, p.args)) {
         protectedPids.add(p.pid);
       }
     }
