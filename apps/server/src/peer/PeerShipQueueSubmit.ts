@@ -263,9 +263,11 @@ export async function handlePeerSubmit(input: {
 
     const repoDirPath = NodePath.join(root, "repos", repoKey(repo));
     const bundlesDir = NodePath.join(repoDirPath, "remote-bundles");
-    const worktreesDir = NodePath.join(repoDirPath, "remote-worktrees");
+    const rawWorktreesDir = NodePath.join(repoDirPath, "remote-worktrees");
     NodeFS.mkdirSync(bundlesDir, { recursive: true, mode: 0o700 });
-    NodeFS.mkdirSync(worktreesDir, { recursive: true, mode: 0o700 });
+    NodeFS.mkdirSync(rawWorktreesDir, { recursive: true, mode: 0o700 });
+    // Canonicalize after mkdirSync so symlinked queue roots match the sweep's realpathSync comparisons.
+    const worktreesDir = canonicalPath(rawWorktreesDir);
 
     const nonce = NodeCrypto.randomBytes(6).toString("hex");
     const bundlePath = NodePath.join(bundlesDir, `${nonce}.bundle`);

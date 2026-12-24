@@ -1156,13 +1156,20 @@ describe("PeerLink ship-queue forwarding", () => {
           runId: "dep-scope",
           root: fx.controllerQueue,
           platform: "linux",
-          baseEnv: {},
+          baseEnv: {
+            HOST_GUARDS_TEST: "1",
+            LD_LIBRARY_PATH: "/tmp/.mount_t3abc/usr/lib",
+            PATH: "/tmp/.mount_t3abc/usr/bin:/usr/bin:/bin",
+          },
           resolveScope: () => ({
             bin: "/usr/bin/systemd-run",
             runtimeDir: "/run/user/1000",
             dbusAddress: "unix:path=/run/user/1000/bus",
           }),
         });
+        expect(spec.env.HOST_GUARDS_TEST).toBeUndefined();
+        expect(spec.env.LD_LIBRARY_PATH).toBeUndefined();
+        expect(spec.env.PATH).toBe("/usr/bin:/bin");
         expect(spec.command).toBe("/usr/bin/systemd-run");
         expect(spec.args).toEqual([
           "--user",
@@ -1424,7 +1431,99 @@ describe("PeerLink ship-queue forwarding", () => {
         expect(readJob(fx.controllerQueue, stackedInit.jobId!)?.waiting_for).toBe("challenge");
         expect(NodeFS.existsSync(heldJob.worktree)).toBe(true);
 
-        // L1 & L2: Failing settings read returns 503 (never fails open); submit timeout tells user to check status.
+        // H1 (symlink root): concurrent submits through a symlinked queue root preserve both worktrees.
+        const realSymQueue = NodePath.join(fx.tmp, "real-sym-queue");
+        const symQueue = NodePath.join(fx.tmp, "sym-queue");
+        NodeFS.mkdirSync(realSymQueue, { recursive: true });
+        NodeFS.symlinkSync(realSymQueue, symQueue);
+        writeRegistration(symQueue, "owner/my_app", {
+          primary: fx.controllerPrimary,
+          remoteUrl: fx.bare,
+        });
+        let symEntered = 0;
+        let markSymTwo!: () => void;
+        let symRelease!: () => void;
+        const symTwoInVis = new Promise<void>((resolve) => {
+          markSymTwo = resolve;
+        });
+        const symGate = new Promise<void>((resolve) => {
+          symRelease = resolve;
+        });
+        const symReceiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot: symQueue,
+          makeDeps: (root) => {
+            const base = defaultDeps(root);
+            return {
+              ...base,
+              clock: { now: () => "2026-12-24T12:00:00.000Z" },
+              forge: {
+                ...base.forge,
+                repoVisibility: async () => {
+                  symEntered += 1;
+                  if (symEntered === 2) markSymTwo();
+                  await symGate;
+                  return "private" as const;
+                },
+              },
+            };
+          },
+          startWorker: () => "worker=mock",
+        });
+        const sym1 = makeBranch("feat/sym-1", "s1.txt");
+        const sym2 = makeBranch("feat/sym-2", "s2.txt");
+        const symAFiber = yield* Effect.forkChild(
+          Effect.promise(() =>
+            symReceiver.submit(
+              {
+                repo: "owner/my_app",
+                branch: "feat/sym-1",
+                baseBranch: "main",
+                headSha: sym1.sha,
+                title: "Symlink A",
+                body: "Symlink A.\n\nCloses #60\n",
+                review: { source: "file", log: "OK\n" },
+                originEnvironmentId: "env-spoke",
+                noStart: true,
+                skipPreflight: true,
+                bundleBase64: sym1.bundleBase64,
+              },
+              "Spoke",
+            ),
+          ),
+        );
+        const symBFiber = yield* Effect.forkChild(
+          Effect.promise(() =>
+            symReceiver.submit(
+              {
+                repo: "owner/my_app",
+                branch: "feat/sym-2",
+                baseBranch: "main",
+                headSha: sym2.sha,
+                title: "Symlink B",
+                body: "Symlink B.\n\nCloses #61\n",
+                review: { source: "file", log: "OK\n" },
+                originEnvironmentId: "env-spoke",
+                noStart: true,
+                skipPreflight: true,
+                bundleBase64: sym2.bundleBase64,
+              },
+              "Spoke",
+            ),
+          ),
+        );
+        yield* Effect.promise(() => symTwoInVis).pipe(Effect.timeoutOption(Duration.seconds(5)));
+        symRelease();
+        const [symARes, symBRes] = yield* Effect.all([
+          Fiber.join(symAFiber),
+          Fiber.join(symBFiber),
+        ]);
+        expect(symEntered).toBe(2);
+        expect(symARes.exitCode, `stderr=${symARes.stderr}`).toBe(0);
+        expect(symBRes.exitCode, `stderr=${symBRes.stderr}`).toBe(0);
+        expect(NodeFS.existsSync(readJob(symQueue, symARes.jobId!)!.worktree)).toBe(true);
+        expect(NodeFS.existsSync(readJob(symQueue, symBRes.jobId!)!.worktree)).toBe(true);
+
+        // L2: submit timeout tells the user to check ship-queue status before resubmitting.
         const slowSubmitReceiver: PeerShipQueueReceiver.PeerShipQueueReceiver["Service"] = {
           ...receiver,
           submit: () =>

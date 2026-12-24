@@ -12,7 +12,12 @@ import { resolveRepoSlug } from "@t3tools/ship-queue/gitQueries";
 import { readRegistration, repoKey } from "@t3tools/ship-queue/jobStore";
 import { discoverRegisteredRepos } from "@t3tools/ship-queue/repoRequirements";
 import type { ShipQueueDeps } from "@t3tools/ship-queue/types";
-import { resolveSystemdScopeRunner } from "@t3tools/ship-queue/workerLauncher";
+import {
+  resolveSystemdScopeRunner,
+  withoutAppImageRuntime,
+  withoutEphemeralTempDir,
+  withoutTestOverrides,
+} from "@t3tools/ship-queue/workerLauncher";
 
 const SAFE_DEPLOY_WHERE_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?$/;
 const SAFE_THREAD_ID_RE = /^[A-Za-z0-9%:_.-]{1,256}$/;
@@ -117,10 +122,13 @@ export function buildDeploySpawnSpec(input: {
   readonly args: ReadonlyArray<string>;
   readonly env: Record<string, string | undefined>;
 } {
-  // Disable forward-socket probing inside the controller-spawned child so a concurrent
-  // settings flip can never create a forwarding loop (fails closed if configured, runs locally otherwise).
+  // Strip test overrides, AppImage mounts, and ephemeral temp dirs; disable forward-socket
+  // probing so a concurrent settings flip can never create a forwarding loop.
   const env: Record<string, string | undefined> = {
-    ...input.baseEnv,
+    ...withoutEphemeralTempDir(
+      withoutTestOverrides(withoutAppImageRuntime(input.baseEnv)),
+      input.platform,
+    ),
     SHIP_QUEUE_ROOT: input.root,
     T3_SHIP_QUEUE_FORWARD_SOCKET: "",
   };
