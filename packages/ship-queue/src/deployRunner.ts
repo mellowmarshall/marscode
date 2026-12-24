@@ -15,6 +15,7 @@ import {
   verifyDeployApprovalForRun,
   type DeployRepo,
 } from "./deployCheckout.ts";
+import { claimDeployLane, releaseDeployLane } from "./deployLane.ts";
 import {
   cleanupManagedDeployApprovalFile,
   evaluateProdGuard,
@@ -32,7 +33,6 @@ import {
 import { defaultPassDeps, runPass } from "./passCli.ts";
 import { runPassRun } from "./passRun.ts";
 import { PassRefusal } from "./passTypes.ts";
-import { claimLock, releaseLock } from "./processLocks.ts";
 import { resolveStepArgv } from "./stepRunner.ts";
 import { buildToolchainEnv } from "./toolchainEnv.ts";
 import type { ShipQueueDeps } from "./types.ts";
@@ -267,7 +267,7 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
   }
 
   const lockPath = repoDeployLockPath(input.root, loaded.repoKey);
-  if (!claimLock(lockPath, input.deps.self, input.deps.isProcessAlive)) {
+  if (!claimDeployLane(lockPath, input.deps.self, input.deps.isProcessAlive)) {
     return earlyFail(`a deploy for ${loaded.repoKey} is already running`, 75, {
       repo: loaded.repoKey,
       env: resolved.env,
@@ -481,6 +481,6 @@ export async function executeRepoDeploy(input: ExecuteDeployInput): Promise<Exec
   } finally {
     cleanupManagedDeployApprovalFile(input.root, loaded.repoKey, input.approvalFile);
     sweepExpiredDeployApprovalFiles(input.root, loaded.repoKey);
-    releaseLock(lockPath, input.deps.self);
+    releaseDeployLane(lockPath, input.deps.self);
   }
 }

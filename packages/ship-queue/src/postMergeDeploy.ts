@@ -15,7 +15,13 @@ import type {
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import type { ShipDeclaration } from "./declaration.ts";
-import { executeRepoDeploy } from "./deployRunner.ts";
+import {
+  beginApprovedDeploy,
+  endApprovedDeploy,
+  hasApprovedDeploy,
+  waitForDeployLane,
+} from "./deployLane.ts";
+import { executeRepoDeploy, loadDeployRepo } from "./deployRunner.ts";
 import {
   cleanupManagedDeployApprovalFile,
   declaredDeployCommands,
@@ -28,6 +34,7 @@ import {
   readRepoDeployState,
   recordPostMergeDeployState,
   repoDeployApprovalsDir,
+  repoDeployLockPath,
   repoDeployLogsDir,
 } from "./deployState.ts";
 import { appendLog, mark, readJob, readLog, updateJob } from "./jobStore.ts";
@@ -156,6 +163,7 @@ export async function runPostMergeDeploy(input: {
   }
 
   const commands = declaredDeployCommands(decl);
+  const lanePath = repoDeployLockPath(deps.root, repoKey);
   if (phaseDoneCount >= MAX_DEPLOY_PHASES) {
     recordDeployExit(
       deps.root,
@@ -168,7 +176,39 @@ export async function runPostMergeDeploy(input: {
   }
   try {
     for (let phase = phaseDoneCount; phase < MAX_DEPLOY_PHASES; phase += 1) {
-      const currentState = phase === 0 ? state : readRepoDeployState(deps.root, repoKey);
+      const lane = await waitForDeployLane({
+        lockPath: lanePath,
+        self: deps.self,
+        isAlive: deps.isProcessAlive,
+        onWait: () => {
+          appendLog(deps.root, job.id, `waiting for the running deploy of ${repoKey} to end`);
+          updateJob(deps.root, job.id, { waiting_for: "deploy", worker: deps.self });
+          input.onBeforeInteractiveDeploy?.();
+        },
+      });
+      if (lane === "timeout") {
+        recordDeployExit(
+          deps.root,
+          job.id,
+          75,
+          `DEPLOY_EXIT=75 sha=${baseSha.slice(0, 12)} error=deploy_lane_busy`,
+        );
+        return;
+      }
+      if (lane === "waited" || phase > 0) {
+        const latest = await loadDeployRepo(deps.root, job.primary, deps);
+        if (typeof latest !== "string" && latest.sha !== baseSha) {
+          appendLog(
+            deps.root,
+            job.id,
+            `${latest.ref} moved to ${latest.sha.slice(0, 12)} before this deploy; the newer head needs its own deploy`,
+          );
+          mark(deps.root, job.id, `DEPLOY_SKIPPED job=${job.id} reason=superseded`);
+          return;
+        }
+      }
+      const currentState =
+        phase === 0 && lane === "free" ? state : readRepoDeployState(deps.root, repoKey);
       const prodGuard = await evaluateProdGuard({
         primary: job.primary,
         targetSha: baseSha,
@@ -209,6 +249,7 @@ export async function runPostMergeDeploy(input: {
       }, DEPLOY_WAIT_STATE_DELAY_MS);
       waitTimer.unref();
       let approvalFile: string | undefined;
+      let approved = false;
       try {
         let reply: DeployApprovalRequestReply;
         try {
@@ -234,6 +275,8 @@ export async function runPostMergeDeploy(input: {
           mark(deps.root, job.id, `DEPLOY_SKIPPED job=${job.id} reason=${markerValue(reason)}`);
           return;
         }
+        approved = true;
+        beginApprovedDeploy(lanePath);
         const isAutoReply =
           reply.auto === true || reply.approval.payload.approvedVia === AUTO_DEPLOY_APPROVED_VIA;
         if (isAutoReply && !isAutoDeployAllowedEnv(reply.env)) {
@@ -337,7 +380,10 @@ export async function runPostMergeDeploy(input: {
       } finally {
         cleanupManagedDeployApprovalFile(deps.root, repoKey, approvalFile);
         try {
-          await deps.onDeployFinished?.({ repo: repoKey, jobId: job.id });
+          if (approved) endApprovedDeploy(lanePath);
+          if (!hasApprovedDeploy(lanePath)) {
+            await deps.onDeployFinished?.({ repo: repoKey, jobId: job.id });
+          }
         } catch {
           // best-effort grant cleanup after deploy finishes
         }
