@@ -15,7 +15,8 @@ import type {
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import type { ShipDeclaration } from "./declaration.ts";
-import { executeRepoDeploy } from "./deployRunner.ts";
+import { waitForDeployLane } from "./deployLane.ts";
+import { executeRepoDeploy, loadDeployRepo } from "./deployRunner.ts";
 import {
   cleanupManagedDeployApprovalFile,
   declaredDeployCommands,
@@ -28,6 +29,7 @@ import {
   readRepoDeployState,
   recordPostMergeDeployState,
   repoDeployApprovalsDir,
+  repoDeployLockPath,
   repoDeployLogsDir,
 } from "./deployState.ts";
 import { appendLog, mark, readJob, readLog, updateJob } from "./jobStore.ts";
@@ -168,7 +170,39 @@ export async function runPostMergeDeploy(input: {
   }
   try {
     for (let phase = phaseDoneCount; phase < MAX_DEPLOY_PHASES; phase += 1) {
-      const currentState = phase === 0 ? state : readRepoDeployState(deps.root, repoKey);
+      const lane = await waitForDeployLane({
+        lockPath: repoDeployLockPath(deps.root, repoKey),
+        self: deps.self,
+        isAlive: deps.isProcessAlive,
+        onWait: () => {
+          appendLog(deps.root, job.id, `waiting for the running deploy of ${repoKey} to end`);
+          updateJob(deps.root, job.id, { waiting_for: "deploy", worker: deps.self });
+          input.onBeforeInteractiveDeploy?.();
+        },
+      });
+      if (lane === "timeout") {
+        recordDeployExit(
+          deps.root,
+          job.id,
+          75,
+          `DEPLOY_EXIT=75 sha=${baseSha.slice(0, 12)} error=deploy_lane_busy`,
+        );
+        return;
+      }
+      if (lane === "waited") {
+        const latest = await loadDeployRepo(deps.root, job.primary, deps);
+        if (typeof latest !== "string" && latest.sha !== baseSha) {
+          appendLog(
+            deps.root,
+            job.id,
+            `${latest.ref} moved to ${latest.sha.slice(0, 12)} during the wait; this commit deploys with the newer head`,
+          );
+          mark(deps.root, job.id, `DEPLOY_SKIPPED job=${job.id} reason=superseded`);
+          return;
+        }
+      }
+      const currentState =
+        phase === 0 && lane === "free" ? state : readRepoDeployState(deps.root, repoKey);
       const prodGuard = await evaluateProdGuard({
         primary: job.primary,
         targetSha: baseSha,
