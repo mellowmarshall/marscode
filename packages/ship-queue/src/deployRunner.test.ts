@@ -1112,6 +1112,91 @@ describe("ship-queue generic deploy targets and prod-ahead-of-test guard", () =>
     });
   });
 
+  it("keeps the deploy grant of a running sibling when a stale prod prompt ends, and opens no prod prompt for an old head", async () => {
+    const fixture = createFixture(
+      [
+        "ship_deploy_test=scripts/ship/ship-steps.sh deploy-test",
+        "ship_deploy_prod=scripts/ship/ship-steps.sh deploy-prod",
+      ],
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'sha="$SHIP_QUEUE_DEPLOY_SHA"',
+        'touch "${SHIP_QUEUE_STATE}/started-$sha"',
+        'if [ -f "${SHIP_QUEUE_STATE}/hold-$sha" ]; then',
+        '  until [ -f "${SHIP_QUEUE_STATE}/go-$sha" ]; do sleep 0.05; done',
+        "fi",
+        "",
+      ].join("\n"),
+    );
+    const stateDir = NodePath.join(fixture.root, "repos", "acme", "demo");
+    NodeFS.mkdirSync(stateDir, { recursive: true });
+    const keys = generateGuardSigningKeyPair();
+    const pubkeyPath = NodePath.join(fixture.root, "guard-grants.pub");
+    NodeFS.writeFileSync(pubkeyPath, keys.publicKeyPem, { mode: 0o600 });
+    const asked: string[] = [];
+    const finished: string[] = [];
+    let skipProd!: () => void;
+    const prodSkipped = new Promise<void>((resolve) => {
+      skipProd = resolve;
+    });
+    const deps: ShipQueueDeps = {
+      ...fixture.deps,
+      deployApprovalPubkeyPath: pubkeyPath,
+      onDeployFinished: ({ jobId }) => {
+        finished.push(jobId);
+      },
+      requestDeployApproval: async ({ deploy, jobId }) => {
+        const env = deploy.testSha === deploy.sha ? "prod" : "test";
+        asked.push(`${jobId}:${env}`);
+        if (env === "prod") {
+          await prodSkipped;
+          return { ok: false, skipped: true };
+        }
+        const signed = createSignedDeployApprovalEnvelope({
+          repo: deploy.repo,
+          env,
+          commitSha: deploy.sha,
+          threadId: "thread-grants",
+          approvedVia: "t3-auto-deploy",
+          privateKeyPem: keys.privateKeyPem,
+          nowMs: Date.parse("2026-11-30T12:00:00.000Z"),
+        });
+        if (!signed.ok) throw new Error(signed.error);
+        return { ok: true, env, auto: true, approval: signed.envelope };
+      },
+    };
+
+    const sha1 = runGit(fixture.primary, ["rev-parse", "HEAD"]);
+    const job1 = makeJob(fixture, "871", "thread-grants", sha1);
+    const first = runPostMergeSync(deps, job1, 871);
+    await expect.poll(() => asked, { timeout: 20_000 }).toContain(`${job1.id}:prod`);
+    finished.length = 0;
+
+    const sha2 = fixture.commitFile("second.txt", "2\n", "second");
+    NodeFS.writeFileSync(NodePath.join(stateDir, `hold-${sha2}`), "");
+    const job2 = makeJob(fixture, "872", "thread-grants", sha2);
+    const second = runPostMergeSync(deps, job2, 872);
+    await expect
+      .poll(() => NodeFS.existsSync(NodePath.join(stateDir, `started-${sha2}`)), {
+        timeout: 20_000,
+      })
+      .toBe(true);
+
+    skipProd();
+    await first;
+    expect(finished).toEqual([]);
+
+    fixture.commitFile("third.txt", "3\n", "third");
+    NodeFS.writeFileSync(NodePath.join(stateDir, `go-${sha2}`), "");
+    await second;
+    expect(finished).toEqual([job2.id]);
+    expect(asked).toEqual([`${job1.id}:test`, `${job1.id}:prod`, `${job2.id}:test`]);
+    expect(readLog(fixture.root, job2.id)).toContain(
+      `DEPLOY_SKIPPED job=${job2.id} reason=superseded`,
+    );
+  });
+
   it("clears waiting_for before executeRepoDeploy runs and never sets waiting_for on immediate auto-deploy", async () => {
     const fixture = createFixture(
       ["ship_deploy=scripts/ship/ship-steps.sh deploy"],
