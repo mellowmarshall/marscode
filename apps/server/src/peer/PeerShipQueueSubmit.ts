@@ -280,13 +280,23 @@ export async function handlePeerSubmit(input: {
       if (
         existingBranchSha &&
         existingBranchSha !== payload.headSha &&
-        challenged.length === 0 &&
         !(await isAncestor(deps.run, primary, existingBranchSha, payload.headSha)) &&
         !hasRemoteBranchTip(root, repo, branch, existingBranchSha)
       ) {
         return refuse(
           `branch ${branch} already exists on controller with commits not in ${payload.headSha.slice(0, 12)}`,
         );
+      }
+      if (existingHolder) {
+        // Refuse to detach or delete a worktree holding uncommitted or unreadable edits (LEFT_DIRTY).
+        const holderChanges = await worktreeChanges(deps.run, existingHolder.worktree).catch(() => [
+          "unreadable",
+        ]);
+        if (holderChanges.length > 0) {
+          return refuse(
+            `existing worktree ${existingHolder.worktree} for ${branch} has uncommitted or unreadable changes; refusing to overwrite controller work`,
+          );
+        }
       }
 
       const preAdd = await git(deps.run, primary, [
@@ -326,15 +336,6 @@ export async function handlePeerSubmit(input: {
       createdPreflight = false;
 
       if (existingHolder) {
-        // Refuse to detach or delete a worktree holding uncommitted or unreadable edits (LEFT_DIRTY).
-        const holderChanges = await worktreeChanges(deps.run, existingHolder.worktree).catch(() => [
-          "unreadable",
-        ]);
-        if (holderChanges.length > 0) {
-          return refuse(
-            `existing worktree ${existingHolder.worktree} for ${branch} has uncommitted or unreadable changes; refusing to overwrite controller work`,
-          );
-        }
         // Detach rather than removing so a later submitJob failure can restore the CHALLENGED job's worktree.
         const detached = await git(deps.run, existingHolder.worktree, ["checkout", "--detach"]);
         if (detached.exitCode !== 0) {

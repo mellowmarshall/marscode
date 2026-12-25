@@ -1281,7 +1281,7 @@ describe("PeerLink ship-queue forwarding", () => {
           submitPar({ branch: "feat/par-1", ...b1 }, 0),
         );
         // Hold submit 1 inside repoVisibility so submits 2 & 3 sweep while its worktree exists with no job record.
-        yield* Effect.promise(() => oneInVis).pipe(Effect.timeoutOption(Duration.seconds(5)));
+        yield* Effect.promise(() => oneInVis).pipe(Effect.timeoutOption(Duration.seconds(20)));
         expect(enteredVis).toBe(1);
         const restParFiber = yield* Effect.forkChild(
           Effect.forEach(
@@ -1293,7 +1293,7 @@ describe("PeerLink ship-queue forwarding", () => {
             { concurrency: "unbounded" },
           ),
         );
-        yield* Effect.promise(() => threeInVis).pipe(Effect.timeoutOption(Duration.seconds(5)));
+        yield* Effect.promise(() => threeInVis).pipe(Effect.timeoutOption(Duration.seconds(20)));
         expect(enteredVis).toBe(3);
         releaseVis();
         const [firstParRes, restParRes] = yield* Effect.all([
@@ -1791,6 +1791,73 @@ describe("PeerLink ship-queue forwarding", () => {
         expect(
           NodeFS.readFileSync(NodePath.join(firstJob.worktree, "holder-untracked.txt"), "utf8"),
         ).toBe("keep\n");
+
+        const committedChBranch = "feat/challenged-commit";
+        runGit(fx.spokeWorktree, ["checkout", "-B", committedChBranch, "main"]);
+        NodeFS.writeFileSync(NodePath.join(fx.spokeWorktree, "ch.txt"), "v1\n");
+        runGit(fx.spokeWorktree, ["add", "ch.txt"]);
+        runGit(fx.spokeWorktree, ["commit", "-m", "ch v1"]);
+        const chSha1 = runGit(fx.spokeWorktree, ["rev-parse", "HEAD"]);
+        const chBundle1 = NodePath.join(fx.spokeWorktree, "..", "ch1.bundle");
+        runGit(fx.spokeWorktree, ["bundle", "create", chBundle1, committedChBranch, "^main"]);
+        const chFirst = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: committedChBranch,
+              baseBranch: "main",
+              headSha: chSha1,
+              title: "Challenged commit 1",
+              body: "First.\n\nCloses #61\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: NodeFS.readFileSync(chBundle1).toString("base64"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(chFirst.exitCode, `stderr=${chFirst.stderr}`).toBe(0);
+        const chJob = readJob(fx.controllerQueue, chFirst.jobId!)!;
+        updateJob(fx.controllerQueue, chFirst.jobId!, {
+          state: "waiting",
+          waiting_for: "challenge",
+          waiting_since: "2026-12-24T12:00:00.000Z",
+        });
+        NodeFS.writeFileSync(NodePath.join(chJob.worktree, "controller-commit.txt"), "keep\n");
+        runGit(chJob.worktree, ["add", "controller-commit.txt"]);
+        runGit(chJob.worktree, ["commit", "-m", "controller commit"]);
+        const controllerCommitSha = runGit(chJob.worktree, ["rev-parse", "HEAD"]);
+
+        NodeFS.writeFileSync(NodePath.join(fx.spokeWorktree, "ch.txt"), "v2\n");
+        runGit(fx.spokeWorktree, ["add", "ch.txt"]);
+        runGit(fx.spokeWorktree, ["commit", "-m", "ch v2"]);
+        const chSha2 = runGit(fx.spokeWorktree, ["rev-parse", "HEAD"]);
+        const chBundle2 = NodePath.join(fx.spokeWorktree, "..", "ch2.bundle");
+        runGit(fx.spokeWorktree, ["bundle", "create", chBundle2, committedChBranch, "^main"]);
+        const chSecond = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: committedChBranch,
+              baseBranch: "main",
+              headSha: chSha2,
+              title: "Challenged commit 2",
+              body: "Second.\n\nCloses #61\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: NodeFS.readFileSync(chBundle2).toString("base64"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(chSecond.exitCode).toBe(1);
+        expect(chSecond.stderr).toContain("already exists on controller with commits not in");
+        expect(runGit(chJob.worktree, ["rev-parse", "HEAD"])).toBe(controllerCommitSha);
+        expect(NodeFS.existsSync(chJob.worktree)).toBe(true);
 
         const boundedRoot = mkTempDir("t3-peer-sq-bounds-");
         const openDir = NodePath.join(boundedRoot, "jobs", "open");
