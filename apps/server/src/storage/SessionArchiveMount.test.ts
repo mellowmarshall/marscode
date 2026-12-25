@@ -14,6 +14,7 @@ import {
 } from "../usage/usageArchiveFsGuard.ts";
 import { boundedRealPath } from "../usage/usageArchiveWalk.ts";
 import {
+  darwinDiskInfoIsPersistent,
   darwinMountIsPersistentLocal,
   darwinMountIsRemote,
   resolveDarwinArchiveVolumePath,
@@ -129,9 +130,22 @@ describe("darwinMountIsRemote", () => {
     }
   });
 
-  it("rejects volatile filesystems in darwinMountIsPersistentLocal", () => {
+  it("rejects volatile filesystems and macOS RAM disks / disk images", () => {
     expect(darwinMountIsPersistentLocal(mountOutput, "/Volumes/ntfs-disk")).toBe(true);
     expect(darwinMountIsPersistentLocal(mountOutput, "/Volumes/ramdisk")).toBe(false);
+    expect(
+      darwinDiskInfoIsPersistent(
+        "   Mount Point:               /Volumes/backup\n   Protocol:                  USB\n",
+      ),
+    ).toBe(true);
+    expect(
+      darwinDiskInfoIsPersistent(
+        "   Mount Point:               /Volumes/ramdisk\n   Protocol:                  Disk Image\n",
+      ),
+    ).toBe(false);
+    expect(darwinDiskInfoIsPersistent("   Mount Point:               /Volumes/unknown\n")).toBe(
+      false,
+    );
   });
 });
 
@@ -210,6 +224,18 @@ describe("resolveDarwinArchiveVolumePath", () => {
       path: "/Volumes/archive-1-1/agent-sessions",
       source: "//nas/archive-1",
     });
+
+    // Write/move passes require a saved expectedSource so an unknown server cannot be targeted
+    expect(
+      await resolveDarwinArchiveVolumePath({
+        targetPath: "/Volumes/archive/agent-sessions",
+        platform: "darwin",
+        expectedSource: null,
+        requireExpectedSource: true,
+        readMountOutput: async () => "//other@rogue/archive on /Volumes/archive-1 (smbfs)\n",
+        pathExists: async () => true,
+      }),
+    ).toEqual({ kind: "none" });
   });
 
   it("refuses unrelated share names, live configured shares, and ambiguous multi-server matches", async () => {

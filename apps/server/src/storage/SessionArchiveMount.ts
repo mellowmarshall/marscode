@@ -8,9 +8,11 @@ import * as Schema from "effect/Schema";
 
 import { runArchiveFsOp } from "../usage/usageArchiveFsGuard.ts";
 import {
+  darwinDiskInfoIsPersistent,
   darwinMountIsPersistentLocal,
   darwinMountIsRemote,
   parseDarwinMountOutput,
+  readDarwinDiskInfo,
   readDarwinMountOutput,
   readSavedRemoteSource,
   resolveDarwinArchiveVolumePath,
@@ -140,8 +142,14 @@ export function createArchivePersistentLocalCheck(
     }
     if (platform === "darwin") {
       try {
-        const stdout = await readDarwinMountOutput(DEVICE_TIMEOUT_MS);
-        return darwinMountIsPersistentLocal(stdout, NodePath.resolve(mountPoint));
+        const resolved = NodePath.resolve(mountPoint);
+        const [mountOut, diskOut] = await Promise.all([
+          readDarwinMountOutput(DEVICE_TIMEOUT_MS),
+          readDarwinDiskInfo(resolved, DEVICE_TIMEOUT_MS),
+        ]);
+        return (
+          darwinMountIsPersistentLocal(mountOut, resolved) && darwinDiskInfoIsPersistent(diskOut)
+        );
       } catch {
         return false;
       }
@@ -326,6 +334,7 @@ export class ArchiveMount {
         platform,
         timeoutMs: DEVICE_TIMEOUT_MS,
         expectedSource,
+        requireExpectedSource: true,
         ...(input.readDarwinMountOutput === undefined
           ? {}
           : { readMountOutput: input.readDarwinMountOutput }),

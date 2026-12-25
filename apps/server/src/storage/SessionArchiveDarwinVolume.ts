@@ -19,6 +19,20 @@ const DARWIN_VOLATILE_FS_TYPES = new Set([
   "nullfs",
   "fdesc",
 ]);
+const DARWIN_PERSISTENT_PROTOCOLS = new Set([
+  "apple fabric",
+  "atapi",
+  "fibre channel",
+  "firewire",
+  "nvme",
+  "pci-express",
+  "sas",
+  "sata",
+  "scsi",
+  "secure digital",
+  "thunderbolt",
+  "usb",
+]);
 /** `host:path` (sshfs, rclone, URLs) or `//server/share`; local FUSE sources are `/dev/...`, a local path, or a bare name. */
 const DARWIN_FUSE_NETWORK_SOURCE = /^(?:[^/\s][^\s]*?:|\/\/)/;
 const MOUNT_LINE_RE = /^(.*?) on (.+) \(([^)]*)\)\s*$/;
@@ -86,6 +100,41 @@ export function darwinMountIsPersistentLocal(mountOutput: string, target: string
   );
 }
 
+/** True when `diskutil info` reports a physical hardware bus protocol (rejects RAM disks and disk images). */
+export function darwinDiskInfoIsPersistent(diskutilOutput: string): boolean {
+  let protocol: string | null = null;
+  for (const line of diskutilOutput.split("\n")) {
+    const match = /^\s*Protocol:\s*(.+?)\s*$/i.exec(line);
+    if (match && match[1]) {
+      protocol = match[1].toLowerCase();
+      break;
+    }
+  }
+  return protocol !== null && DARWIN_PERSISTENT_PROTOCOLS.has(protocol);
+}
+
+export async function readDarwinDiskInfo(
+  mountPoint: string,
+  timeoutMs: number = DEFAULT_MOUNT_TIMEOUT_MS,
+): Promise<string> {
+  return await runArchiveFsOp(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        NodeChildProcess.execFile(
+          "/usr/sbin/diskutil",
+          ["info", mountPoint],
+          { timeout: timeoutMs, encoding: "utf8" },
+          (error, out) => {
+            if (error) reject(error);
+            else resolve(out);
+          },
+        );
+      }),
+    timeoutMs,
+    "archive diskutil info",
+  );
+}
+
 export async function readDarwinMountOutput(
   timeoutMs: number = DEFAULT_MOUNT_TIMEOUT_MS,
 ): Promise<string> {
@@ -143,6 +192,8 @@ export async function resolveDarwinArchiveVolumePath(input: {
   readonly platform?: NodeJS.Platform;
   readonly timeoutMs?: number;
   readonly expectedSource?: string | null;
+  /** Require a matching saved `expectedSource` (set true for write/move passes so an unknown server cannot be targeted). */
+  readonly requireExpectedSource?: boolean;
   readonly readMountOutput?: (timeoutMs: number) => Promise<string>;
   readonly pathExists?: (candidate: string, timeoutMs: number) => Promise<boolean>;
 }): Promise<DarwinVolumeResolveResult> {
@@ -150,6 +201,16 @@ export async function resolveDarwinArchiveVolumePath(input: {
   if (platform !== "darwin") return { kind: "none" };
   const parsed = parseDarwinVolumePath(input.targetPath);
   if (parsed === null) return { kind: "none" };
+
+  const expectedSource = input.expectedSource?.trim() || null;
+  const expectedShare = expectedSource === null ? null : extractShareName(expectedSource);
+  const enforceExpectedSource =
+    expectedSource !== null &&
+    expectedShare !== null &&
+    volumeMatchesShare(parsed.volumeName, expectedShare);
+  if (input.requireExpectedSource === true && !enforceExpectedSource) {
+    return { kind: "none" };
+  }
 
   const totalTimeoutMs = input.timeoutMs ?? DEFAULT_MOUNT_TIMEOUT_MS;
   const deadlineMs = Date.now() + totalTimeoutMs;
@@ -170,12 +231,6 @@ export async function resolveDarwinArchiveVolumePath(input: {
     return { kind: "none" };
   }
 
-  const expectedSource = input.expectedSource?.trim() || null;
-  const expectedShare = expectedSource === null ? null : extractShareName(expectedSource);
-  const enforceExpectedSource =
-    expectedSource !== null &&
-    expectedShare !== null &&
-    volumeMatchesShare(parsed.volumeName, expectedShare);
   // Only derive a shorter share name from a verified saved source; never strip genuine `-N` share names.
   const targetShare = enforceExpectedSource ? expectedShare : parsed.volumeName;
   const matches: DarwinMountEntry[] = [];
