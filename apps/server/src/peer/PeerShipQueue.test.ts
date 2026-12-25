@@ -1555,6 +1555,7 @@ describe("PeerLink ship-queue forwarding", () => {
           "dirty-kept-worktree",
         );
         runGit(fx.controllerPrimary, ["worktree", "add", "--detach", dirtyWtDir, "origin/main"]);
+        runGit(dirtyWtDir, ["config", "--local", "status.showUntrackedFiles", "no"]);
         NodeFS.writeFileSync(NodePath.join(dirtyWtDir, "uncommitted.txt"), "keep me\n");
         const cleanSweepBranch = makeBranch("feat/after-dirty-sweep", "ds.txt");
         const afterDirtyRes = yield* Effect.promise(() =>

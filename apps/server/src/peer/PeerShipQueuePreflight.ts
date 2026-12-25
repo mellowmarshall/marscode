@@ -166,7 +166,13 @@ export async function runDetachedChecks(input: {
   const declWhy = decl ? junkAllowProblem(decl, `origin/${baseBranch}`) : null;
   if (declWhy) return fail(`ship-queue: refused: ${declWhy}\n`);
 
-  for (const id of listJobIds(root, { open: true }).slice(-MAX_OPEN_JOB_SCAN)) {
+  const openIds = listJobIds(root, { open: true });
+  if (openIds.length > MAX_OPEN_JOB_SCAN) {
+    return fail(
+      `ship-queue: refused: too many open jobs (${openIds.length} > ${MAX_OPEN_JOB_SCAN}) to safely check for stacked branches\n`,
+    );
+  }
+  for (const id of openIds) {
     const other = readJob(root, id);
     if (!other || isEnded(other)) continue;
     if (other.repo !== repo || other.branch === branch || !other.head_sha) continue;

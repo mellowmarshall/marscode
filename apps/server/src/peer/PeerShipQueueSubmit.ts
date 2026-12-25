@@ -12,6 +12,7 @@ import {
   isAncestor,
   resolveBaseBranch,
   revParse,
+  worktreeChanges,
 } from "@t3tools/ship-queue/gitQueries";
 import { isEnded, jobLogPath, listJobIds, readJob, repoKey } from "@t3tools/ship-queue/jobStore";
 import { bodyProblem, premiseProblem, submitJob } from "@t3tools/ship-queue/submit";
@@ -142,6 +143,8 @@ async function sweepStaleRemoteWorktrees(
   worktreesDir: string,
   inFlightWorktrees: ReadonlySet<string>,
 ): Promise<void> {
+  const openIds = listJobIds(root, { open: true });
+  if (openIds.length > MAX_OPEN_JOB_SCAN) return;
   let dir: NodeFS.Dir;
   try {
     dir = NodeFS.opendirSync(worktreesDir);
@@ -149,8 +152,7 @@ async function sweepStaleRemoteWorktrees(
     return;
   }
   const activeWorktrees = new Set(
-    listJobIds(root, { open: true })
-      .slice(-MAX_OPEN_JOB_SCAN)
+    openIds
       .map((id) => readJob(root, id))
       .filter((job): job is JobRecord => job !== null && !isEnded(job))
       .map((job) => canonicalPath(job.worktree)),
@@ -166,9 +168,9 @@ async function sweepStaleRemoteWorktrees(
       const candidate = NodePath.join(worktreesDir, entry.name);
       const canon = canonicalPath(candidate);
       if (activeWorktrees.has(canon) || inFlightWorktrees.has(canon)) continue;
-      // Preserve dirty or unreadable worktrees (matching ship-queue LEFT_DIRTY retention).
-      const status = await git(deps.run, candidate, ["status", "--porcelain"]).catch(() => null);
-      if (!status || status.exitCode !== 0 || status.stdout.trim().length > 0) continue;
+      // Preserve dirty or unreadable worktrees regardless of status.showUntrackedFiles (LEFT_DIRTY).
+      const changes = await worktreeChanges(deps.run, candidate).catch(() => ["unreadable"]);
+      if (changes.length > 0) continue;
       await git(deps.run, primary, ["worktree", "remove", "--force", candidate]).catch(() => {});
       NodeFS.rmSync(candidate, { recursive: true, force: true });
       removed += 1;
