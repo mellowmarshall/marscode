@@ -53,41 +53,75 @@ export function formatMalformedUsageWarning(count: number): string {
   return `${count} malformed or inconsistent usage record(s) were skipped; usage may be incomplete.`;
 }
 
-export function usageSourceMessages(
-  sources: readonly UsageSource[],
+export interface UsageEnvironmentSources {
+  readonly label: string;
+  readonly sources: readonly UsageSource[];
+}
+
+export function usageEnvironmentSourceMessages(
+  environments: readonly UsageEnvironmentSources[],
   malformedWarning: (count: number) => string = formatMalformedUsageWarning,
 ): readonly string[] {
-  const sourceKey = sourceIdentity(sources.map((source) => source.fingerprint));
-  const messages = new Set<string>();
+  const attributeToEnvironment = environments.length > 1;
+  const sourceKey = sourceIdentity(
+    environments.flatMap((environment) => environment.sources.map((source) => source.fingerprint)),
+  );
+  const messageAttribution = new Map<string, { labels: Set<string>; unlabeled: boolean }>();
   const malformedBySource = new Map<string, number>();
-  for (const source of sources) {
-    if (
-      source.status !== "partial" &&
-      source.status !== "failed" &&
-      source.fingerprint.provider !== "cursor" &&
-      !(source.status === "missing" && source.malformedRecords > 0)
-    ) {
-      continue;
+  const malformedLabels = new Set<string>();
+  let malformedUnlabeled = false;
+
+  for (const environment of environments) {
+    const label = environment.label.trim();
+    for (const source of environment.sources) {
+      if (
+        source.status !== "partial" &&
+        source.status !== "failed" &&
+        source.fingerprint.provider !== "cursor" &&
+        !(source.status === "missing" && source.malformedRecords > 0)
+      ) {
+        continue;
+      }
+      let message = source.message?.trim();
+      if (source.malformedRecords > 0) {
+        const key = sourceKey(source.fingerprint);
+        malformedBySource.set(
+          key,
+          Math.max(malformedBySource.get(key) ?? 0, source.malformedRecords),
+        );
+        if (label.length > 0) malformedLabels.add(label);
+        else malformedUnlabeled = true;
+        // Servers also append this warning to message; retain any preceding read failure.
+        const warning = formatMalformedUsageWarning(source.malformedRecords);
+        if (message?.endsWith(warning)) message = message.slice(0, -warning.length).trim();
+      }
+      if (message) {
+        let attribution = messageAttribution.get(message);
+        if (attribution === undefined) {
+          attribution = { labels: new Set(), unlabeled: false };
+          messageAttribution.set(message, attribution);
+        }
+        if (label.length > 0) attribution.labels.add(label);
+        else attribution.unlabeled = true;
+      }
     }
-    let message = source.message;
-    if (source.malformedRecords > 0) {
-      const key = sourceKey(source.fingerprint);
-      malformedBySource.set(
-        key,
-        Math.max(malformedBySource.get(key) ?? 0, source.malformedRecords),
-      );
-      // Servers also append this warning to message; retain any preceding read failure.
-      const warning = formatMalformedUsageWarning(source.malformedRecords);
-      if (message?.endsWith(warning)) message = message.slice(0, -warning.length).trim();
-    }
-    if (message) messages.add(message);
   }
+
+  const format = (message: string, labels: ReadonlySet<string>, unlabeled: boolean) =>
+    attributeToEnvironment && !unlabeled && labels.size > 0
+      ? `${[...labels].join(", ")}: ${message}`
+      : message;
+  const messages = [...messageAttribution.entries()].map(([message, { labels, unlabeled }]) =>
+    format(message, labels, unlabeled),
+  );
   const malformedRecords = [...malformedBySource.values()].reduce(
     (total, count) => total + count,
     0,
   );
-  if (malformedRecords > 0) messages.add(malformedWarning(malformedRecords));
-  return [...messages];
+  if (malformedRecords > 0) {
+    messages.push(format(malformedWarning(malformedRecords), malformedLabels, malformedUnlabeled));
+  }
+  return messages;
 }
 
 export function formatUsd(value: number, locale?: string): string {

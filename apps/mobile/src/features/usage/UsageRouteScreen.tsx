@@ -29,7 +29,7 @@ import {
 import {
   formatUsageContractMismatch,
   formatCacheSavings,
-  usageSourceMessages,
+  usageEnvironmentSourceMessages,
 } from "@t3tools/shared/usageFormatCopy";
 import {
   msg,
@@ -178,8 +178,14 @@ function UsageScreen(props: {
     selectedEnvironmentIds,
     isFocused && view === "limits" && !headerOnly,
   );
-  const sourceMessages = usageSourceMessages(
-    selectedEnvironments.flatMap((environment) => environment.summary?.sources ?? []),
+  const sourceMessages = usageEnvironmentSourceMessages(
+    selectedEnvironments.map((environment) => ({
+      label: environment.label,
+      sources:
+        environment.summary?.sources.filter(
+          (source) => !hiddenProviders.has(source.fingerprint.provider),
+        ) ?? [],
+    })),
     m,
   );
   const canReadDiagnostics = selectedEnvironments.some(

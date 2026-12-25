@@ -72,7 +72,7 @@ import {
 import {
   formatUsageContractMismatch,
   formatCacheSavings,
-  usageSourceMessages,
+  usageEnvironmentSourceMessages,
 } from "@t3tools/shared/usageFormatCopy";
 import { Button, InlineButton } from "../ui/button";
 import { ProjectPinButton } from "../ProjectPinButton";
@@ -712,7 +712,7 @@ export function UsagePage() {
   );
 }
 
-function UsageOverview({
+export function UsageOverview({
   merged,
   shownWindow,
   hour12,
@@ -761,13 +761,14 @@ function UsageOverview({
   const chartLoadingProviders = new Set(
     activeProviders.filter((provider) => loadingProviders.has(provider)),
   );
-  const sourceMessages = usageSourceMessages(
-    selectedEnvironments.flatMap(
-      (environment) =>
+  const sourceMessages = usageEnvironmentSourceMessages(
+    selectedEnvironments.map((environment) => ({
+      label: environment.label,
+      sources:
         environment.summary?.sources.filter(
           (source) => !hiddenProviders.has(source.fingerprint.provider),
         ) ?? [],
-    ),
+    })),
     m,
   );
   const breakdownPeriods: readonly (DailyTotals | HourlyTotals)[] = (

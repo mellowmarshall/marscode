@@ -1,11 +1,11 @@
-import type { UsageSource } from "@t3tools/contracts/usage";
 import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
   formatRelativeHourShort as formatRelativeHourShortWith,
   formatUsd,
-  usageSourceMessages as usageSourceMessagesWith,
+  usageEnvironmentSourceMessages as usageEnvironmentSourceMessagesWith,
+  type UsageEnvironmentSources,
 } from "./usageFormat.ts";
 import type { CostQuality, UsageContractMismatch } from "./usageMerge.ts";
 
@@ -17,11 +17,11 @@ export function formatCacheSavings(quality: CostQuality, resolve: M, locale: str
 }
 
 /** @public */
-export function usageSourceMessages(
-  sources: readonly UsageSource[],
+export function usageEnvironmentSourceMessages(
+  environments: readonly UsageEnvironmentSources[],
   resolve: M = mSource,
 ): readonly string[] {
-  return usageSourceMessagesWith(sources, (count) =>
+  return usageEnvironmentSourceMessagesWith(environments, (count) =>
     resolve(
       msg`${plural(
         { count },
