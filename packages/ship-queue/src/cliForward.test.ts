@@ -66,6 +66,8 @@ function makeGitFixture() {
   runGit(bare, ["init", "--bare", "-b", "main"]);
   runGit(tmp, ["clone", bare, primary]);
   runGit(primary, ["config", "ship-queue.repo", "owner/sample-repo"]);
+  runGit(primary, ["config", "user.name", "Test"]);
+  runGit(primary, ["config", "user.email", "test@example.com"]);
   NodeFS.writeFileSync(NodePath.join(primary, "README.md"), "hello\n");
   runGit(primary, ["add", "README.md"]);
   runGit(primary, ["commit", "-m", "initial"]);
