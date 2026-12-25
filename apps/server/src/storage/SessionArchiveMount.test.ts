@@ -154,11 +154,12 @@ describe("resolveDarwinArchiveVolumePath", () => {
     });
   });
 
-  it("snaps back from a suffixed volume path when the clean base share returns", async () => {
+  it("snaps back from a suffixed volume path when the clean base share returns for the saved source", async () => {
     const mountOutput = "//guest@nas.local/archive on /Volumes/archive (smbfs, nodev, nosuid)\n";
     const resolved = await resolveDarwinArchiveVolumePath({
       targetPath: "/Volumes/archive-1/agent-sessions/host-a",
       platform: "darwin",
+      expectedSource: "//guest@nas.local/archive",
       readMountOutput: async () => mountOutput,
       pathExists: async (candidate) => candidate === "/Volumes/archive/agent-sessions/host-a",
     });
@@ -166,6 +167,48 @@ describe("resolveDarwinArchiveVolumePath", () => {
       kind: "resolved",
       path: "/Volumes/archive/agent-sessions/host-a",
       source: "//guest@nas.local/archive",
+    });
+  });
+
+  it("preserves numeric suffixes on genuine share names and never redirects them to a shorter share", async () => {
+    // Genuine share `//nas/archive-1` offline while unrelated `//other/archive` is mounted -> refuse
+    expect(
+      await resolveDarwinArchiveVolumePath({
+        targetPath: "/Volumes/archive-1/agent-sessions",
+        platform: "darwin",
+        expectedSource: "//nas/archive-1",
+        readMountOutput: async () => "//other/archive on /Volumes/archive (smbfs)\n",
+        pathExists: async () => true,
+      }),
+    ).toEqual({ kind: "none" });
+
+    // Without saved source, `/Volumes/archive-1` still never strips `-1` to match `//other/archive`
+    expect(
+      await resolveDarwinArchiveVolumePath({
+        targetPath: "/Volumes/archive-1/agent-sessions",
+        platform: "darwin",
+        readMountOutput: async () => "//other/archive on /Volumes/archive (smbfs)\n",
+        pathExists: async () => true,
+      }),
+    ).toEqual({ kind: "none" });
+
+    // Genuine `//nas/archive-1` remounted as `/Volumes/archive-1-1` resolves cleanly
+    expect(
+      await resolveDarwinArchiveVolumePath({
+        targetPath: "/Volumes/archive-1/agent-sessions",
+        platform: "darwin",
+        expectedSource: "//nas/archive-1",
+        readMountOutput: async () =>
+          [
+            "//other/archive on /Volumes/archive (smbfs)",
+            "//nas/archive-1 on /Volumes/archive-1-1 (smbfs)",
+          ].join("\n"),
+        pathExists: async (candidate) => candidate === "/Volumes/archive-1-1/agent-sessions",
+      }),
+    ).toEqual({
+      kind: "resolved",
+      path: "/Volumes/archive-1-1/agent-sessions",
+      source: "//nas/archive-1",
     });
   });
 

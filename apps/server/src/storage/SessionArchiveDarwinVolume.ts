@@ -21,7 +21,6 @@ const DARWIN_VOLATILE_FS_TYPES = new Set([
 ]);
 /** `host:path` (sshfs, rclone, URLs) or `//server/share`; local FUSE sources are `/dev/...`, a local path, or a bare name. */
 const DARWIN_FUSE_NETWORK_SOURCE = /^(?:[^/\s][^\s]*?:|\/\/)/;
-const DARWIN_VOLUME_SUFFIX_RE = /^(.*)-(\d+)$/;
 const MOUNT_LINE_RE = /^(.*?) on (.+) \(([^)]*)\)\s*$/;
 
 export interface DarwinMountEntry {
@@ -108,9 +107,17 @@ export async function readDarwinMountOutput(
   );
 }
 
+function volumeMatchesShare(volumeName: string, shareName: string): boolean {
+  const volLower = volumeName.toLowerCase();
+  const shareLower = shareName.toLowerCase();
+  if (volLower === shareLower) return true;
+  if (!volLower.startsWith(`${shareLower}-`)) return false;
+  return /^\d+$/.test(volLower.slice(shareLower.length + 1));
+}
+
 function parseDarwinVolumePath(
   targetPath: string,
-): { readonly volumeName: string; readonly baseName: string; readonly rest: string } | null {
+): { readonly volumeName: string; readonly rest: string } | null {
   const normalized = NodePath.posix.normalize(targetPath);
   if (!normalized.startsWith("/Volumes/")) return null;
   const remainder = normalized.slice("/Volumes/".length);
@@ -119,9 +126,7 @@ function parseDarwinVolumePath(
   const volumeName = slash === -1 ? remainder : remainder.slice(0, slash);
   const rest = slash === -1 ? "" : remainder.slice(slash + 1);
   if (volumeName.length === 0 || volumeName === "." || volumeName === "..") return null;
-  const suffixMatch = DARWIN_VOLUME_SUFFIX_RE.exec(volumeName);
-  const baseName = suffixMatch && suffixMatch[1] ? suffixMatch[1] : volumeName;
-  return { volumeName, baseName, rest };
+  return { volumeName, rest };
 }
 
 export type DarwinVolumeResolveResult =
@@ -170,22 +175,18 @@ export async function resolveDarwinArchiveVolumePath(input: {
   const enforceExpectedSource =
     expectedSource !== null &&
     expectedShare !== null &&
-    expectedShare.toLowerCase() === parsed.baseName.toLowerCase();
+    volumeMatchesShare(parsed.volumeName, expectedShare);
+  // Only derive a shorter share name from a verified saved source; never strip genuine `-N` share names.
+  const targetShare = enforceExpectedSource ? expectedShare : parsed.volumeName;
   const matches: DarwinMountEntry[] = [];
   for (const entry of entries) {
     if (!entry.remote || !entry.mountPoint.startsWith("/Volumes/")) continue;
     const candidateName = entry.mountPoint.slice("/Volumes/".length);
     if (candidateName.includes("/") || candidateName === parsed.volumeName) continue;
-    if (
-      entry.shareName === null ||
-      entry.shareName.toLowerCase() !== parsed.baseName.toLowerCase()
-    ) {
+    if (entry.shareName === null || entry.shareName.toLowerCase() !== targetShare.toLowerCase()) {
       continue;
     }
-    const suffix = DARWIN_VOLUME_SUFFIX_RE.exec(candidateName);
-    const nameMatches =
-      candidateName === parsed.baseName || (suffix !== null && suffix[1] === parsed.baseName);
-    if (!nameMatches) continue;
+    if (!volumeMatchesShare(candidateName, targetShare)) continue;
     if (enforceExpectedSource && entry.source !== expectedSource) continue;
     matches.push(entry);
   }
