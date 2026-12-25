@@ -9,7 +9,7 @@ import {
   formatRelativeHourShort,
   formatTokens,
   makeWindow,
-  usageSourceMessages,
+  usageEnvironmentSourceMessages,
 } from "./usageFormat.ts";
 
 function malformedSource(count: number, overrides: Partial<UsageSource> = {}): UsageSource {
@@ -30,6 +30,10 @@ function malformedSource(count: number, overrides: Partial<UsageSource> = {}): U
   };
 }
 
+function singleEnvironmentMessages(sources: readonly UsageSource[]): readonly string[] {
+  return usageEnvironmentSourceMessages([{ label: "Workstation", sources }]);
+}
+
 describe("usage source messages", () => {
   it("combines different skipped-record counts into one warning", () => {
     const codex = malformedSource(1);
@@ -37,7 +41,7 @@ describe("usage source messages", () => {
       fingerprint: { ...codex.fingerprint, provider: "claude", resolvedHomePath: "/demo/claude" },
     });
 
-    expect(usageSourceMessages([codex, claude])).toEqual([
+    expect(singleEnvironmentMessages([codex, claude])).toEqual([
       "12 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
     ]);
   });
@@ -53,13 +57,13 @@ describe("usage source messages", () => {
         fingerprint: { ...source.fingerprint, hostId: "other-demo-host" },
       });
 
-      expect(usageSourceMessages([source, source, otherHost, otherHost])).toEqual([
+      expect(singleEnvironmentMessages([source, source, otherHost, otherHost])).toEqual([
         `${total} malformed or inconsistent usage record(s) were skipped; usage may be incomplete.`,
       ]);
-      expect(usageSourceMessages([source, source])).toEqual([
+      expect(singleEnvironmentMessages([source, source])).toEqual([
         `${first} malformed or inconsistent usage record(s) were skipped; usage may be incomplete.`,
       ]);
-      expect(usageSourceMessages([otherHost, otherHost])).toEqual([
+      expect(singleEnvironmentMessages([otherHost, otherHost])).toEqual([
         `${second} malformed or inconsistent usage record(s) were skipped; usage may be incomplete.`,
       ]);
     },
@@ -71,7 +75,7 @@ describe("usage source messages", () => {
       fingerprint: { ...source.fingerprint, volumeId: "other-demo-volume" },
     });
 
-    expect(usageSourceMessages([source, otherMachine])).toEqual([
+    expect(singleEnvironmentMessages([source, otherMachine])).toEqual([
       "12 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
     ]);
   });
@@ -79,7 +83,7 @@ describe("usage source messages", () => {
   it("uses the largest count when connected environments report the same source", () => {
     const source = malformedSource(1);
 
-    expect(usageSourceMessages([source, malformedSource(11), source])).toEqual([
+    expect(singleEnvironmentMessages([source, malformedSource(11), source])).toEqual([
       "11 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
     ]);
   });
@@ -107,7 +111,7 @@ describe("usage source messages", () => {
         [windows, wsl],
         [wsl, windows],
       ]) {
-        expect(usageSourceMessages(sources)).toEqual([
+        expect(singleEnvironmentMessages(sources)).toEqual([
           "3 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
         ]);
       }
@@ -120,7 +124,7 @@ describe("usage source messages", () => {
         { ...wsl.fingerprint, physicalSourceId: "other-directory" },
         { ...wsl.fingerprint, provider: "codex" as const },
       ]) {
-        expect(usageSourceMessages([windows, { ...wsl, fingerprint }])).toEqual([
+        expect(singleEnvironmentMessages([windows, { ...wsl, fingerprint }])).toEqual([
           "6 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
         ]);
       }
@@ -137,7 +141,7 @@ describe("usage source messages", () => {
     });
 
     expect(
-      usageSourceMessages([
+      singleEnvironmentMessages([
         { ...source, message: `${readFailure} ${source.message}` },
         { ...source, malformedRecords: 0, message: readFailure },
         cursor,
@@ -161,7 +165,7 @@ describe("usage source messages", () => {
         "No transcript directory on this environment. 2 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
     });
 
-    expect(usageSourceMessages([source, missing, missing])).toEqual([
+    expect(singleEnvironmentMessages([source, missing, missing])).toEqual([
       "No transcript directory on this environment.",
       "3 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
     ]);
@@ -169,12 +173,102 @@ describe("usage source messages", () => {
 
   it("omits empty missing sources and healthy sources", () => {
     expect(
-      usageSourceMessages([
+      singleEnvironmentMessages([
         malformedSource(0, { status: "missing" }),
         malformedSource(1, { status: "ok" }),
       ]),
     ).toEqual([]);
-    expect(usageSourceMessages([])).toEqual([]);
+    expect(singleEnvironmentMessages([])).toEqual([]);
+  });
+
+  it("prefixes source warnings with the environment label when multiple environments are selected", () => {
+    const unreachable = malformedSource(0, {
+      fingerprint: {
+        hostId: "laptop",
+        provider: "claude",
+        resolvedHomePath: "/demo/archive/laptop/claude",
+        volumeId: "laptop-vol",
+      },
+      status: "partial",
+      message: "Archive directory is temporarily unreachable; showing cached usage.",
+    });
+    const unreachableCodex = malformedSource(0, {
+      fingerprint: {
+        hostId: "laptop",
+        provider: "codex",
+        resolvedHomePath: "/demo/archive/laptop/codex",
+        volumeId: "laptop-vol",
+      },
+      status: "partial",
+      message: "Archive directory is temporarily unreachable; showing cached usage.",
+    });
+    const healthy = malformedSource(0, {
+      fingerprint: {
+        hostId: "workstation",
+        provider: "claude",
+        resolvedHomePath: "/demo/archive/workstation/claude",
+        volumeId: "workstation-vol",
+      },
+      status: "ok",
+      message: null,
+    });
+
+    expect(
+      usageEnvironmentSourceMessages([
+        { label: "Workstation", sources: [healthy] },
+        { label: "MacBook Air", sources: [unreachable, unreachableCodex] },
+      ]),
+    ).toEqual(["MacBook Air: Archive directory is temporarily unreachable; showing cached usage."]);
+
+    expect(
+      usageEnvironmentSourceMessages([{ label: "MacBook Air", sources: [unreachable] }]),
+    ).toEqual(["Archive directory is temporarily unreachable; showing cached usage."]);
+  });
+
+  it("groups shared warnings across multiple environments and preserves cross-host malformed deduplication", () => {
+    const unreachable = "Archive directory is temporarily unreachable; showing cached usage.";
+    const windows = malformedSource(3, {
+      fingerprint: {
+        hostId: "MainPC",
+        provider: "claude",
+        resolvedHomePath: "C:\\Users\\user\\.claude\\projects",
+        volumeId: "1280555009:3659174697951285",
+        physicalSourceId: "physical-claude-projects",
+      },
+      message: `${unreachable} 3 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.`,
+    });
+    const wsl = malformedSource(3, {
+      fingerprint: {
+        ...windows.fingerprint,
+        resolvedHomePath: "/mnt/c/Users/user/.claude/projects",
+        volumeId: "112:3659174697951287",
+      },
+      message: `${unreachable} 3 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.`,
+    });
+
+    expect(
+      usageEnvironmentSourceMessages([
+        { label: "Windows", sources: [windows] },
+        { label: "WSL", sources: [wsl] },
+      ]),
+    ).toEqual([
+      `Windows, WSL: ${unreachable}`,
+      "Windows, WSL: 3 malformed or inconsistent usage record(s) were skipped; usage may be incomplete.",
+    ]);
+  });
+
+  it("omits the environment prefix when a contributing environment has an empty label", () => {
+    const unreachable = malformedSource(0, {
+      status: "partial",
+      message: "Archive directory is temporarily unreachable; showing cached usage.",
+    });
+
+    expect(
+      usageEnvironmentSourceMessages([
+        { label: "  ", sources: [unreachable] },
+        { label: "MacBook Air", sources: [unreachable] },
+      ]),
+    ).toEqual(["Archive directory is temporarily unreachable; showing cached usage."]);
   });
 });
 
