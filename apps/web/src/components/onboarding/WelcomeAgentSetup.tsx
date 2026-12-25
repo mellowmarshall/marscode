@@ -84,12 +84,13 @@ export function ReadyMark() {
 }
 
 /**
- * A first-class agent's row on the Welcome page. Closed, it is one line with a status and an
+ * A guided agent's row on the Welcome page. Closed, it is one line with a status and an
  * action. Open, it lists the numbered steps to set the agent up, with one main action on the
  * current step.
  */
 export function SetupAgentRow({
   environmentId,
+  environmentLabel,
   provider,
   settings,
   phase,
@@ -104,6 +105,7 @@ export function SetupAgentRow({
   settingsLink,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
   readonly provider: ServerProvider;
   readonly settings: ComputerSettings | null | undefined;
   readonly phase: WelcomeSetupStep;
@@ -195,6 +197,7 @@ export function SetupAgentRow({
     <OpenAgentSetup
       key={auth?.flowId ?? "no-flow"}
       environmentId={environmentId}
+      environmentLabel={environmentLabel}
       provider={provider}
       phase={phase}
       install={install}
@@ -214,6 +217,7 @@ export function SetupAgentRow({
 // Keyed by the sign-in flow, so what the user did on one sign-in never carries to the next.
 function OpenAgentSetup({
   environmentId,
+  environmentLabel,
   provider,
   phase,
   install,
@@ -227,6 +231,7 @@ function OpenAgentSetup({
   onOpenTerminal,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
   readonly provider: ServerProvider;
   readonly phase: WelcomeSetupStep;
   readonly install: ProviderInstallState | null;
@@ -296,6 +301,7 @@ function OpenAgentSetup({
               step={step}
               status={index < current ? "done" : index === current ? "current" : "todo"}
               environmentId={environmentId}
+              environmentLabel={environmentLabel}
               provider={provider}
               install={install}
               auth={auth}

@@ -65,12 +65,14 @@ function RedeemCreditButton({
       <Button
         size="xs"
         variant="outline"
-        disabled={redeem.busy || !redeem.canManageProviders}
+        disabled={redeem.busyKey !== null || !redeem.canManageProviders}
         onClick={() => redeem.confirm(nextChoice)}
         className="ms-auto"
       >
         <TicketIcon className="size-3" aria-hidden />
-        {redeem.busy ? gt`Using…` : gt`Use reset credit (${{ count: nextChoice.availableCount }})`}
+        {redeem.busyKey === nextChoice.key
+          ? gt`Using…`
+          : gt`Use reset credit (${{ count: nextChoice.availableCount }})`}
       </Button>
       <ResetCreditDialog
         open={redeem.confirming}

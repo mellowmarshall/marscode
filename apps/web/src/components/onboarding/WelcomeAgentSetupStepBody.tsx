@@ -1,3 +1,4 @@
+import { textDirection } from "~/textDirection";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderAuthState, ProviderInstallState } from "@t3tools/contracts/providerSetup";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -6,6 +7,7 @@ import {
   isAtomCommandInterrupted,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import { vendorInstallerNote } from "@t3tools/client-runtime/provider-install";
 import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
@@ -19,7 +21,6 @@ import {
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { CommandBlock } from "../CommandBlock";
-import { ProviderAuthCredentialsForm } from "../settings/ProviderAuthenticationSection";
 import { Button, InlineButton } from "../ui/button";
 import {
   commandFailureMessage,
@@ -28,13 +29,15 @@ import {
   type WelcomeSetupPlatform,
 } from "./useWelcomeSetup";
 import {
-  CodeForm,
   CopyCodeStep,
   CopyLinkButton,
+  CredentialsStep,
   EnterCodeStep,
   InstallProgressText,
   openSignInPage,
   OtherWaysToSignIn,
+  PasteCodeStep,
+  PlaintextStorageStep,
   StepActions,
   StepText,
   StepTitle,
@@ -45,6 +48,7 @@ export function StepBody({
   step,
   status,
   environmentId,
+  environmentLabel,
   provider,
   install,
   auth,
@@ -61,6 +65,7 @@ export function StepBody({
   readonly step: AgentSetupStep;
   readonly status: StepStatus;
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
   readonly provider: ServerProvider;
   readonly install: ProviderInstallState | null;
   readonly auth: ProviderAuthState | null;
@@ -189,6 +194,7 @@ export function StepBody({
       const running = isInstallRunning(install);
       const startError = setup.installErrors.get(instanceId) ?? null;
       const failed = startError !== null || install?.phase === "failed";
+      const installerNote = vendorInstallerNote(provider, install);
       const command = isFirstClassAgentDriver(provider.driver)
         ? vendorCliInstallCommand(provider.driver, platform)
         : null;
@@ -209,16 +215,15 @@ export function StepBody({
             <p role="alert" className="mt-0.5 text-destructive">
               {startError ?? install?.message ?? gt`Could not install.`}
             </p>
-          ) : (
+          ) : running ? (
             <StepText>
-              {running ? (
-                <InstallProgressText install={install} />
-              ) : setup.preparing.has(instanceId) ? (
-                gt`Starting the official installer…`
-              ) : (
-                gt`Installs with the official installer.`
-              )}
+              <InstallProgressText install={install} />
             </StepText>
+          ) : setup.preparing.has(instanceId) ? (
+            <StepText>{gt`Starting the official installer…`}</StepText>
+          ) : null}
+          {installerNote === null ? null : (
+            <StepText dir={textDirection(m(installerNote))}>{m(installerNote)}</StepText>
           )}
           <StepActions>
             {!running && !setup.preparing.has(instanceId) ? (
@@ -362,59 +367,51 @@ export function StepBody({
       );
     }
     case "pasteCode": {
-      const host = step.host ?? gt`the sign-in page`;
-      const title = <StepTitle done={done}>{gt`Paste the code`}</StepTitle>;
-      if (!current || flowId === null) return title;
       const via = step.via;
-      const submit = (code: string) =>
-        via.type === "complete"
-          ? send(() =>
-              complete({ environmentId, input: { instanceId, flowId, callbackUrl: code } }),
-            )
-          : send(() =>
-              respond({
-                environmentId,
-                input: {
-                  instanceId,
-                  flowId,
-                  interactionId: via.interactionId,
-                  response: { type: "credentials", values: { [via.fields[0]!.name]: code } },
-                },
-              }),
-            );
       return (
-        <>
-          {title}
-          <StepText>{gt`${{ host }} shows a code when you finish. Paste it here.`}</StepText>
-          {via.type === "respond" && via.fields.length !== 1 ? (
-            <ProviderAuthCredentialsForm
-              fields={via.fields}
-              disabled={disabled}
-              submitLabel={gt`Finish`}
-              onSubmit={(values) =>
-                send(() =>
+        <PasteCodeStep
+          host={step.host ?? gt`the sign-in page`}
+          done={done}
+          current={current && flowId !== null}
+          fields={via.type === "respond" && via.fields.length !== 1 ? via.fields : null}
+          disabled={disabled}
+          verifying={auth?.phase === "verifying"}
+          otherWays={otherWays}
+          errorLine={errorLine}
+          onSubmitCode={(code) =>
+            via.type === "complete"
+              ? send(() =>
+                  complete({
+                    environmentId,
+                    input: { instanceId, flowId: flowId!, callbackUrl: code },
+                  }),
+                )
+              : send(() =>
                   respond({
                     environmentId,
                     input: {
                       instanceId,
-                      flowId,
+                      flowId: flowId!,
                       interactionId: via.interactionId,
-                      response: { type: "credentials", values },
+                      response: { type: "credentials", values: { [via.fields[0]!.name]: code } },
                     },
                   }),
                 )
-              }
-            />
-          ) : (
-            <CodeForm
-              placeholder={gt`Code from ${{ host }}`}
-              disabled={disabled || auth?.phase === "verifying"}
-              onSubmit={submit}
-            />
-          )}
-          <StepActions>{otherWays}</StepActions>
-          {errorLine}
-        </>
+          }
+          onSubmitFields={(values) =>
+            send(() =>
+              respond({
+                environmentId,
+                input: {
+                  instanceId,
+                  flowId: flowId!,
+                  interactionId: via.type === "respond" ? via.interactionId : "",
+                  response: { type: "credentials", values },
+                },
+              }),
+            )
+          }
+        />
       );
     }
     case "copyCode":
@@ -444,35 +441,55 @@ export function StepBody({
           error={errorLine}
         />
       );
-    case "credentials": {
-      const title = <StepTitle done={done}>{gt`Sign in to ${{ agent: name }}`}</StepTitle>;
-      if (!current || flowId === null) return title;
+    case "credentials":
       return (
-        <>
-          {title}
-          <ProviderAuthCredentialsForm
-            key={step.interactionId}
-            fields={step.fields}
-            disabled={disabled}
-            submitLabel={gt`Finish`}
-            onSubmit={(values) =>
-              send(() =>
-                respond({
-                  environmentId,
-                  input: {
-                    instanceId,
-                    flowId,
-                    interactionId: step.interactionId,
-                    response: { type: "credentials", values },
-                  },
-                }),
-              )
-            }
-          />
-          <StepActions>{otherWays}</StepActions>
-          {errorLine}
-        </>
+        <CredentialsStep
+          name={name}
+          done={done}
+          current={current && flowId !== null}
+          interactionId={step.interactionId}
+          fields={step.fields}
+          disabled={disabled}
+          otherWays={otherWays}
+          errorLine={errorLine}
+          onSubmit={(values) =>
+            send(() =>
+              respond({
+                environmentId,
+                input: {
+                  instanceId,
+                  flowId: flowId!,
+                  interactionId: step.interactionId,
+                  response: { type: "credentials", values },
+                },
+              }),
+            )
+          }
+        />
       );
-    }
+    case "plaintextStorage":
+      return (
+        <PlaintextStorageStep
+          name={name}
+          environmentLabel={environmentLabel}
+          done={done}
+          current={current && flowId !== null}
+          disabled={disabled}
+          errorLine={errorLine}
+          onChoose={(allow) =>
+            void send(() =>
+              respond({
+                environmentId,
+                input: {
+                  instanceId,
+                  flowId: flowId!,
+                  interactionId: step.interactionId,
+                  response: { type: "plaintextStorage", allow },
+                },
+              }),
+            )
+          }
+        />
+      );
   }
 }

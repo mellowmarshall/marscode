@@ -17,7 +17,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
-import { backgroundActivityOverrideSettings } from "./SettingsPanels.logic";
+import { backgroundActivityOverrideSettings } from "@t3tools/client-runtime/provider-advanced";
 import {
   applyPendingScopedWrites,
   createScopedSettingsWriter,

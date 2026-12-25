@@ -141,6 +141,7 @@ export const ThreadGrantKeyBadge = memo(function ThreadGrantKeyBadge(props: {
         side="top"
         sideOffset={4}
         variant="glass"
+        interactive
         className="pointer-events-auto w-76 max-w-[calc(100vw-2rem)] text-left whitespace-normal"
         onClick={(e) => e.stopPropagation()}
       >

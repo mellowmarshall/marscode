@@ -202,6 +202,17 @@ export function t3AcpToolInstructionsText(state: T3AcpInstructionState): string 
   ].join("\n\n");
 }
 
+export function t3AcpInstructions(state: T3AcpInstructionState): string {
+  const modeInstructions =
+    state.interactionMode === "plan"
+      ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
+      : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS;
+  const toolInstructions = t3AcpToolInstructionsText(state);
+  return toolInstructions.length > 0
+    ? `${modeInstructions}\n\n${toolInstructions}`
+    : modeInstructions;
+}
+
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
 export function t3AcpPromptWithInstructions(input: {
   readonly prompt: string;
