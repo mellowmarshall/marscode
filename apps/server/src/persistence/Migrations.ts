@@ -531,6 +531,7 @@ const migrationEntries = [
     () => import("./Migrations/185_ScopedMessageSearchThreadTriggers.ts"),
   ],
   [186, "RefreshEscapeSearchText", () => import("./Migrations/186_RefreshEscapeSearchText.ts")],
+  [187, "WorkflowStepMessage", () => import("./Migrations/187_WorkflowStepMessage.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

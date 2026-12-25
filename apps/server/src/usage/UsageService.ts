@@ -1321,6 +1321,36 @@ export const make = Effect.gen(function* () {
       // A successfully read archive replaces the original's saved records and diagnostics.
       if (!livePaths.has(originalPath)) deleteCachedFile(originalPath);
     }
+    if (sharedSessionProviders.has(provider)) {
+      // Archiving moves a rollout to another folder under the same name. Its saved legacy records
+      // have no key and other timestamps than the keyed ones read now, so they cannot deduplicate.
+      const walkedPaths = new Set(walked);
+      const rolloutName = (filePath: string) => path.basename(filePath, ".zst");
+      let liveRecords: Map<string, readonly UsageRecord[]> | undefined;
+      for (const [filePath, entry] of fileCache) {
+        if (entry.provider !== provider || walkedPaths.has(filePath)) continue;
+        const allHaveDedupeKey =
+          entry.records.every((record) => record.dedupeKey !== null) &&
+          entry.tailRecords.every((record) => record.dedupeKey !== null);
+        if (allHaveDedupeKey) continue;
+        liveRecords ??= new Map(
+          read.flatMap((file) =>
+            file.failed ? [] : [[rolloutName(file.path), file.records] as const],
+          ),
+        );
+        const moved = liveRecords.get(rolloutName(filePath));
+        const saved = entry.records[0] ?? entry.tailRecords[0];
+        if (
+          moved !== undefined &&
+          moved[0]?.sessionId === saved?.sessionId &&
+          // A cut-off copy must not discard usage only the cache still has.
+          moved.length >= entry.records.length + entry.tailRecords.length &&
+          transcriptDirs.some((root) => isWithinDirectory(filePath, root))
+        ) {
+          deleteCachedFile(filePath);
+        }
+      }
+    }
     const unread = failedPaths + read.filter((file) => file.failed).length;
     // The first root holds active transcripts; without it, other roots alone are not complete.
     const primaryMissing = rootPresence[0]?.exists === false;

@@ -29,6 +29,8 @@ const isTextEntry = (target: EventTarget | null) =>
   (target.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 export function HtmlRenderDialog(props: {
+  readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
+  readonly onCite?: ((text: string) => boolean) | undefined;
   readonly src: string;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
@@ -43,6 +45,7 @@ export function HtmlRenderDialog(props: {
   const inlineScale = props.inlineScale ?? 1;
   const [zoom, setZoom] = useState<"auto" | "fit" | number>("auto");
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const previewRef = useRef<HTMLIFrameElement>(null);
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
   // A callback ref, since the popup can mount after this component's first commit.
   const measureBox = (box: HTMLDivElement) => {
@@ -133,6 +136,7 @@ export function HtmlRenderDialog(props: {
             <div ref={measureBox} style={{ height }}>
               <HtmlRenderDocument
                 key={props.src}
+                frameRef={previewRef}
                 src={props.src}
                 title={title}
                 threadRef={props.threadRef}
@@ -141,6 +145,9 @@ export function HtmlRenderDialog(props: {
                 awaitingHeight={contentHeight === undefined}
                 onContentHeight={(displayHeight) => setContentHeight(displayHeight)}
                 {...(props.onComplete ? { onComplete: props.onComplete } : {})}
+                onCite={props.onCite}
+                onAskInSideChat={props.onAskInSideChat}
+                onSelectionHandled={props.onClose}
                 onUnhandledEscape={props.onClose}
               />
             </div>

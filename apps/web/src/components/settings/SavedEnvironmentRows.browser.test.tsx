@@ -27,29 +27,42 @@ vi.mock(import("~/connection/runtime"), async (original) => {
   const Layer = await import("effect/Layer");
   return { ...(await original()), connectionAtomRuntime: Atom.runtime(Layer.empty) as never };
 });
-vi.mock(import("~/cloud/linkEnvironment"), async (original) => {
+vi.mock(import("@t3tools/client-runtime/cloud-link"), async (original) => {
   const Effect = await import("effect/Effect");
+  const { Atom } = await import("effect/reactivity");
+  const { createCloudLinkStateAtom } = await original();
+  type RuntimeArg = Parameters<typeof createCloudLinkStateAtom>[0];
   return {
     ...(await original()),
-    readCloudLinkState: () =>
-      Effect.gen(function* () {
-        server.started += 1;
-        yield* Effect.promise(() => server.answer);
-        return {
-          linked: true,
-          cloudUserId: "account-1",
-          relayUrl: "https://relay.example.com",
-          relayIssuer: "https://relay.example.com",
-          managedTunnelActive: server.managedTunnelActive,
-          publishAgentActivity: false,
-        } satisfies EnvironmentCloudLinkStateResult;
-      }).pipe(
-        Effect.onInterrupt(() =>
-          Effect.sync(() => {
-            server.interrupted += 1;
-          }),
-        ),
-      ),
+    createCloudLinkStateAtom: ((runtime: RuntimeArg) =>
+      Atom.family((environmentId: EnvironmentId) =>
+        runtime
+          .atom(
+            Effect.gen(function* () {
+              server.started += 1;
+              yield* Effect.promise(() => server.answer);
+              return {
+                linked: true,
+                cloudUserId: "account-1",
+                relayUrl: "https://relay.example.com",
+                relayIssuer: "https://relay.example.com",
+                managedTunnelActive: server.managedTunnelActive,
+                publishAgentActivity: false,
+              } satisfies EnvironmentCloudLinkStateResult;
+            }).pipe(
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  server.interrupted += 1;
+                }),
+              ),
+            ) as never,
+          )
+          .pipe(
+            Atom.swr({ staleTime: 5_000, revalidateOnMount: true }),
+            Atom.setIdleTTL(5 * 60_000),
+            Atom.withLabel(`cloud-link:${environmentId}`),
+          ),
+      )) as typeof createCloudLinkStateAtom,
   };
 });
 vi.mock(import("~/cloud/publicConfig"), async (original) => ({

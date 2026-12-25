@@ -26,6 +26,7 @@ import {
   Tooltip,
   TooltipPopup,
   TooltipTrigger,
+  setAriaDescribedBy,
   type TooltipVariant,
   useTooltipHoldPositionOnExit,
   useTooltipScrollTracker,
@@ -48,6 +49,7 @@ interface SharedTooltipContent {
   readonly holdPositionOnExit?: boolean;
   readonly variant?: TooltipVariant;
   readonly className?: string;
+  readonly interactive?: boolean;
 }
 
 interface SharedTooltipState extends SharedTooltipContent {
@@ -90,17 +92,6 @@ function resolvePopupSide(popup: HTMLElement, fallback: SafePolygonSide): SafePo
     return side;
   }
   return fallback;
-}
-
-function setAriaDescribedBy(element: HTMLElement, id: string, present: boolean) {
-  const tokens = (element.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
-  const next = present
-    ? tokens.includes(id)
-      ? tokens
-      : [...tokens, id]
-    : tokens.filter((token) => token !== id);
-  if (next.length > 0) element.setAttribute("aria-describedby", next.join(" "));
-  else element.removeAttribute("aria-describedby");
 }
 
 // Sliding between unlike tooltips (a row's side card and its button's label) sweeps the popup across
@@ -378,13 +369,13 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
   const activeAnchor = state?.open ? state.anchor : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links the active trigger DOM element to the shared tooltip popup via aria-describedby
   useEffect(() => {
-    if (!activeAnchor) return;
+    if (!activeAnchor || state?.interactive) return;
     setAriaDescribedBy(activeAnchor, popupId, true);
     return () => {
       setAriaDescribedBy(activeAnchor, popupId, false);
       api.stopSafePolygon();
     };
-  }, [activeAnchor, api, popupId]);
+  }, [activeAnchor, api, popupId, state?.interactive]);
 
   return (
     <SharedTooltipContext value={api}>
@@ -406,6 +397,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             collisionAvoidance={state.collisionAvoidance}
             variant={state.variant ?? "default"}
             instantPosition={state.instant}
+            interactive={state.interactive ?? false}
             className={cn("pointer-events-auto", state.className)}
             onMouseEnter={() => api.holdOpen()}
             onMouseLeave={(event) => {
@@ -571,6 +563,7 @@ export function SharedTooltipTrigger({
   variant,
   className,
   disabled,
+  interactive,
 }: {
   render: ReactElement;
   children?: ReactNode;
@@ -583,6 +576,7 @@ export function SharedTooltipTrigger({
   variant?: SharedTooltipContent["variant"];
   className?: SharedTooltipContent["className"];
   disabled?: boolean | undefined;
+  interactive?: boolean | undefined;
 }) {
   const inactive = disabled ?? renderedDisabled(render);
   const tooltip = useSharedTooltip(
@@ -596,6 +590,7 @@ export function SharedTooltipTrigger({
       ...(sideOffset === undefined ? {} : { sideOffset }),
       ...(variant ? { variant } : {}),
       ...(className ? { className } : {}),
+      ...(interactive ? { interactive } : {}),
     },
     !inactive,
   );
@@ -610,6 +605,7 @@ export function SharedTooltipTrigger({
         {...(sideOffset === undefined ? {} : { sideOffset })}
         {...(variant ? { variant } : {})}
         {...(className ? { className } : {})}
+        {...(interactive ? { interactive } : {})}
       >
         {label}
       </TooltipPopup>

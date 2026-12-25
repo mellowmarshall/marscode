@@ -86,6 +86,30 @@ describe("IdleCompactionService scheduled tasks", () => {
           return span;
         },
       });
+      const task = {
+        id: taskId,
+        title: "Daily check",
+        prompt: "Check the build",
+        enabled: true,
+        schedule: { type: "interval" as const, everyMs: test.nextRunInMs },
+        projectId: data.thread.projectId,
+        threadId,
+        threadMode: "threadMode" in test ? test.threadMode : ("continue" as const),
+        sendMode: "queue" as const,
+        workspaceStrategy: { type: "root" as const },
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        createdAt: DateTime.formatIso(at(-MINUTE_MS)),
+        updatedAt: DateTime.formatIso(at()),
+        lastRunAt: DateTime.formatIso(at(-MINUTE_MS)),
+        nextRunAt: DateTime.formatIso(at(test.nextRunInMs)),
+        lastRunStatus: "succeeded" as const,
+        lastRunError: null,
+        runCount: 1,
+      };
       const dependencies = Layer.mergeAll(
         Layer.mock(Orchestrator.OrchestratorV2)({
           streamReactorEvents: () =>
@@ -120,31 +144,8 @@ describe("IdleCompactionService scheduled tasks", () => {
           get: () => Effect.succeedNone,
         }),
         Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-          findSettled: () =>
-            Effect.succeed({
-              id: taskId,
-              title: "Daily check",
-              prompt: "Check the build",
-              enabled: true,
-              schedule: { type: "interval", everyMs: test.nextRunInMs },
-              projectId: data.thread.projectId,
-              threadId,
-              threadMode: "threadMode" in test ? test.threadMode : "continue",
-              sendMode: "queue",
-              workspaceStrategy: { type: "root" },
-              modelSelection,
-              runtimeMode: "full-access",
-              interactionMode: "default",
-              createdBy: "user",
-              creationSource: "web",
-              createdAt: DateTime.formatIso(at(-MINUTE_MS)),
-              updatedAt: DateTime.formatIso(at()),
-              lastRunAt: DateTime.formatIso(at(-MINUTE_MS)),
-              nextRunAt: DateTime.formatIso(at(test.nextRunInMs)),
-              lastRunStatus: "succeeded",
-              lastRunError: null,
-              runCount: 1,
-            }),
+          findSettled: () => Effect.succeed(task),
+          list: () => Effect.succeed({ tasks: [task] }),
         }),
       );
       yield* Effect.gen(function* () {

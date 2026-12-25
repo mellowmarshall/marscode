@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { fileDisplayName } from "@t3tools/shared/path";
 import { FolderIcon, LayersIcon } from "lucide-react";
@@ -8,7 +9,7 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { useOptionalSettingsScope } from "./SettingsScopeContext";
+import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeMenu } from "./SettingsScopeMenu";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 import {
@@ -29,6 +30,7 @@ import {
   settingsScopeEnvironmentLabels,
   settingsScopeProjectMachines,
 } from "./settingsScopeAxis";
+import { useAccessEnvironment } from "./useAccessEnvironment";
 import { useRenderedSettingsPathname } from "./useRenderedSettingsPathname";
 
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
@@ -38,7 +40,7 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/diffs",
   "/settings/snap-shot",
   "/settings/connections",
-  // Access and DevTools pick their target host/environment on the page itself.
+  // DevTools picks its target host/environment on the page itself.
   "/settings/access",
   "/settings/devtools",
   "/settings/about",
@@ -57,6 +59,7 @@ export function SettingsScopeSentence() {
   const scope = useOptionalSettingsScope();
   const pathname = useRenderedSettingsPathname();
   const { environments } = useEnvironments();
+  if (pathname === "/settings/access") return <AccessScopeSentence />;
   if (scope === null || SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
   const props: SettingsScopeMenuProps = {
     value: scope.search,
@@ -130,6 +133,27 @@ export function SettingsScopeSentence() {
   );
 }
 
+/** Access has no projects, so a picked one is left alone and not shown. */
+function AccessScopeSentence() {
+  const { search, selectScope } = useSettingsScope();
+  const machine = search.machine === undefined ? null : EnvironmentId.make(search.machine);
+  const { candidates } = useAccessEnvironment(machine);
+  if (candidates.length < 2) return null;
+  return (
+    <p className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 text-sm text-muted-foreground sm:px-4">
+      <span className="shrink-0">
+        <T>Showing access for</T>
+      </span>
+      <EnvironmentScopeMenu
+        value={{ machine: search.machine }}
+        groups={[]}
+        environments={candidates}
+        singleEnvironment={false}
+        onChange={(next) => selectScope({ ...search, machine: next.machine })}
+      />
+    </p>
+  );
+}
 function EnvironmentScopeMenu({
   value,
   groups,

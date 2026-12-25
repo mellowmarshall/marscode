@@ -17,6 +17,8 @@ When an agent needs your permission, its thread glows in the sidebar until you a
 
 ![A thread row pulses red while its approval request waits](./docs/readme/approval-glow.gif)
 
+It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, GitHub Copilot, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
+
 <details>
 <summary>How it works</summary>
 

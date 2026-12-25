@@ -694,6 +694,7 @@ function ThreadLinkBadge({
   return (
     // The shared popup renders at the app root, so a right-click in it never reaches the row.
     <SharedTooltipTrigger
+      interactive
       render={control}
       side={side}
       {...(side === "right" ? { align: "start" as const } : {})}

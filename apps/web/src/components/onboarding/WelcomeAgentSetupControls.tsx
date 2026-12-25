@@ -1,5 +1,7 @@
+import { textDirection } from "~/textDirection";
+import { plaintextStorageQuestion } from "@t3tools/client-runtime/provider-sign-in";
 import type { ProviderAuthState, ProviderInstallState } from "@t3tools/contracts/providerSetup";
-import { msg, T, useGT } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -7,6 +9,10 @@ import { isWebUrl } from "@t3tools/shared/url";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ensureLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
+import {
+  ProviderAuthCredentialsForm,
+  ProviderAuthPlaintextChoice,
+} from "../settings/ProviderAuthenticationSection";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 
@@ -75,8 +81,18 @@ export function StepTitle({
   );
 }
 
-export function StepText({ children }: { readonly children: ReactNode }) {
-  return <p className="mt-0.5 text-muted-foreground">{children}</p>;
+export function StepText({
+  children,
+  dir,
+}: {
+  readonly children: ReactNode;
+  readonly dir?: ReturnType<typeof textDirection>;
+}) {
+  return (
+    <p dir={dir} className="mt-0.5 text-muted-foreground">
+      {children}
+    </p>
+  );
 }
 
 export function StepActions({ children }: { readonly children: ReactNode }) {
@@ -141,7 +157,7 @@ export function CopyCodeStep({
 }
 
 /** A pasted sign-in code. Sends the value and nothing else; it is never logged. */
-export function CodeForm({
+function CodeForm({
   placeholder,
   disabled,
   onSubmit,
@@ -311,6 +327,130 @@ export function EnterCodeStep({
         {otherWays}
       </StepActions>
       {error}
+    </>
+  );
+}
+
+export function PasteCodeStep({
+  host,
+  done,
+  current,
+  fields,
+  disabled,
+  verifying,
+  otherWays,
+  errorLine,
+  onSubmitCode,
+  onSubmitFields,
+}: {
+  readonly host: string;
+  readonly done: boolean;
+  readonly current: boolean;
+  readonly fields: Parameters<typeof ProviderAuthCredentialsForm>[0]["fields"] | null;
+  readonly disabled: boolean;
+  readonly verifying: boolean;
+  readonly otherWays: ReactNode;
+  readonly errorLine: ReactNode;
+  readonly onSubmitCode: (code: string) => Promise<boolean>;
+  readonly onSubmitFields: (values: Record<string, string>) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const title = <StepTitle done={done}>{gt`Paste the code`}</StepTitle>;
+  if (!current) return title;
+  return (
+    <>
+      {title}
+      <StepText>{gt`${{ host }} shows a code when you finish. Paste it here.`}</StepText>
+      {fields !== null ? (
+        <ProviderAuthCredentialsForm
+          fields={fields}
+          disabled={disabled}
+          submitLabel={gt`Finish`}
+          onSubmit={onSubmitFields}
+        />
+      ) : (
+        <CodeForm
+          placeholder={gt`Code from ${{ host }}`}
+          disabled={disabled || verifying}
+          onSubmit={onSubmitCode}
+        />
+      )}
+      <StepActions>{otherWays}</StepActions>
+      {errorLine}
+    </>
+  );
+}
+
+export function CredentialsStep({
+  name,
+  done,
+  current,
+  interactionId,
+  fields,
+  disabled,
+  otherWays,
+  errorLine,
+  onSubmit,
+}: {
+  readonly name: string;
+  readonly done: boolean;
+  readonly current: boolean;
+  readonly interactionId: string;
+  readonly fields: Parameters<typeof ProviderAuthCredentialsForm>[0]["fields"];
+  readonly disabled: boolean;
+  readonly otherWays: ReactNode;
+  readonly errorLine: ReactNode;
+  readonly onSubmit: (values: Record<string, string>) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const title = <StepTitle done={done}>{gt`Sign in to ${{ agent: name }}`}</StepTitle>;
+  if (!current) return title;
+  return (
+    <>
+      {title}
+      <ProviderAuthCredentialsForm
+        key={interactionId}
+        fields={fields}
+        disabled={disabled}
+        submitLabel={gt`Finish`}
+        onSubmit={onSubmit}
+      />
+      <StepActions>{otherWays}</StepActions>
+      {errorLine}
+    </>
+  );
+}
+
+export function PlaintextStorageStep({
+  name,
+  environmentLabel,
+  done,
+  current,
+  disabled,
+  errorLine,
+  onChoose,
+}: {
+  readonly name: string;
+  readonly environmentLabel: string;
+  readonly done: boolean;
+  readonly current: boolean;
+  readonly disabled: boolean;
+  readonly errorLine: ReactNode;
+  readonly onChoose: (allow: boolean) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const title = <StepTitle done={done}>{gt`Save your sign-in`}</StepTitle>;
+  if (!current) return title;
+  const question = m(plaintextStorageQuestion(name, environmentLabel));
+  return (
+    <>
+      {title}
+      <StepText dir={textDirection(question)}>{question}</StepText>
+      <StepActions>
+        <ProviderAuthPlaintextChoice size="xs" disabled={disabled} onChoose={onChoose} />
+      </StepActions>
+      {errorLine}
     </>
   );
 }

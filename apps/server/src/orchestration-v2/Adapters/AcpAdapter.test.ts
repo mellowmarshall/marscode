@@ -53,7 +53,10 @@ import {
   registerMistralVibeAcpExtensions,
 } from "@t3tools/provider-acp-registry/testing";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  setT3OrchestrationInstructionsOverride,
+  t3AcpPromptWithInstructions,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1783,20 +1786,24 @@ describe("AcpAdapter", () => {
         const persistedAfterTurn1 = first
           .eventsOf("provider_thread.updated")
           .at(-1)?.providerThread;
-        assert.isDefined(persistedAfterTurn1?.nativeMetadata?.acpInstructions?.instructions);
-        assert.isDefined(persistedAfterTurn1?.nativeMetadata?.acpInstructions?.toolInstructions);
-        assert.isDefined(persistedAfterTurn1?.nativeMetadata?.acpInstructions?.runtimeInstructions);
+        assert.isDefined(persistedAfterTurn1?.nativeMetadata?.deliveredInstructions?.instructions);
+        assert.isDefined(
+          persistedAfterTurn1?.nativeMetadata?.deliveredInstructions?.toolInstructions,
+        );
+        assert.isDefined(
+          persistedAfterTurn1?.nativeMetadata?.deliveredInstructions?.runtimeInstructions,
+        );
         const forked = yield* first.harness.session.forkThread({
           sourceProviderThread: persistedAfterTurn1!,
           targetThreadId: ThreadId.make("thread-acp-persist-instructions-fork"),
         });
         assert.equal(
-          forked.nativeMetadata?.acpInstructions?.sessionId,
+          forked.nativeMetadata?.deliveredInstructions?.nativeThreadId,
           forked.nativeThreadRef?.nativeId,
         );
         assert.equal(
-          forked.nativeMetadata?.acpInstructions?.instructions,
-          persistedAfterTurn1?.nativeMetadata?.acpInstructions?.instructions,
+          forked.nativeMetadata?.deliveredInstructions?.instructions,
+          persistedAfterTurn1?.nativeMetadata?.deliveredInstructions?.instructions,
         );
 
         // Fresh ACP runtime resuming the same native session sends the bare prompt.
@@ -1871,9 +1878,9 @@ describe("AcpAdapter", () => {
           "provider_thread.updated",
           (event) =>
             event.providerThread.contextUsage?.usedTokens === 15_000 &&
-            event.providerThread.nativeMetadata?.acpInstructions?.instructions === undefined,
+            event.providerThread.nativeMetadata?.deliveredInstructions?.instructions === undefined,
         )).providerThread;
-        assert.isUndefined(afterSilentDrop.nativeMetadata?.acpInstructions?.instructions);
+        assert.isUndefined(afterSilentDrop.nativeMetadata?.deliveredInstructions?.instructions);
 
         // Even after another runtime restart, instructions are reinjected.
         const third = yield* openAcpHarness({
@@ -1903,7 +1910,7 @@ describe("AcpAdapter", () => {
 
         // Idle protocol compaction right after resumeThread persists cleared digests.
         const afterReinject = third.eventsOf("provider_thread.updated").at(-1)?.providerThread;
-        assert.isDefined(afterReinject?.nativeMetadata?.acpInstructions?.instructions);
+        assert.isDefined(afterReinject?.nativeMetadata?.deliveredInstructions?.instructions);
         const fourth = yield* openAcpHarness({
           instanceId,
           threadId,
@@ -1922,10 +1929,37 @@ describe("AcpAdapter", () => {
         const clearedIdle = (yield* fourth.harness.awaitEventOf(
           "provider_thread.updated",
           (event) =>
-            event.providerThread.nativeMetadata?.acpInstructions?.instructions === undefined,
+            event.providerThread.nativeMetadata?.deliveredInstructions?.instructions === undefined,
         )).providerThread;
-        assert.isUndefined(clearedIdle.nativeMetadata?.acpInstructions?.instructions);
+        assert.isUndefined(clearedIdle.nativeMetadata?.deliveredInstructions?.instructions);
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("resends ACP instructions when the orchestration override changes between turns", () =>
+    Effect.gen(function* () {
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => setT3OrchestrationInstructionsOverride("")),
+      );
+      const instanceId = ProviderInstanceId.make("acp-override-test");
+      const threadId = ThreadId.make("thread-acp-override-test");
+      yield* setMcpSession({
+        id: "override-test",
+        threadId,
+        instanceId,
+        capabilities: new Set(["preview"]),
+      });
+      const acp = yield* openAcpHarness({
+        instanceId,
+        threadId,
+        runtime: { onPrompt: () => Effect.succeed({ stopReason: "end_turn" as const }) },
+      });
+      assert.equal((yield* acp.thread.turn("First turn.")).terminal.status, "completed");
+      setT3OrchestrationInstructionsOverride("Never push without explicit owner approval.");
+      assert.equal((yield* acp.thread.turn("Second turn.")).terminal.status, "completed");
+      const secondBlocks = promptTextBlocks(acp.controller().prompts().at(-1));
+      assert.equal(secondBlocks.length, 1);
+      assert.include(secondBlocks[0]?.text ?? "", "Never push without explicit owner approval.");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect.each([
@@ -4000,6 +4034,59 @@ describe("AcpAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("does not resend delivered T3 instructions when the native session is reopened", () =>
+    Effect.gen(function* () {
+      const open = (initialNativeThreadId?: string) =>
+        openAcpHarness({
+          ensureThread: initialNativeThreadId === undefined,
+          ...(initialNativeThreadId === undefined ? {} : { initialNativeThreadId }),
+          runtime: { onResumeSession: (id) => Effect.succeed(acpStartResult(id)) },
+        });
+      const delivered = yield* Effect.gen(function* () {
+        const acp = yield* open();
+        yield* acp.thread.turn("Say hi");
+        assert.include(promptText(acp.controller().prompts().at(-1)), "<t3_code_instructions>");
+        return acp.thread.currentProviderThread();
+      }).pipe(Effect.scoped);
+
+      const reopened = yield* open(delivered.nativeThreadRef?.nativeId ?? undefined);
+      const providerThread = yield* reopened.harness.session.resumeThread({
+        providerThread: delivered,
+        modelSelection: reopened.modelSelection,
+        runtimePolicy: reopened.runtimePolicy,
+      });
+      assert.equal(providerThread.nativeThreadRef?.nativeId, delivered.nativeThreadRef?.nativeId);
+      yield* reopened.harness.session.startTurn(
+        yield* reopened.turnInputFor(providerThread, "Say bye", 2),
+      );
+      yield* reopened.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 2);
+      const prompt = promptText(reopened.controller().prompts().at(-1));
+      assert.include(prompt, "Say bye");
+      assert.notInclude(prompt, "<t3_code_instructions>");
+      assert.notInclude(prompt, "<runtime_info>");
+
+      // A compaction before the reopened session's first prompt must survive the next reopen too.
+      const idle = yield* open(delivered.nativeThreadRef?.nativeId ?? undefined);
+      yield* idle.harness.session.resumeThread({
+        providerThread: delivered,
+        modelSelection: idle.modelSelection,
+        runtimePolicy: idle.runtimePolicy,
+      });
+      yield* idle.controller().emitSessionUpdate(u.compact("compact-idle", "completed"));
+      const compacted = yield* idle.harness.awaitEventOf(
+        "provider_thread.updated",
+        (e) => e.sessionScoped === true,
+      );
+      const afterCompaction = yield* open(delivered.nativeThreadRef?.nativeId ?? undefined);
+      yield* afterCompaction.harness.session.startTurn(
+        yield* afterCompaction.turnInputFor(compacted.providerThread, "Go on", 3),
+      );
+      yield* afterCompaction.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === 3);
+      const resent = promptText(afterCompaction.controller().prompts().at(-1));
+      assert.include(resent, "<t3_code_instructions>");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("preserves new-session fallback when an eager ACP session load is stale", () =>
     Effect.gen(function* () {
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -4827,7 +4914,9 @@ describe("AcpAdapter", () => {
         },
       });
       assert.isString(rolledBack.providerThread.nativeThreadRef?.nativeId);
-      assert.isUndefined(rolledBack.providerThread.nativeMetadata?.acpInstructions?.instructions);
+      assert.isUndefined(
+        rolledBack.providerThread.nativeMetadata?.deliveredInstructions?.instructions,
+      );
       assert.equal(
         acp.runtimeInputs[1]?.processEnvironment?.T3_ACP_MCP_AUTHORIZATION,
         "Bearer rollback-target-token",

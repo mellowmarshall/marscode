@@ -190,13 +190,18 @@
     },
     "packages/client-runtime": {
       "includeEntryExports": true,
-      // Upstream layout exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
-      "ignoreIssues": { "src/state/threadListLayout.ts": ["exports"] },
+      // Upstream layout and usage-access exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
+      "ignoreIssues": {
+        "src/state/threadListLayout.ts": ["exports"],
+        "src/state/usageAccess.ts": ["exports"],
+      },
     },
     "packages/shared": {
       "includeEntryExports": true,
       // The HTML render generator bundles these entries by path.
-      "entry": ["src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage}.js!"],
+      "entry": [
+        "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage,selection}.js!",
+      ],
       // Upstream markdown helper exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
       "ignoreIssues": { "src/markdownLinks.ts": ["exports"] },
     },

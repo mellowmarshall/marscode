@@ -683,7 +683,7 @@ CREATE TABLE workflow_steps (
       -- An agent that returns data also says something at the end; a person reads that first.
       said TEXT,
       -- The agent step's own turn, so cancelling its run stops that turn and not the whole thread.
-      turn_id TEXT,
+      turn_id TEXT, message_id TEXT,
       PRIMARY KEY (run_id, name)
     );
 
@@ -1193,6 +1193,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (186, '1970-01-01 00:00:00', 'RefreshEscapeSearchText');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (187, '1970-01-01 00:00:00', 'WorkflowStepMessage');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (19, '1970-01-01 00:00:00', 'ProjectionSnapshotLookupIndexes');

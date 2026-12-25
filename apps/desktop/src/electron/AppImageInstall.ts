@@ -7,14 +7,14 @@ import * as NodePath from "node:path";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
 import { AppImageUpdater } from "electron-updater";
 
+import { CLOSE_INHERITED_FDS_THEN_EXEC } from "./appImageRelaunch.ts";
+
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const IGNORABLE_DIR_FSYNC_CODES = new Set(["EINVAL", "EROFS", "EBADF"]);
 const ORPHAN_SUFFIX_RE = /^(\d+)\.[A-Za-z0-9_-]+$/;
 const MAX_ORPHAN_SCAN_ENTRIES = 256;
 const MAX_ORPHAN_UNLINKS = 8;
-const CLOSE_INHERITED_FDS_THEN_EXEC =
-  'for fd in /proc/self/fd/*; do fd=${fd##*/}; case $fd in *[!0-9]*|[012]) ;; *) eval "exec $fd>&-" ;; esac; done; exec "$@"';
 
 type SpawnLog = (
   cmd: string,
