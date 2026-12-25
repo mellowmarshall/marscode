@@ -89,6 +89,7 @@ const settings = (
   codexTmpAfterHours: 24,
   shellSnapshotsAfterDays: 7,
   symlinkTiered: false,
+  allowLocalMount: false,
   ...over,
 });
 

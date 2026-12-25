@@ -1,11 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- intentional boundary outside Effect runtime
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { resolveDanglingDarwinArchivePath } from "../storage/SessionArchiveDarwinVolume.ts";
 import {
   ARCHIVE_PROBE_TIMEOUT_MS,
   MAX_GLOBAL_ARCHIVE_FS_CONCURRENCY,
@@ -31,10 +34,17 @@ const inflightProbes = new Map<string, Promise<ArchiveProbeResult>>();
 /** Resolves a symlinked archive path with process-wide FS concurrency cap, timeout, and negative-cache check. */
 export async function boundedRealPath(
   dir: string,
-  options?: { readonly timeoutMs?: number; readonly nowMs?: number },
+  options?: {
+    readonly timeoutMs?: number;
+    readonly nowMs?: number;
+    readonly platform?: NodeJS.Platform;
+    readonly homeDir?: string;
+    readonly readDarwinMountOutput?: (timeoutMs: number) => Promise<string>;
+  },
 ): Promise<string | undefined> {
   const timeoutMs = options?.timeoutMs ?? ARCHIVE_PROBE_TIMEOUT_MS;
   const nowMs = options?.nowMs;
+  const platform = options?.platform ?? HostProcess.Platform.defaultValue();
   if (nowMs !== undefined && isArchivePathCachedOffline(dir, nowMs)) return undefined;
   try {
     const resolved = await runArchiveFsOp(
@@ -50,6 +60,42 @@ export async function boundedRealPath(
   } catch (error) {
     if (nowMs !== undefined && isTimeoutError(error)) {
       markArchiveOffline(dir, nowMs, "timeout");
+      return undefined;
+    }
+    const code =
+      error instanceof Error && "code" in error
+        ? String((error as NodeJS.ErrnoException).code)
+        : "";
+    if ((code === "ENOENT" || code === "EIO" || code === "ENOTCONN") && platform === "darwin") {
+      const fallback = await resolveDanglingDarwinArchivePath({
+        dir,
+        timeoutMs,
+        platform,
+        homeDir: options?.homeDir ?? NodeOS.homedir(),
+        ...(options?.readDarwinMountOutput === undefined
+          ? {}
+          : { readMountOutput: options.readDarwinMountOutput }),
+      });
+      if (fallback.kind === "timeout") {
+        if (nowMs !== undefined) markArchiveOffline(dir, nowMs, "timeout");
+        return undefined;
+      }
+      if (fallback.kind === "resolved") {
+        try {
+          const resolved = await runArchiveFsOp(
+            () => NodeFSP.realpath(fallback.path),
+            timeoutMs,
+            "realpath",
+          );
+          registerArchiveAlias(dir, resolved);
+          return resolved;
+        } catch (fallbackError) {
+          if (nowMs !== undefined && isTimeoutError(fallbackError)) {
+            markArchiveOffline(dir, nowMs, "timeout");
+          }
+          return undefined;
+        }
+      }
     }
     return undefined;
   }

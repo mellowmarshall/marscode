@@ -157,6 +157,7 @@ describe("serverSettings helpers", () => {
       codexTmpAfterHours: 24,
       shellSnapshotsAfterDays: 7,
       symlinkTiered: false,
+      allowLocalMount: false,
     });
   });
   it("replaces a source control host's patched field so a cleared account pin does not survive", () => {

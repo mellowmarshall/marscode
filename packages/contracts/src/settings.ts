@@ -1504,6 +1504,8 @@ export const SessionArchiveSettings = Schema.Struct({
   shellSnapshotsAfterDays: PositiveInt.pipe(Schema.withDecodingDefault(Effect.succeed(7))),
   /** In `move` mode, leave a link to the archive copy where the session was. */
   symlinkTiered: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Allow archiving onto a dedicated locally mounted volume (still refuses root, home, and tmp filesystems). */
+  allowLocalMount: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type SessionArchiveSettings = typeof SessionArchiveSettings.Type;
 
@@ -2426,6 +2428,7 @@ export const ServerSettingsPatch = Schema.Struct({
           codexTmpAfterHours: Schema.optionalKey(PositiveInt),
           shellSnapshotsAfterDays: Schema.optionalKey(PositiveInt),
           symlinkTiered: Schema.optionalKey(Schema.Boolean),
+          allowLocalMount: Schema.optionalKey(Schema.Boolean),
         }),
       ),
     }),
