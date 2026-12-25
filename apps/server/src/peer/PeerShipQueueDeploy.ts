@@ -24,6 +24,7 @@ const SAFE_THREAD_ID_RE = /^[A-Za-z0-9%:_.-]{1,256}$/;
 const SAFE_RUN_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const LOG_TAIL_POLL_MS = 100;
 const LOG_TAIL_CHUNK_BYTES = 64 * 1024;
+const MAX_REPO_SCAN = 64;
 
 export interface PeerShipQueueDeployPayload {
   readonly where: string;
@@ -91,7 +92,7 @@ async function resolveRegisteredPrimaryForDeploy(
   const targetKey = repoKey(target).toLowerCase();
   const direct = readRegistration(root, where);
   if (direct?.primary && NodeFS.existsSync(direct.primary)) return direct.primary;
-  const registered = discoverRegisteredRepos(root);
+  const registered = discoverRegisteredRepos(root).slice(0, MAX_REPO_SCAN);
   const byKeyOrBase = registered.find(
     (reg) =>
       reg.repo.toLowerCase() === target ||

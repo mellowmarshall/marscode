@@ -27,6 +27,26 @@ import type { JobRecord, ShipQueueDeps } from "@t3tools/ship-queue/types";
 
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const RESERVED_BRANCHES = new Set(["main", "master", "HEAD"]);
+const MAX_REPO_SCAN = 64;
+const MAX_OPEN_JOB_SCAN = 256;
+const MAX_REMOTE_TIP_SCAN = 200;
+
+export function wasRemoteJobBranchTip(
+  root: string,
+  repo: string,
+  branch: string,
+  sha: string,
+): boolean {
+  const slugLower = repo.toLowerCase();
+  const recentIds = listJobIds(root).slice(-MAX_REMOTE_TIP_SCAN);
+  for (let i = recentIds.length - 1; i >= 0; i -= 1) {
+    const job = readJob(root, recentIds[i]!);
+    if (!job || !job.origin_environment_id) continue;
+    if (job.repo.toLowerCase() !== slugLower || job.branch !== branch) continue;
+    if (job.head_sha === sha || job.pushed_sha === sha || job.rebased_head_sha === sha) return true;
+  }
+  return false;
+}
 
 export async function resolveRegisteredPrimaryForSlug(
   root: string,
@@ -40,13 +60,16 @@ export async function resolveRegisteredPrimaryForSlug(
     if (slug?.toLowerCase() === target) return direct.primary;
   }
   const wantedKey = repoKey(target).toLowerCase();
-  for (const reg of discoverRegisteredRepos(root)) {
-    if (reg.repo.toLowerCase() === wantedKey || reg.repo.toLowerCase() === target) {
-      const slug = await resolveRepoSlug(deps.run, reg.primary, "origin");
-      if (slug?.toLowerCase() === target) return reg.primary;
-    }
-  }
-  for (const reg of discoverRegisteredRepos(root)) {
+  const registered = discoverRegisteredRepos(root).slice(0, MAX_REPO_SCAN);
+  const prioritized = [
+    ...registered.filter(
+      (reg) => reg.repo.toLowerCase() === wantedKey || reg.repo.toLowerCase() === target,
+    ),
+    ...registered.filter(
+      (reg) => reg.repo.toLowerCase() !== wantedKey && reg.repo.toLowerCase() !== target,
+    ),
+  ];
+  for (const reg of prioritized) {
     const slug = await resolveRepoSlug(deps.run, reg.primary, "origin");
     if (slug?.toLowerCase() === target) return reg.primary;
   }
@@ -143,9 +166,9 @@ export async function runDetachedChecks(input: {
   const declWhy = decl ? junkAllowProblem(decl, `origin/${baseBranch}`) : null;
   if (declWhy) return fail(`ship-queue: refused: ${declWhy}\n`);
 
-  for (const other of listJobIds(root, { open: true })
-    .map((id) => readJob(root, id))
-    .filter((job): job is JobRecord => job !== null && !isEnded(job))) {
+  for (const id of listJobIds(root, { open: true }).slice(-MAX_OPEN_JOB_SCAN)) {
+    const other = readJob(root, id);
+    if (!other || isEnded(other)) continue;
     if (other.repo !== repo || other.branch === branch || !other.head_sha) continue;
     if (await isAncestor(deps.run, preflightWt, other.head_sha, baseRef)) continue;
     if (await isAncestor(deps.run, preflightWt, other.head_sha, headSha)) {

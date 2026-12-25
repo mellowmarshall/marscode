@@ -1546,6 +1546,38 @@ describe("PeerLink ship-queue forwarding", () => {
         expect(NodeFS.existsSync(readJob(symQueue, symARes.jobId!)!.worktree)).toBe(true);
         expect(NodeFS.existsSync(readJob(symQueue, symBRes.jobId!)!.worktree)).toBe(true);
 
+        // Dirty inactive remote worktrees (e.g. LEFT_DIRTY retention) must survive sweepStaleRemoteWorktrees.
+        const dirtyWtDir = NodePath.join(
+          fx.controllerQueue,
+          "repos",
+          repoKey("owner/my_app"),
+          "remote-worktrees",
+          "dirty-kept-worktree",
+        );
+        runGit(fx.controllerPrimary, ["worktree", "add", "--detach", dirtyWtDir, "origin/main"]);
+        NodeFS.writeFileSync(NodePath.join(dirtyWtDir, "uncommitted.txt"), "keep me\n");
+        const cleanSweepBranch = makeBranch("feat/after-dirty-sweep", "ds.txt");
+        const afterDirtyRes = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/after-dirty-sweep",
+              baseBranch: "main",
+              headSha: cleanSweepBranch.sha,
+              title: "Sweep skips dirty",
+              body: "Ensures dirty inactive worktrees stay intact.\n\nCloses #62\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: cleanSweepBranch.bundleBase64,
+            },
+            "Spoke",
+          ),
+        );
+        expect(afterDirtyRes.exitCode, `stderr=${afterDirtyRes.stderr}`).toBe(0);
+        expect(NodeFS.existsSync(NodePath.join(dirtyWtDir, "uncommitted.txt"))).toBe(true);
+
         // L2: submit timeout tells the user to check ship-queue status before resubmitting.
         const slowSubmitReceiver: PeerShipQueueReceiver.PeerShipQueueReceiver["Service"] = {
           ...receiver,

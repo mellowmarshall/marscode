@@ -21,11 +21,14 @@ import {
   resolveRegisteredPrimaryForSlug,
   runDetachedChecks,
   validateGitBranchName,
+  wasRemoteJobBranchTip,
 } from "./PeerShipQueuePreflight.ts";
 
 const MAX_REVIEW_BYTES = 256 * 1024;
 const MAX_TITLE_CHARS = 300;
 const MAX_SWEEP_ENTRIES = 32;
+const MAX_SWEEP_SCAN = 128;
+const MAX_OPEN_JOB_SCAN = 256;
 const SAFE_REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const SAFE_THREAD_ID_RE = /^[A-Za-z0-9%:_.-]{1,256}$/;
 const SAFE_SHA_RE = /^[0-9a-f]{40}$/;
@@ -132,17 +135,6 @@ function findOpenJobsForBranch(root: string, repo: string, branch: string): JobR
     );
 }
 
-function wasRemoteJobBranchTip(root: string, repo: string, branch: string, sha: string): boolean {
-  const slugLower = repo.toLowerCase();
-  for (const id of listJobIds(root)) {
-    const job = readJob(root, id);
-    if (!job || !job.origin_environment_id) continue;
-    if (job.repo.toLowerCase() !== slugLower || job.branch !== branch) continue;
-    if (job.head_sha === sha || job.pushed_sha === sha || job.rebased_head_sha === sha) return true;
-  }
-  return false;
-}
-
 async function sweepStaleRemoteWorktrees(
   root: string,
   deps: ShipQueueDeps,
@@ -150,28 +142,43 @@ async function sweepStaleRemoteWorktrees(
   worktreesDir: string,
   inFlightWorktrees: ReadonlySet<string>,
 ): Promise<void> {
-  let entries: NodeFS.Dirent[];
+  let dir: NodeFS.Dir;
   try {
-    entries = NodeFS.readdirSync(worktreesDir, { withFileTypes: true });
+    dir = NodeFS.opendirSync(worktreesDir);
   } catch {
     return;
   }
   const activeWorktrees = new Set(
     listJobIds(root, { open: true })
+      .slice(-MAX_OPEN_JOB_SCAN)
       .map((id) => readJob(root, id))
       .filter((job): job is JobRecord => job !== null && !isEnded(job))
       .map((job) => canonicalPath(job.worktree)),
   );
+  let scanned = 0;
   let removed = 0;
-  for (const entry of entries) {
-    if (removed >= MAX_SWEEP_ENTRIES) break;
-    if (!entry.isDirectory() || entry.name.startsWith("preflight-")) continue;
-    const candidate = NodePath.join(worktreesDir, entry.name);
-    const canon = canonicalPath(candidate);
-    if (activeWorktrees.has(canon) || inFlightWorktrees.has(canon)) continue;
-    await git(deps.run, primary, ["worktree", "remove", "--force", candidate]).catch(() => {});
-    NodeFS.rmSync(candidate, { recursive: true, force: true });
-    removed += 1;
+  try {
+    while (scanned < MAX_SWEEP_SCAN && removed < MAX_SWEEP_ENTRIES) {
+      const entry = dir.readSync();
+      if (!entry) break;
+      scanned += 1;
+      if (!entry.isDirectory() || entry.name.startsWith("preflight-")) continue;
+      const candidate = NodePath.join(worktreesDir, entry.name);
+      const canon = canonicalPath(candidate);
+      if (activeWorktrees.has(canon) || inFlightWorktrees.has(canon)) continue;
+      // Preserve dirty or unreadable worktrees (matching ship-queue LEFT_DIRTY retention).
+      const status = await git(deps.run, candidate, ["status", "--porcelain"]).catch(() => null);
+      if (!status || status.exitCode !== 0 || status.stdout.trim().length > 0) continue;
+      await git(deps.run, primary, ["worktree", "remove", "--force", candidate]).catch(() => {});
+      NodeFS.rmSync(candidate, { recursive: true, force: true });
+      removed += 1;
+    }
+  } finally {
+    try {
+      dir.closeSync();
+    } catch {
+      // Already closed.
+    }
   }
   if (removed > 0) {
     await git(deps.run, primary, ["worktree", "prune"]).catch(() => {});
