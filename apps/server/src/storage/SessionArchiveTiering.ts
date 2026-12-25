@@ -30,9 +30,11 @@ import {
   ArchiveChangedError,
   archiveDevice,
   ArchiveMount,
+  createArchivePersistentLocalCheck,
   createArchiveRemoteShareCheck,
   updateRemoteLink,
   type ArchiveDeviceOf,
+  type ArchivePersistentLocalCheck,
   type ArchiveShareCheck,
 } from "./SessionArchiveMount.ts";
 
@@ -71,6 +73,10 @@ export interface SessionArchivePassInput {
   readonly archiveDeviceOf?: ArchiveDeviceOf;
   /** Filesystem-type check for the archive mount guard; bounded statfs/mount unless a test stands in. */
   readonly archiveIsRemoteShare?: ArchiveShareCheck;
+  /** Persistent local filesystem check for allowLocalMount; bounded statfs/mount unless a test stands in. */
+  readonly archiveIsPersistentLocal?: ArchivePersistentLocalCheck;
+  /** Override macOS `mount` output reader in tests. */
+  readonly readDarwinMountOutput?: (timeoutMs: number) => Promise<string>;
   /** Runs between the copy and the move phases; tests write to a session here. */
   readonly afterCopy?: () => Promise<void>;
 }
@@ -376,21 +382,35 @@ export async function runSessionArchivePass(
       }),
     );
   }
+  const isRemoteShare = input.archiveIsRemoteShare ?? createArchiveRemoteShareCheck(input.platform);
+  const isPersistentLocal =
+    input.archiveIsPersistentLocal ?? createArchivePersistentLocalCheck(input.platform);
   const probe = await probeArchiveRoot(settings.archiveRoot, {
     nowMs: input.nowMs,
     timeoutMs: ARCHIVE_PROBE_TIMEOUT_MS,
   });
-  const mount = probe.accessible
-    ? await ArchiveMount.open({
-        archiveRoot: settings.archiveRoot,
-        host: input.host,
-        homeDir: input.homeDir,
-        platform: input.platform,
-        allowLocal: input.allowLocalArchiveRoot === true,
-        deviceOf: input.archiveDeviceOf ?? archiveDevice,
-        isRemoteShare: input.archiveIsRemoteShare ?? createArchiveRemoteShareCheck(input.platform),
-      })
-    : probe.reason;
+  const canTryDarwinFallback =
+    !probe.accessible &&
+    (probe.reason === "missing" || probe.reason === "offline") &&
+    input.platform === "darwin" &&
+    input.allowLocalArchiveRoot !== true;
+  const mount =
+    probe.accessible || canTryDarwinFallback
+      ? await ArchiveMount.open({
+          archiveRoot: settings.archiveRoot,
+          host: input.host,
+          homeDir: input.homeDir,
+          platform: input.platform,
+          allowLocal: input.allowLocalArchiveRoot === true,
+          allowLocalMount: settings.allowLocalMount === true,
+          deviceOf: input.archiveDeviceOf ?? archiveDevice,
+          isRemoteShare,
+          isPersistentLocal,
+          ...(input.readDarwinMountOutput === undefined
+            ? {}
+            : { readDarwinMountOutput: input.readDarwinMountOutput }),
+        })
+      : probe.reason;
   if (typeof mount === "string") {
     entries.push(
       entry("kept", `Session archive unavailable (${mount}); sessions stay local`, {
@@ -428,15 +448,17 @@ export async function runSessionArchivePass(
       }
     }
     await input.afterCopy?.();
+    // Avoid creating symlinks to a temporary suffixed macOS volume path that will break on clean remount.
+    const moveCandidates = mount.resolvedViaFallback && settings.symlinkTiered ? [] : candidates;
     // A fresh scan: a session opened since the copy phase must stay.
-    const moveScan = candidates.length > 0 ? await readScan() : null;
-    if (candidates.length > 0 && !trustedScan(moveScan)) {
+    const moveScan = moveCandidates.length > 0 ? await readScan() : null;
+    if (moveCandidates.length > 0 && !trustedScan(moveScan)) {
       counts.failures.push({
         path: mount.hostDir,
         reason: "Could not re-read live processes; nothing moved",
       });
     } else if (moveScan !== null) {
-      for (const candidate of candidates) {
+      for (const candidate of moveCandidates) {
         await moveFile(candidate, input, moveScan, mount, counts).catch(fail(candidate.file));
       }
     }
