@@ -55,6 +55,8 @@ export interface JobRecord {
   readonly key: string;
   readonly state: JobState;
   readonly thread_id?: string | undefined;
+  /** Set when submitted from a linked peer environment so controller-local thread notices/holds never collide. */
+  readonly origin_environment_id?: string | undefined;
   readonly waiting_for?: JobWait | undefined;
   readonly waiting_since?: string | undefined;
   readonly deploy_active?: boolean | undefined;
@@ -64,6 +66,7 @@ export interface JobRecord {
   readonly action_request_id?: string | undefined;
   readonly action_expires_at?: string | undefined;
   readonly rebased_onto?: string | undefined;
+  readonly rebased_head_sha?: string | undefined;
   readonly pushed_sha?: string | undefined;
   readonly push_exit?: number | undefined;
   readonly pr?: number | undefined;

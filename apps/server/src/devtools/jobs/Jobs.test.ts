@@ -1071,6 +1071,8 @@ describe("BackgroundTaskBridge & JobRegistry native orchestration surfacing", ()
     expect(
       await runShipQueueCli(["status", "--json"], {
         deps: { root },
+        forwardSocketPath: "",
+        t3StateDir: root,
         io: { stdout: (t) => out.push(t), env: {} },
       }),
     ).toBe(0);
@@ -1141,6 +1143,8 @@ describe("BackgroundTaskBridge & JobRegistry native orchestration surfacing", ()
     expect(
       await runShipQueueCli(["status", "--json"], {
         deps: { root },
+        forwardSocketPath: "",
+        t3StateDir: root,
         io: { stdout: (t) => out.push(t), env: {} },
       }),
     ).toBe(0);

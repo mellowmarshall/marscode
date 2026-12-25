@@ -2666,6 +2666,20 @@ export function requiredScopesForServerSettingsPatch(
           if (pluginKey === "hostGuards") {
             changesAccess = true;
           } else if (
+            pluginKey === "shipQueue" &&
+            typeof pluginValue === "object" &&
+            pluginValue !== null &&
+            !Array.isArray(pluginValue)
+          ) {
+            for (const [shipQueueKey, shipQueueValue] of Object.entries(pluginValue)) {
+              if (shipQueueValue === undefined) continue;
+              if (shipQueueKey === "controllerPeerId") {
+                changesAccess = true;
+              } else {
+                changesSettings = true;
+              }
+            }
+          } else if (
             pluginKey === "mrp" &&
             typeof pluginValue === "object" &&
             pluginValue !== null &&

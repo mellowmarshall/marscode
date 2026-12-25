@@ -395,6 +395,8 @@ describe("owner approval flows against a real broker", () => {
       const out: string[] = [];
       const code = await runShipQueueCli(["submit", wt, branch, "ci", "body.md", "--no-start"], {
         deps: { root: NodePath.join(dir, "queue"), forge: unusedForge },
+        forwardSocketPath: "",
+        t3StateDir: dir,
         io: {
           stdout: (t) => out.push(t),
           stderr: (t) => out.push(t),
@@ -445,6 +447,8 @@ describe("owner approval flows against a real broker", () => {
       ],
       {
         deps: { root: NodePath.join(dir, "queue"), forge: unusedForge },
+        forwardSocketPath: "",
+        t3StateDir: dir,
         io: {
           stdout: (t) => errOut.push(t),
           stderr: (t) => errOut.push(t),

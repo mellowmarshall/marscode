@@ -5,7 +5,7 @@ import type { ShipQueueDeps } from "./types.ts";
 
 export { loadDeployRepo, type DeployRepo };
 
-const VALID_ENVS: ReadonlySet<string> = new Set([
+export const VALID_DEPLOY_ENVS: ReadonlySet<string> = new Set([
   "default",
   "test",
   "prod",
@@ -13,10 +13,10 @@ const VALID_ENVS: ReadonlySet<string> = new Set([
   "socials",
   "default_and_socials",
 ]);
-const USAGE =
+export const DEPLOY_USAGE =
   "ship-queue: usage: deploy REPO|DIR [--env default|test|prod|both|socials|default_and_socials] [--sha SHA] [--run-id ID] [--log-file PATH] [--approval-file PATH] [--thread-id ID] [--actor ACTOR] [--json]\n";
 
-interface ParsedDeployArgs {
+export interface ParsedDeployArgs {
   readonly where: string;
   readonly env?: DeployEnvTarget | undefined;
   readonly expectedSha?: string | undefined;
@@ -28,7 +28,7 @@ interface ParsedDeployArgs {
   readonly json: boolean;
 }
 
-function parseDeployArgs(args: ReadonlyArray<string>): ParsedDeployArgs | string {
+export function parseDeployArgs(args: ReadonlyArray<string>): ParsedDeployArgs | string {
   let where = "";
   let env: DeployEnvTarget | undefined;
   let expectedSha: string | undefined;
@@ -59,7 +59,7 @@ function parseDeployArgs(args: ReadonlyArray<string>): ParsedDeployArgs | string
     if (arg === "--env" || arg.startsWith("--env=")) {
       const taken = takeValue(arg, i);
       if (typeof taken === "string") return taken;
-      if (!VALID_ENVS.has(taken.val)) {
+      if (!VALID_DEPLOY_ENVS.has(taken.val)) {
         return `invalid --env '${taken.val}' (expected default, test, prod, both, socials, or default_and_socials)`;
       }
       env = taken.val as DeployEnvTarget;
@@ -126,12 +126,12 @@ export async function runDeploySubcommand(
   deps: ShipQueueDeps,
 ): Promise<number> {
   if (args.includes("--help") || args.includes("-h")) {
-    io.stdout(USAGE);
+    io.stdout(DEPLOY_USAGE);
     return 0;
   }
   const parsed = parseDeployArgs(args);
   if (typeof parsed === "string") {
-    io.stderr(`ship-queue: ${parsed}\n${USAGE}`);
+    io.stderr(`ship-queue: ${parsed}\n${DEPLOY_USAGE}`);
     return 1;
   }
   const result = await executeRepoDeploy({

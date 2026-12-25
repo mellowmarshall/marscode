@@ -114,6 +114,22 @@ export const PEER_LINK_THREAD_STREAM_ROUTE = `${PEER_LINK_THREAD_ROUTE_PREFIX}/s
 export const PEER_LINK_THREAD_HISTORY_ROUTE = `${PEER_LINK_THREAD_ROUTE_PREFIX}/history`;
 export const PEER_LINK_THREAD_ITEM_ROUTE = `${PEER_LINK_THREAD_ROUTE_PREFIX}/item`;
 
+/**
+ * Where a ship-queue controller serves forwarded CLI commands (`submit`, `status`, `watch`,
+ * `cancel`, `resume`, `deploy`) to a full-access peer link, with no SSH required.
+ */
+const PEER_LINK_SHIP_QUEUE_ROUTE_PREFIX = "/api/peer-link/ship-queue";
+export const PEER_LINK_SHIP_QUEUE_SUBMIT_ROUTE = `${PEER_LINK_SHIP_QUEUE_ROUTE_PREFIX}/submit`;
+export const PEER_LINK_SHIP_QUEUE_STATUS_ROUTE = `${PEER_LINK_SHIP_QUEUE_ROUTE_PREFIX}/status`;
+export const PEER_LINK_SHIP_QUEUE_WATCH_ROUTE = `${PEER_LINK_SHIP_QUEUE_ROUTE_PREFIX}/watch`;
+export const PEER_LINK_SHIP_QUEUE_CANCEL_ROUTE = `${PEER_LINK_SHIP_QUEUE_ROUTE_PREFIX}/cancel`;
+export const PEER_LINK_SHIP_QUEUE_RESUME_ROUTE = `${PEER_LINK_SHIP_QUEUE_ROUTE_PREFIX}/resume`;
+export const PEER_LINK_SHIP_QUEUE_DEPLOY_ROUTE = `${PEER_LINK_SHIP_QUEUE_ROUTE_PREFIX}/deploy`;
+export const PEER_LINK_SHIP_QUEUE_MAX_BUNDLE_BYTES = 24 * 1024 * 1024;
+export const PEER_LINK_SHIP_QUEUE_MAX_SUBMIT_BODY_BYTES = 36 * 1024 * 1024;
+export const PEER_LINK_SHIP_QUEUE_MAX_STATUS_RESPONSE_BYTES = 16 * 1024 * 1024;
+export const PEER_LINK_SHIP_QUEUE_MAX_SMALL_BODY_BYTES = 64 * 1024;
+
 /** A thread on a linked environment, as a client of this environment names it. */
 export const PeerLinkThreadInput = Schema.Struct({
   /** The linked environment the thread lives in. */

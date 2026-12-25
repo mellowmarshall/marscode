@@ -27,6 +27,8 @@ function makeSubmitCli(fx: ReturnType<typeof makeFixture>, cwd: string) {
   const run = (argv: ReadonlyArray<string>) =>
     runShipQueueCli(argv, {
       deps: fx.deps,
+      forwardSocketPath: "",
+      t3StateDir: fx.root,
       identifyThread: async () => "",
       io: {
         stdout: (t) => out.push(t),

@@ -82,6 +82,8 @@ export interface WatchOptions {
   readonly waitForChange: () => Promise<void>;
   /** Called while the job is open, so a job whose worker never started or died is picked up again. */
   readonly ensureWorker?: (() => void) | undefined;
+  /** Stops watching cleanly when aborted (for example when a streaming PeerLink caller disconnects). */
+  readonly signal?: AbortSignal | undefined;
 }
 
 const actionSeenPath = (root: string, id: string) => NodePath.join(jobDir(root, id), "action_seen");
@@ -138,6 +140,7 @@ export async function watchJob(options: WatchOptions): Promise<number> {
   };
   try {
     for (;;) {
+      if (options.signal?.aborted) return 130;
       // Ask whether the job is over before reading, so the read that follows holds its last line.
       const before = readJob(root, id);
       const terminal = findTerminal(readLog(root, id), id);
@@ -170,9 +173,10 @@ export async function watchJob(options: WatchOptions): Promise<number> {
       if (job?.state === "waiting" && job.waiting_for === "action" && job.action_digest) {
         if (readSeen(actionSeenPath(root, id)) !== job.action_digest) {
           NodeFS.writeFileSync(actionSeenPath(root, id), job.action_digest);
-          const told = job.thread_id?.trim()
-            ? "T3 tells your thread when the owner decides and when the job ends, so you need not keep a watch running"
-            : `to follow it: ship-queue watch ${id}`;
+          const told =
+            job.thread_id?.trim() && !job.origin_environment_id
+              ? "T3 tells your thread when the owner decides and when the job ends, so you need not keep a watch running"
+              : `to follow it: ship-queue watch ${id}`;
           write(
             `watch: job ${id} waits for the owner; once approved it resumes on its own, and it fails automatically if the approval window expires or is denied. ${told}`,
           );
@@ -217,16 +221,27 @@ export async function watchJob(options: WatchOptions): Promise<number> {
 }
 
 /** Resolves on the next change under the job directory, or after `pollMs` at the latest. */
-export function fileChangeWaiter(root: string, id: string, pollMs: number): () => Promise<void> {
+export function fileChangeWaiter(
+  root: string,
+  id: string,
+  pollMs: number,
+  signal?: AbortSignal,
+): () => Promise<void> {
   return () =>
     new Promise<void>((resolve) => {
+      if (signal?.aborted) {
+        resolve();
+        return;
+      }
       let watcher: NodeFS.FSWatcher | null = null;
       const done = () => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
         watcher?.close();
         resolve();
       };
       const timer = setTimeout(done, pollMs);
+      signal?.addEventListener("abort", done, { once: true });
       try {
         watcher = NodeFS.watch(jobDir(root, id), done);
       } catch {

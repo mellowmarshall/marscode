@@ -509,6 +509,8 @@ describe("ship-queue version subcommand and marscode-sync.ts", () => {
       let stdout = "";
       let stderr = "";
       const code = await runShipQueueCli(argv, {
+        forwardSocketPath: "",
+        t3StateDir: tmp,
         io: {
           stdout: (t) => {
             stdout += t;

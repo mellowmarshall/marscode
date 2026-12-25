@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Durable on-disk job store shared by the headless CLI, the worker, and the server's JobRegistry bridge.
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -32,6 +33,49 @@ export function repoKey(repo: string): string {
 }
 
 const repoDir = (root: string, repo: string) => NodePath.join(root, "repos", repoKey(repo));
+const MAX_REMOTE_BRANCH_TIPS = 16;
+
+const remoteTipsPath = (root: string, repo: string, branch: string) => {
+  const hash = NodeCrypto.createHash("sha256").update(branch).digest("hex").slice(0, 32);
+  return NodePath.join(repoDir(root, repo.toLowerCase()), "remote-tips", `${hash}.json`);
+};
+
+function readRemoteBranchTips(filePath: string): string[] {
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(filePath, "utf8")) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Records a branch tip produced by a PeerLink-originated job for O(1) ancestry-override checks. */
+export function recordRemoteBranchTip(
+  root: string,
+  repo: string,
+  branch: string,
+  sha: string,
+): void {
+  if (!sha) return;
+  const filePath = remoteTipsPath(root, repo, branch);
+  const existing = readRemoteBranchTips(filePath).filter((item) => item !== sha);
+  existing.push(sha);
+  const bounded = existing.slice(-MAX_REMOTE_BRANCH_TIPS);
+  NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true, mode: 0o700 });
+  writeFileAtomic(filePath, `${JSON.stringify(bounded)}\n`);
+}
+
+export function hasRemoteBranchTip(
+  root: string,
+  repo: string,
+  branch: string,
+  sha: string,
+): boolean {
+  if (!sha) return false;
+  return readRemoteBranchTips(remoteTipsPath(root, repo, branch)).includes(sha);
+}
 
 function writeFileAtomic(filePath: string, contents: string): void {
   const tmp = `${filePath}.${process.pid}.tmp`;

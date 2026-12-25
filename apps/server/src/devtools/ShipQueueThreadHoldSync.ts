@@ -19,7 +19,15 @@ function openHoldsByThread(queueRoot: string): Map<string, Array<ShipQueueThread
   for (const id of listJobIds(queueRoot, { open: true })) {
     const job = readJob(queueRoot, id);
     const threadId = job?.thread_id?.trim();
-    if (!job || isEnded(job) || !threadId || isSystemSentinelThread(threadId)) continue;
+    if (
+      !job ||
+      isEnded(job) ||
+      !threadId ||
+      isSystemSentinelThread(threadId) ||
+      job.origin_environment_id
+    ) {
+      continue;
+    }
     const title = job.title.trim();
     holds.set(threadId, [
       ...(holds.get(threadId) ?? []),
@@ -32,8 +40,11 @@ function openHoldsByThread(queueRoot: string): Map<string, Array<ShipQueueThread
 function boundThreadIds(queueRoot: string): Set<string> {
   const threadIds = new Set<string>();
   for (const id of listJobIds(queueRoot)) {
-    const threadId = readJob(queueRoot, id)?.thread_id?.trim();
-    if (threadId && !isSystemSentinelThread(threadId)) threadIds.add(threadId);
+    const job = readJob(queueRoot, id);
+    const threadId = job?.thread_id?.trim();
+    if (threadId && !isSystemSentinelThread(threadId) && !job?.origin_environment_id) {
+      threadIds.add(threadId);
+    }
   }
   return threadIds;
 }

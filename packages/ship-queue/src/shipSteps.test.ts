@@ -167,6 +167,8 @@ describe("challenge gate", () => {
     const cli = (argv: ReadonlyArray<string>, waitForChange?: () => Promise<void>) =>
       runShipQueueCli(argv, {
         deps: fx.deps,
+        forwardSocketPath: "",
+        t3StateDir: fx.root,
         io: { stdout: (t) => out.push(t), stderr: (t) => err.push(t), env: {}, cwd: fx.tmp },
         startWorker: (_root, jobId) => {
           startedWorkers.push(jobId ?? "");
@@ -227,6 +229,8 @@ describe("challenge gate", () => {
     const retryOut: string[] = [];
     const retryCode = await runShipQueueCli(["resume", id, "--reason", "retry rationale"], {
       deps: fx.deps,
+      forwardSocketPath: "",
+      t3StateDir: fx.root,
       io: { stdout: (t) => retryOut.push(t), stderr: () => {}, env: {}, cwd: fx.tmp },
       startWorker: () => "worker=test",
       waitForChange: () => async () => {
@@ -253,6 +257,8 @@ describe("challenge gate", () => {
     const out2: string[] = [];
     const code2 = await runShipQueueCli(["override", id2, "--reason", "ship it"], {
       deps: fx2.deps,
+      forwardSocketPath: "",
+      t3StateDir: fx2.root,
       io: { stdout: (t) => out2.push(t), stderr: () => {}, env: {}, cwd: fx2.tmp },
       startWorker: () => "worker=test",
       waitForChange: () => async () => {
@@ -619,6 +625,8 @@ describe("unanswered challenge", () => {
     expect(
       await runShipQueueCli(["resume", id, "--reason", "too late"], {
         deps,
+        forwardSocketPath: "",
+        t3StateDir: fx.root,
         io: { stdout: (t) => out.push(t), stderr: (t) => out.push(t), env: {}, cwd: fx.tmp },
       }),
     ).toBe(1);
@@ -670,6 +678,8 @@ describe("unanswered challenge", () => {
     expect(
       await runShipQueueCli(["resume", id, "--reason", "too late"], {
         deps,
+        forwardSocketPath: "",
+        t3StateDir: fx.root,
         io: { stdout: (t) => out.push(t), stderr: (t) => out.push(t), env: {}, cwd: fx.tmp },
       }),
     ).toBe(1);
@@ -702,6 +712,8 @@ describe("unanswered challenge", () => {
           const out: string[] = [];
           await runShipQueueCli(["cancel", id1], {
             deps,
+            forwardSocketPath: "",
+            t3StateDir: fx.root,
             io: { stdout: (t) => out.push(t), stderr: (t) => out.push(t), env: {}, cwd: fx.tmp },
           });
           nowMs += CHALLENGE_WAIT_MS + 1_000;

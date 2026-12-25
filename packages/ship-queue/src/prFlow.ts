@@ -10,6 +10,7 @@ import {
   jobDir,
   jobReviewPath,
   mark,
+  recordRemoteBranchTip,
   requireJob,
   updateJob,
 } from "./jobStore.ts";
@@ -117,6 +118,9 @@ export async function pushPhase(
   mark(deps.root, job.id, `PUSH_EXIT=${res.exitCode}`);
   if (res.exitCode !== 0) return { ok: false, reason: "push" };
   recordPush(deps.root, job.repo, job.branch, head);
+  if (job.origin_environment_id) {
+    recordRemoteBranchTip(deps.root, job.repo, job.branch, head);
+  }
   let track = await git(deps.run, job.worktree, [
     "branch",
     `--set-upstream-to=${job.remote}/${job.branch}`,
