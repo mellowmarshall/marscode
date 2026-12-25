@@ -14,22 +14,26 @@ import {
   revParse,
   worktreeChanges,
 } from "@t3tools/ship-queue/gitQueries";
-import { isEnded, jobLogPath, listJobIds, readJob, repoKey } from "@t3tools/ship-queue/jobStore";
+import {
+  hasRemoteBranchTip,
+  jobLogPath,
+  recordRemoteBranchTip,
+  repoKey,
+} from "@t3tools/ship-queue/jobStore";
 import { bodyProblem, premiseProblem, submitJob } from "@t3tools/ship-queue/submit";
-import type { JobRecord, ShipQueueDeps } from "@t3tools/ship-queue/types";
+import type { ShipQueueDeps } from "@t3tools/ship-queue/types";
 
 import {
+  canonicalPath,
+  findOpenJobsForBranchBounded,
   resolveRegisteredPrimaryForSlug,
   runDetachedChecks,
+  sweepStaleRemoteWorktrees,
   validateGitBranchName,
-  wasRemoteJobBranchTip,
 } from "./PeerShipQueuePreflight.ts";
 
 const MAX_REVIEW_BYTES = 256 * 1024;
 const MAX_TITLE_CHARS = 300;
-const MAX_SWEEP_ENTRIES = 32;
-const MAX_SWEEP_SCAN = 128;
-const MAX_OPEN_JOB_SCAN = 256;
 const SAFE_REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const SAFE_THREAD_ID_RE = /^[A-Za-z0-9%:_.-]{1,256}$/;
 const SAFE_SHA_RE = /^[0-9a-f]{40}$/;
@@ -86,14 +90,6 @@ function decodeStrictBase64(raw: string): Buffer | null {
   return buf.byteLength > 0 ? buf : null;
 }
 
-function canonicalPath(filePath: string): string {
-  try {
-    return NodeFS.realpathSync(filePath);
-  } catch {
-    return NodePath.resolve(filePath);
-  }
-}
-
 function isStrictlyInside(candidate: string, rootDir: string): boolean {
   const rel = NodePath.relative(canonicalPath(rootDir), canonicalPath(candidate));
   return Boolean(rel) && !rel.startsWith("..") && !NodePath.isAbsolute(rel);
@@ -121,70 +117,6 @@ function parseWorktreeBranches(porcelain: string): ReadonlyArray<{
   }
   flush();
   return out;
-}
-
-function findOpenJobsForBranch(root: string, repo: string, branch: string): JobRecord[] {
-  const slugLower = repo.toLowerCase();
-  return listJobIds(root, { open: true })
-    .map((id) => readJob(root, id))
-    .filter(
-      (job): job is JobRecord =>
-        job !== null &&
-        !isEnded(job) &&
-        job.repo.toLowerCase() === slugLower &&
-        job.branch === branch,
-    );
-}
-
-async function sweepStaleRemoteWorktrees(
-  root: string,
-  deps: ShipQueueDeps,
-  primary: string,
-  worktreesDir: string,
-  inFlightWorktrees: ReadonlySet<string>,
-): Promise<void> {
-  const openIds = listJobIds(root, { open: true });
-  if (openIds.length > MAX_OPEN_JOB_SCAN) return;
-  let dir: NodeFS.Dir;
-  try {
-    dir = NodeFS.opendirSync(worktreesDir);
-  } catch {
-    return;
-  }
-  const activeWorktrees = new Set(
-    openIds
-      .map((id) => readJob(root, id))
-      .filter((job): job is JobRecord => job !== null && !isEnded(job))
-      .map((job) => canonicalPath(job.worktree)),
-  );
-  let scanned = 0;
-  let removed = 0;
-  try {
-    while (scanned < MAX_SWEEP_SCAN && removed < MAX_SWEEP_ENTRIES) {
-      const entry = dir.readSync();
-      if (!entry) break;
-      scanned += 1;
-      if (!entry.isDirectory() || entry.name.startsWith("preflight-")) continue;
-      const candidate = NodePath.join(worktreesDir, entry.name);
-      const canon = canonicalPath(candidate);
-      if (activeWorktrees.has(canon) || inFlightWorktrees.has(canon)) continue;
-      // Preserve dirty or unreadable worktrees regardless of status.showUntrackedFiles (LEFT_DIRTY).
-      const changes = await worktreeChanges(deps.run, candidate).catch(() => ["unreadable"]);
-      if (changes.length > 0) continue;
-      await git(deps.run, primary, ["worktree", "remove", "--force", candidate]).catch(() => {});
-      NodeFS.rmSync(candidate, { recursive: true, force: true });
-      removed += 1;
-    }
-  } finally {
-    try {
-      dir.closeSync();
-    } catch {
-      // Already closed.
-    }
-  }
-  if (removed > 0) {
-    await git(deps.run, primary, ["worktree", "prune"]).catch(() => {});
-  }
 }
 
 export async function handlePeerSubmit(input: {
@@ -262,7 +194,9 @@ export async function handlePeerSubmit(input: {
   }
 
   return withBranchLock(`${repo}\0${branch}`, async () => {
-    const openSameBranch = findOpenJobsForBranch(root, repo, branch);
+    const openCheck = findOpenJobsForBranchBounded(root, repo, branch);
+    if (!openCheck.ok) return refuse(openCheck.reason);
+    const openSameBranch = openCheck.jobs;
     const challenged = openSameBranch.filter(isParkedOnChallenge);
     if (openSameBranch.length > challenged.length) {
       return refuse(`${repo} ${branch} is already queued or running`);
@@ -348,7 +282,7 @@ export async function handlePeerSubmit(input: {
         existingBranchSha !== payload.headSha &&
         challenged.length === 0 &&
         !(await isAncestor(deps.run, primary, existingBranchSha, payload.headSha)) &&
-        !wasRemoteJobBranchTip(root, repo, branch, existingBranchSha)
+        !hasRemoteBranchTip(root, repo, branch, existingBranchSha)
       ) {
         return refuse(
           `branch ${branch} already exists on controller with commits not in ${payload.headSha.slice(0, 12)}`,
@@ -392,6 +326,15 @@ export async function handlePeerSubmit(input: {
       createdPreflight = false;
 
       if (existingHolder) {
+        // Refuse to detach or delete a worktree holding uncommitted or unreadable edits (LEFT_DIRTY).
+        const holderChanges = await worktreeChanges(deps.run, existingHolder.worktree).catch(() => [
+          "unreadable",
+        ]);
+        if (holderChanges.length > 0) {
+          return refuse(
+            `existing worktree ${existingHolder.worktree} for ${branch} has uncommitted or unreadable changes; refusing to overwrite controller work`,
+          );
+        }
         // Detach rather than removing so a later submitJob failure can restore the CHALLENGED job's worktree.
         const detached = await git(deps.run, existingHolder.worktree, ["checkout", "--detach"]);
         if (detached.exitCode !== 0) {
@@ -436,15 +379,23 @@ export async function handlePeerSubmit(input: {
       });
       if (!res.ok) return refuse(res.reason);
       keepWorktree = true;
+      recordRemoteBranchTip(root, repo, branch, payload.headSha);
       if (detachedExistingHolder) {
-        await git(deps.run, primary, [
-          "worktree",
-          "remove",
-          "--force",
-          detachedExistingHolder,
-        ]).catch(() => {});
-        NodeFS.rmSync(detachedExistingHolder, { recursive: true, force: true });
-        await git(deps.run, primary, ["worktree", "prune"]).catch(() => {});
+        const postChanges = await worktreeChanges(deps.run, detachedExistingHolder).catch(() => [
+          "unreadable",
+        ]);
+        if (postChanges.length > 0) {
+          stderr += `ship-queue: warning: kept existing worktree ${detachedExistingHolder} because it has uncommitted or unreadable changes\n`;
+        } else {
+          await git(deps.run, primary, [
+            "worktree",
+            "remove",
+            "--force",
+            detachedExistingHolder,
+          ]).catch(() => {});
+          NodeFS.rmSync(detachedExistingHolder, { recursive: true, force: true });
+          await git(deps.run, primary, ["worktree", "prune"]).catch(() => {});
+        }
         detachedExistingHolder = null;
       }
       for (const warning of res.warnings) stderr += `ship-queue: warning: ${warning}\n`;
@@ -482,7 +433,7 @@ export async function handlePeerSubmit(input: {
         }
       }
       if (detachedExistingHolder && !keepWorktree) {
-        await git(deps.run, detachedExistingHolder, ["checkout", "-f", branch]).catch(() => {});
+        await git(deps.run, detachedExistingHolder, ["checkout", branch]).catch(() => {});
       }
       await withRepoLock(repo, async () => {
         inFlightWorktrees.delete(preflightCanon);

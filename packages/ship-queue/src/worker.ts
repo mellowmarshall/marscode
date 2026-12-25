@@ -22,6 +22,7 @@ import {
   listJobIds,
   mark,
   readJob,
+  recordRemoteBranchTip,
   requestCancel,
   requireJob,
   updateJob,
@@ -185,6 +186,9 @@ export async function runJob(
     mark(deps.root, id, `REBASED ${markerValue(rebase.oneline)}`);
   }
   job = updateJob(deps.root, id, { rebased_onto: rebase.onto, rebased_head_sha: rebase.head });
+  if (job.origin_environment_id) {
+    recordRemoteBranchTip(deps.root, job.repo, job.branch, rebase.head);
+  }
   if (cancelled()) return "ended";
 
   forgetStaleReview(deps.root, id, rebase.head);

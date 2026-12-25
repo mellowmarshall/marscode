@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Detached preflight gate execution for PeerLink-forwarded ship-queue submits before superseding challenged jobs.
+// oxlint-disable effecttsgo/node-builtin-import -- Detached preflight gate execution and bounded scans for PeerLink-forwarded ship-queue submits.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -11,6 +11,7 @@ import {
   remoteUrl,
   resolveRepoSlug,
   revParse,
+  worktreeChanges,
 } from "@t3tools/ship-queue/gitQueries";
 import {
   isEnded,
@@ -21,31 +22,159 @@ import {
 } from "@t3tools/ship-queue/jobStore";
 import { junkAllowProblem } from "@t3tools/ship-queue/junkGate";
 import { runLocalPreflightGates } from "@t3tools/ship-queue/preflightChecks";
-import { discoverRegisteredRepos } from "@t3tools/ship-queue/repoRequirements";
+import type { RegisteredRepoCheckout } from "@t3tools/ship-queue/repoRequirements";
 import type { CheckedSubmission } from "@t3tools/ship-queue/submit";
 import type { JobRecord, ShipQueueDeps } from "@t3tools/ship-queue/types";
 
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const RESERVED_BRANCHES = new Set(["main", "master", "HEAD"]);
-const MAX_REPO_SCAN = 64;
+export const MAX_REPO_SCAN = 64;
 const MAX_OPEN_JOB_SCAN = 256;
-const MAX_REMOTE_TIP_SCAN = 200;
+const MAX_SWEEP_ENTRIES = 32;
+const MAX_SWEEP_SCAN = 128;
 
-export function wasRemoteJobBranchTip(
+export function canonicalPath(filePath: string): string {
+  try {
+    return NodeFS.realpathSync(filePath);
+  } catch {
+    return NodePath.resolve(filePath);
+  }
+}
+
+/** Reads at most `maxEntries` subdirectories from `<root>/repos` without scanning the full tree. */
+export function listRegisteredReposBounded(
+  root: string,
+  maxEntries = MAX_REPO_SCAN,
+): ReadonlyArray<RegisteredRepoCheckout> {
+  const reposDir = NodePath.join(root, "repos");
+  let dir: NodeFS.Dir;
+  try {
+    dir = NodeFS.opendirSync(reposDir);
+  } catch {
+    return [];
+  }
+  const byPrimary = new Map<string, RegisteredRepoCheckout>();
+  let scanned = 0;
+  try {
+    while (scanned < maxEntries) {
+      const entry = dir.readSync();
+      if (!entry) break;
+      scanned += 1;
+      if (!entry.isDirectory()) continue;
+      const dirPath = NodePath.join(reposDir, entry.name);
+      let primary = "";
+      try {
+        const parsed = JSON.parse(
+          NodeFS.readFileSync(NodePath.join(dirPath, "registration.json"), "utf8"),
+        ) as Record<string, unknown>;
+        if (typeof parsed.primary === "string") primary = parsed.primary.trim();
+      } catch {
+        // Fall through to legacy primary file.
+      }
+      if (!primary) {
+        try {
+          primary = NodeFS.readFileSync(NodePath.join(dirPath, "primary"), "utf8").trim();
+        } catch {
+          primary = "";
+        }
+      }
+      if (!primary || !NodePath.isAbsolute(primary)) continue;
+      try {
+        if (!NodeFS.statSync(primary).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const resolved = NodePath.resolve(primary);
+      if (!byPrimary.has(resolved)) {
+        byPrimary.set(resolved, { repo: entry.name, primary: resolved });
+      }
+    }
+  } finally {
+    try {
+      dir.closeSync();
+    } catch {
+      // Already closed.
+    }
+  }
+  return [...byPrimary.values()].toSorted((a, b) => a.repo.localeCompare(b.repo));
+}
+
+export function findOpenJobsForBranchBounded(
   root: string,
   repo: string,
   branch: string,
-  sha: string,
-): boolean {
-  const slugLower = repo.toLowerCase();
-  const recentIds = listJobIds(root).slice(-MAX_REMOTE_TIP_SCAN);
-  for (let i = recentIds.length - 1; i >= 0; i -= 1) {
-    const job = readJob(root, recentIds[i]!);
-    if (!job || !job.origin_environment_id) continue;
-    if (job.repo.toLowerCase() !== slugLower || job.branch !== branch) continue;
-    if (job.head_sha === sha || job.pushed_sha === sha || job.rebased_head_sha === sha) return true;
+):
+  | { readonly ok: true; readonly jobs: JobRecord[] }
+  | { readonly ok: false; readonly reason: string } {
+  const openIds = listJobIds(root, { open: true });
+  if (openIds.length > MAX_OPEN_JOB_SCAN) {
+    return {
+      ok: false,
+      reason: `too many open jobs (${openIds.length} > ${MAX_OPEN_JOB_SCAN}) to safely check branch ${branch}`,
+    };
   }
-  return false;
+  const slugLower = repo.toLowerCase();
+  const jobs = openIds
+    .map((id) => readJob(root, id))
+    .filter(
+      (job): job is JobRecord =>
+        job !== null &&
+        !isEnded(job) &&
+        job.repo.toLowerCase() === slugLower &&
+        job.branch === branch,
+    );
+  return { ok: true, jobs };
+}
+
+export async function sweepStaleRemoteWorktrees(
+  root: string,
+  deps: ShipQueueDeps,
+  primary: string,
+  worktreesDir: string,
+  inFlightWorktrees: ReadonlySet<string>,
+): Promise<void> {
+  const openIds = listJobIds(root, { open: true });
+  if (openIds.length > MAX_OPEN_JOB_SCAN) return;
+  let dir: NodeFS.Dir;
+  try {
+    dir = NodeFS.opendirSync(worktreesDir);
+  } catch {
+    return;
+  }
+  const activeWorktrees = new Set(
+    openIds
+      .map((id) => readJob(root, id))
+      .filter((job): job is JobRecord => job !== null && !isEnded(job))
+      .map((job) => canonicalPath(job.worktree)),
+  );
+  let scanned = 0;
+  let removed = 0;
+  try {
+    while (scanned < MAX_SWEEP_SCAN && removed < MAX_SWEEP_ENTRIES) {
+      const entry = dir.readSync();
+      if (!entry) break;
+      scanned += 1;
+      if (!entry.isDirectory() || entry.name.startsWith("preflight-")) continue;
+      const candidate = NodePath.join(worktreesDir, entry.name);
+      const canon = canonicalPath(candidate);
+      if (activeWorktrees.has(canon) || inFlightWorktrees.has(canon)) continue;
+      // Preserve dirty or unreadable worktrees regardless of status.showUntrackedFiles (LEFT_DIRTY).
+      const changes = await worktreeChanges(deps.run, candidate).catch(() => ["unreadable"]);
+      if (changes.length > 0) continue;
+      await git(deps.run, primary, ["worktree", "remove", "--force", candidate]).catch(() => {});
+      NodeFS.rmSync(candidate, { recursive: true, force: true });
+      removed += 1;
+    }
+  } finally {
+    try {
+      dir.closeSync();
+    } catch {
+      // Already closed.
+    }
+  }
+  if (removed > 0) {
+    await git(deps.run, primary, ["worktree", "prune"]).catch(() => {});
+  }
 }
 
 export async function resolveRegisteredPrimaryForSlug(
@@ -60,7 +189,7 @@ export async function resolveRegisteredPrimaryForSlug(
     if (slug?.toLowerCase() === target) return direct.primary;
   }
   const wantedKey = repoKey(target).toLowerCase();
-  const registered = discoverRegisteredRepos(root).slice(0, MAX_REPO_SCAN);
+  const registered = listRegisteredReposBounded(root, MAX_REPO_SCAN);
   const prioritized = [
     ...registered.filter(
       (reg) => reg.repo.toLowerCase() === wantedKey || reg.repo.toLowerCase() === target,

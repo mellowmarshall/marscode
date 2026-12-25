@@ -187,9 +187,16 @@ export function makePeerShipQueueReceiver(
     });
 
   const status: PeerShipQueueReceiver["Service"]["status"] = async (input) => {
+    if (input.all) {
+      return {
+        httpStatus: 400,
+        exitCode: 64,
+        stdout: "",
+        stderr: `ship-queue: status --all is not supported over PeerLink; use --limit N (max ${MAX_STATUS_LIMIT})\n`,
+      };
+    }
     const args: string[] = [];
     if (input.json) args.push("--json");
-    if (input.all) args.push("--all");
     if (input.limit !== undefined) {
       if (!Number.isInteger(input.limit) || input.limit <= 0 || input.limit > MAX_STATUS_LIMIT) {
         return {

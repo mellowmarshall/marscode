@@ -15,11 +15,13 @@ import {
 import { defaultDeps, runShipQueueCli, watcherBlock } from "@t3tools/ship-queue/cli";
 import {
   createJob,
+  hasRemoteBranchTip,
   jobReviewPath,
   listJobIds,
   mark,
   readJob,
   readLog,
+  recordRemoteBranchTip,
   repoKey,
   updateJob,
   writeRegistration,
@@ -42,6 +44,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 import * as PeerShipQueueDeploy from "./PeerShipQueueDeploy.ts";
+import * as PeerShipQueuePreflight from "./PeerShipQueuePreflight.ts";
 import * as PeerShipQueueProxy from "./PeerShipQueueProxy.ts";
 import * as PeerShipQueueReceiver from "./PeerShipQueueReceiver.ts";
 import * as ShipQueuePeerHttp from "./shipQueueHttp.ts";
@@ -1341,6 +1344,7 @@ describe("PeerLink ship-queue forwarding", () => {
           reason: "house",
           rebased_head_sha: rebasedTip,
         });
+        recordRemoteBranchTip(fx.controllerQueue, "owner/my_app", "feat/rebased-retry", rebasedTip);
         const secondReb = yield* Effect.promise(() =>
           receiver.submit(
             {
@@ -1698,6 +1702,146 @@ describe("PeerLink ship-queue forwarding", () => {
         yield* notices.reconcile();
         expect(noticed).toBe(0);
         expect(held).toBe(0);
+      }),
+  );
+
+  it.live(
+    "refuses dirty existing branch holders, rejects status --all, and bounds repo/open-job/tip tracking",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeControllerAndSpokeGit();
+        const receiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot: fx.controllerQueue,
+          makeDeps: (root) => ({
+            ...defaultDeps(root),
+            clock: { now: () => "2026-12-24T12:00:00.000Z" },
+          }),
+          startWorker: () => "worker=mock",
+        });
+
+        const statusAll = yield* Effect.promise(() =>
+          receiver.status({ json: true, all: true, ids: [] }),
+        );
+        expect(statusAll.httpStatus).toBe(400);
+        expect(statusAll.exitCode).toBe(64);
+        expect(statusAll.stderr).toContain("--limit");
+
+        const dirtyBranch = "feat/dirty-holder";
+        runGit(fx.spokeWorktree, ["checkout", "-B", dirtyBranch, "main"]);
+        NodeFS.writeFileSync(NodePath.join(fx.spokeWorktree, "holder.txt"), "v1\n");
+        runGit(fx.spokeWorktree, ["add", "holder.txt"]);
+        runGit(fx.spokeWorktree, ["commit", "-m", "holder v1"]);
+        const sha1 = runGit(fx.spokeWorktree, ["rev-parse", "HEAD"]);
+        const bundle1 = NodePath.join(fx.spokeWorktree, "..", "dirty1.bundle");
+        runGit(fx.spokeWorktree, ["bundle", "create", bundle1, dirtyBranch, "^main"]);
+        const firstRes = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: dirtyBranch,
+              baseBranch: "main",
+              headSha: sha1,
+              title: "Dirty holder 1",
+              body: "First.\n\nCloses #60\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: NodeFS.readFileSync(bundle1).toString("base64"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(firstRes.exitCode, `stderr=${firstRes.stderr}`).toBe(0);
+        const firstJob = readJob(fx.controllerQueue, firstRes.jobId!)!;
+        runGit(firstJob.worktree, ["config", "status.showUntrackedFiles", "no"]);
+        NodeFS.writeFileSync(NodePath.join(firstJob.worktree, "holder.txt"), "dirty-tracked\n");
+        NodeFS.writeFileSync(NodePath.join(firstJob.worktree, "holder-untracked.txt"), "keep\n");
+        updateJob(fx.controllerQueue, firstRes.jobId!, { state: "failed", reason: "left_dirty" });
+
+        NodeFS.writeFileSync(NodePath.join(fx.spokeWorktree, "holder.txt"), "v2\n");
+        runGit(fx.spokeWorktree, ["add", "holder.txt"]);
+        runGit(fx.spokeWorktree, ["commit", "-m", "holder v2"]);
+        const sha2 = runGit(fx.spokeWorktree, ["rev-parse", "HEAD"]);
+        const bundle2 = NodePath.join(fx.spokeWorktree, "..", "dirty2.bundle");
+        runGit(fx.spokeWorktree, ["bundle", "create", bundle2, dirtyBranch, "^main"]);
+        const secondRes = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: dirtyBranch,
+              baseBranch: "main",
+              headSha: sha2,
+              title: "Dirty holder 2",
+              body: "Second.\n\nCloses #60\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: NodeFS.readFileSync(bundle2).toString("base64"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(secondRes.exitCode).toBe(1);
+        expect(secondRes.stderr).toContain("uncommitted or unreadable changes");
+        expect(NodeFS.readFileSync(NodePath.join(firstJob.worktree, "holder.txt"), "utf8")).toBe(
+          "dirty-tracked\n",
+        );
+        expect(
+          NodeFS.readFileSync(NodePath.join(firstJob.worktree, "holder-untracked.txt"), "utf8"),
+        ).toBe("keep\n");
+
+        const boundedRoot = mkTempDir("t3-peer-sq-bounds-");
+        const openDir = NodePath.join(boundedRoot, "jobs", "open");
+        NodeFS.mkdirSync(openDir, { recursive: true });
+        for (let i = 0; i < 257; i += 1) {
+          NodeFS.writeFileSync(NodePath.join(openDir, String(1000 + i)), "");
+        }
+        const openCheck = PeerShipQueuePreflight.findOpenJobsForBranchBounded(
+          boundedRoot,
+          "owner/my_app",
+          "feat/any",
+        );
+        expect(openCheck.ok).toBe(false);
+
+        const reposDir = NodePath.join(boundedRoot, "repos");
+        for (let i = 0; i < 5; i += 1) {
+          const primary = NodePath.join(boundedRoot, `primary-${i}`);
+          NodeFS.mkdirSync(primary, { recursive: true });
+          const regDir = NodePath.join(reposDir, `owner_repo-${i}`);
+          NodeFS.mkdirSync(regDir, { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(regDir, "registration.json"),
+            JSON.stringify({ primary, remoteUrl: `https://example.invalid/owner/repo-${i}.git` }),
+          );
+        }
+        expect(PeerShipQueuePreflight.listRegisteredReposBounded(boundedRoot, 2)).toHaveLength(2);
+
+        for (let i = 0; i < 20; i += 1) {
+          recordRemoteBranchTip(
+            boundedRoot,
+            "Owner/My_App",
+            "feat/tip",
+            i.toString(16).padStart(40, "0"),
+          );
+        }
+        expect(
+          hasRemoteBranchTip(
+            boundedRoot,
+            "owner/my_app",
+            "feat/tip",
+            (0).toString(16).padStart(40, "0"),
+          ),
+        ).toBe(false);
+        expect(
+          hasRemoteBranchTip(
+            boundedRoot,
+            "owner/my_app",
+            "feat/tip",
+            (19).toString(16).padStart(40, "0"),
+          ),
+        ).toBe(true);
       }),
   );
 });
