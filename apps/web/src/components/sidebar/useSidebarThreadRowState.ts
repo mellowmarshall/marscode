@@ -338,6 +338,7 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
   });
 
   const state = {
+    gt,
     threadRef,
     threadKey,
     canOperateThread,

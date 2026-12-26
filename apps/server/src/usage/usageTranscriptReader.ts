@@ -308,10 +308,12 @@ async function readZstdFrames(
   handle: NodeFSP.FileHandle,
   size: number,
   runFs: <A>(fn: () => Promise<A>) => Promise<A>,
+  signal?: AbortSignal,
 ): Promise<ZstdFrame[]> {
   if (size === 0) throw new Error("Empty Zstandard archive.");
   const header = Buffer.alloc(4);
   const read = async (position: number, length: number): Promise<Buffer> => {
+    signal?.throwIfAborted();
     const { bytesRead } = await runFs(() => handle.read(header, 0, length, position));
     if (bytesRead !== length) throw new Error("Truncated Zstandard archive.");
     return header;
@@ -378,8 +380,9 @@ async function decodeZstdChunks(
   size: number,
   onChunk: (chunk: Buffer) => void,
   runFs: <A>(fn: () => Promise<A>) => Promise<A>,
+  signal?: AbortSignal,
 ): Promise<void> {
-  for (const frame of await readZstdFrames(handle, size, runFs)) {
+  for (const frame of await readZstdFrames(handle, size, runFs, signal)) {
     await NodeStreamPromises.pipeline(
       readZstdFrame(handle, frame, runFs),
       NodeZlib.createZstdDecompress(),
@@ -395,9 +398,11 @@ async function* readChunks(
   handle: NodeFSP.FileHandle,
   start: number,
   runFs: <A>(fn: () => Promise<A>) => Promise<A>,
+  signal?: AbortSignal,
 ): AsyncGenerator<Buffer> {
   const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES);
   for (let position = start; ;) {
+    signal?.throwIfAborted();
     const { bytesRead } = await runFs(() => handle.read(buffer, 0, buffer.length, position));
     if (bytesRead === 0) return;
     position += bytesRead;
@@ -494,7 +499,7 @@ function formatHelpersFor<State>(
   return created;
 }
 
-/** Returns null on read failure; caching it as empty would hide usage until size/mtime changes. */
+/** Returns null on read failure or abort; caching it as empty would hide usage until size/mtime changes. */
 export async function readTranscriptRecords<State>(
   filePath: string,
   format: TranscriptUsageFormat<State>,
@@ -504,8 +509,11 @@ export async function readTranscriptRecords<State>(
     readonly readTimeoutMs?: number;
     readonly onTimeout?: () => void;
     readonly useArchiveSlot?: boolean;
+    readonly signal?: AbortSignal;
   },
 ): Promise<TranscriptParseResult | null> {
+  const signal = options?.signal;
+  if (signal?.aborted) return null;
   const streamingThresholdBytes = options?.streamingThresholdBytes ?? STREAMING_THRESHOLD_BYTES;
   const readTimeoutMs = options?.readTimeoutMs;
   const runFs = <A>(fn: () => Promise<A>): Promise<A> => {
@@ -618,6 +626,7 @@ export async function readTranscriptRecords<State>(
       decoder = undefined;
     };
     const consume = (chunk: Buffer) => {
+      signal?.throwIfAborted();
       let lineStart = 0;
       while (lineStart < chunk.length) {
         const newlineIndex = chunk.indexOf(NEWLINE, lineStart);
@@ -637,9 +646,9 @@ export async function readTranscriptRecords<State>(
       scanOffset += chunk.length;
     };
     if (compressed) {
-      await decodeZstdChunks(handle, Number(stats.size), consume, runFs);
+      await decodeZstdChunks(handle, Number(stats.size), consume, runFs, signal);
     } else {
-      for await (const chunk of readChunks(handle, start, runFs)) consume(chunk);
+      for await (const chunk of readChunks(handle, start, runFs, signal)) consume(chunk);
     }
 
     // Parse unfinished tails against copied state so the next scan can replay from resumeOffset.

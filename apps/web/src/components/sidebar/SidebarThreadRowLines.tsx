@@ -11,6 +11,7 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ThreadTerminalStatusButton, ThreadWorktreeIndicator } from "../ThreadStatusIndicators";
 import { MiddleTruncate } from "../ui/middle-truncate";
+import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
 import {
   SidebarCompactBranch,
   SidebarDraftIndicator,
@@ -52,7 +53,7 @@ export function buildSidebarThreadRowLines(
   state: SidebarThreadRowState,
 ) {
   const { thread, variant, variantAction } = props;
-  const { checkoutThread } = state;
+  const { gt, checkoutThread, checkoutIsRepo } = state;
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const detailsTooltip = (
     <SidebarThreadTooltip
@@ -145,11 +146,23 @@ export function buildSidebarThreadRowLines(
     props.environmentLabel === null ? null : (
       <SidebarIconLabel label={props.environmentLabel}>{environmentIcon}</SidebarIconLabel>
     );
-  const compactBranch = <SidebarCompactBranch thread={checkoutThread} />;
-  const worktreeIndicator = <ThreadWorktreeIndicator thread={checkoutThread} />;
-  const branchName = checkoutThread.branch ? (
-    <MiddleTruncate value={checkoutThread.branch} showTitle={false} />
+  const worktreePath = props.project?.isScratch
+    ? null
+    : checkoutThread.worktreePath?.trim() || null;
+  const compactBranch = (
+    <SidebarCompactBranch thread={checkoutThread} isScratchProject={props.project?.isScratch} />
+  );
+  const worktreeIndicator = worktreePath ? (
+    <ThreadWorktreeIndicator thread={checkoutThread} />
   ) : null;
+  const branchLabel =
+    checkoutThread.branch ||
+    (worktreePath
+      ? checkoutIsRepo === false
+        ? formatWorktreePathForDisplay(worktreePath)
+        : gt`Detached HEAD`
+      : null);
+  const branchName = branchLabel ? <MiddleTruncate value={branchLabel} showTitle={false} /> : null;
   const providerIcon = (
     <SidebarProviderStack
       thread={thread}
@@ -203,7 +216,7 @@ export function buildSidebarThreadRowLines(
           </span>
         );
       case "branch":
-        if (!checkoutThread.branch) return null;
+        if (!checkoutThread.branch && !worktreePath) return null;
         return token.form === "compact" ? (
           compactBranch
         ) : (

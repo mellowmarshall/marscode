@@ -2334,6 +2334,10 @@ describe("agent session release on close", () => {
         });
         yield* service.close({ threadId, deviceId: session.deviceId });
         yield* service.close({ threadId, deviceId: session.deviceId });
+        const error = yield* service
+          .close({ threadId, deviceId: session.deviceId, shutdown: true })
+          .pipe(Effect.flip);
+        expect(error.message).toContain("no shutdown was attempted");
         yield* openClaim(service, other, session.deviceId);
         const name = yield* agentDeviceSession(threadId, session.hostId, session.deviceId).pipe(
           Effect.provide(NodeCrypto.layer),

@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the suite seeds and grows real
 // transcript trees on disk, outside the service's Effect FileSystem.
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -16,6 +17,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
   UsageDay,
+  UsageReadError,
   type UsageSource,
   type UsageSummary,
   type UsageSummaryInput,
@@ -343,6 +345,52 @@ const NARROW_WINDOW: UsageSummaryInput = {
   sinceDay: UsageDay.make("2026-09-01"),
   untilDay: UsageDay.make("2026-09-02"),
 };
+
+/** Records the transcripts the reader opens; `beforeRead` can hold a read while a test acts. */
+const watchTranscripts = (beforeRead?: (name: string) => Promise<void>) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      // The reader opens files through node:fs/promises, whose ESM exports follow this object.
+      const fsPromises: { open: typeof NodeFSP.open } = NodeModule.createRequire(import.meta.url)(
+        "node:fs/promises",
+      );
+      const { open } = fsPromises;
+      const watch = {
+        opened: [] as Array<{ name: string; reads: number }>,
+        openNow: 0,
+        peakOpen: 0,
+        restore: () => {
+          fsPromises.open = open;
+          NodeModule.syncBuiltinESMExports();
+        },
+      };
+      fsPromises.open = async (path, ...rest) => {
+        const handle = await open(path, ...rest);
+        const name = NodePath.basename(String(path));
+        if (!name.endsWith(".jsonl")) return handle;
+        const file = { name, reads: 0 };
+        watch.opened.push(file);
+        watch.openNow += 1;
+        watch.peakOpen = Math.max(watch.peakOpen, watch.openNow);
+        const read = handle.read.bind(handle);
+        const close = handle.close.bind(handle);
+        return Object.assign(handle, {
+          read: async (...args: Parameters<typeof read>) => {
+            file.reads += 1;
+            await beforeRead?.(name);
+            return read(...args);
+          },
+          close: async () => {
+            await close();
+            watch.openNow -= 1;
+          },
+        });
+      };
+      NodeModule.syncBuiltinESMExports();
+      return watch;
+    }),
+    ({ restore }) => Effect.sync(restore),
+  );
 
 function totalOutputTokens(summary: { buckets: readonly { totals: { outputTokens: number } }[] }) {
   return summary.buckets.reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0);
@@ -4042,6 +4090,46 @@ describe("UsageService", () => {
       }),
   );
 
+  it.effect(
+    "keeps Claude fork sessions distinct when the original is replaced and the cache restarts",
+    () =>
+      Effect.gen(function* () {
+        const { transcript, settings, home } = yield* setup;
+        const fork = NodePath.join(NodePath.dirname(transcript), "fork.jsonl");
+        const line = (id: number, session: string) => claudeLine(id, id, "claude-fable-5", session);
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(transcript, line(1, "original") + line(2, "original")),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          yield* service.readSummary(WINDOW);
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(fork, line(1, "fork") + line(2, "fork") + line(3, "fork")),
+          );
+          assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 6);
+          yield* service.awaitPersisted;
+          yield* Effect.promise(() => NodeFSP.writeFile(transcript, line(4, "replacement")));
+          const summary = yield* service.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(summary), 10);
+          assert.strictEqual(summary.buckets[0]?.sessions, 2);
+          assert.strictEqual(
+            summary.sources.find((s) => s.fingerprint.provider === "claude")?.distinctSessions,
+            2,
+          );
+          assert.closeTo(summary.buckets[0]?.costUsd ?? 0, 40 * 1e-5 + 10 * 5e-5, 1e-12);
+          assert.strictEqual((yield* service.readSummary(HOURLY)).buckets[0]?.sessions, 2);
+          yield* service.awaitPersisted;
+          const restored = yield* UsageService.make;
+          assert.deepStrictEqual((yield* restored.readSummary(WINDOW)).buckets, summary.buckets);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({ prefix: "usage-fork", home, settings, ratesDocument: COPY_RATES }),
+          ),
+        );
+      }),
+  );
+
   it.effect.each([4, 5, 6, 7, 8, 10, 11, 12, 13, 14])(
     "upgrades a v%s cache: reparses live Codex usage, keeps deleted rollouts, removes the old file",
     (version) =>
@@ -4149,7 +4237,7 @@ describe("UsageService", () => {
           yield* upgraded.awaitPersisted;
           const stateEntries = yield* Effect.promise(() => NodeFSP.readdir(stateDir));
           assert.isTrue(stateEntries.includes(USAGE_SQLITE_INDEX_FILE));
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v22.json");
+          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v23.json");
           assert.deepStrictEqual(
             stateEntries.filter((name) => name.startsWith("usage-scan-cache")).toSorted(),
             [`${SCAN_CACHE_FILE_NAME}.active`],
@@ -5043,6 +5131,69 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect(
+    "stops reading when a scan fails, without delaying saved answers or the next scan",
+    () =>
+      Effect.gen(function* () {
+        const { transcript, settings, home } = yield* setup;
+        const large = NodePath.join(NodePath.dirname(transcript), "large.jsonl");
+        const reading = Promise.withResolvers<void>();
+        const disk = Promise.withResolvers<void>();
+        const transcripts = yield* watchTranscripts(async (name) => {
+          if (name !== "large.jsonl") return;
+          reading.resolve();
+          await disk.promise;
+        });
+        let otherSource: Effect.Effect<[], UsageReadError> = Effect.succeed([]);
+        let onOtherSourceEntered: Deferred.Deferred<void> | null = null;
+        const service = yield* UsageService.make.pipe(
+          Effect.provideService(AntigravityUsage.AntigravityUsage, {
+            scan: () => {
+              const current = otherSource;
+              const entered = onOtherSourceEntered;
+              otherSource = Effect.succeed([]);
+              onOtherSourceEntered = null;
+              return entered === null
+                ? Effect.suspend(() => current)
+                : Deferred.succeed(entered, undefined).pipe(Effect.andThen(current));
+            },
+          }),
+          Effect.provide(layerService({ prefix: "usage-service-failed-scan", home, settings })),
+        );
+        yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(0, 5)));
+        yield* service.readSummary(WINDOW);
+
+        // Each line fills a read of its own, so a read that nothing stops makes at least 40.
+        const lines = Array.from(
+          { length: 40 },
+          (_, i) => `${" ".repeat(256 * 1024)}\n${claudeLine(i + 1, 1)}`,
+        );
+        yield* Effect.promise(() => NodeFSP.writeFile(large, lines.join("")));
+        const failure = yield* Deferred.make<[], UsageReadError>();
+        const antigravityEntered = yield* Deferred.make<void>();
+        otherSource = Deferred.await(failure);
+        onOtherSourceEntered = antigravityEntered;
+        const failed = yield* Effect.forkChild(Effect.flip(service.readSummary(WINDOW)));
+        yield* Effect.promise(() => reading.promise);
+        yield* Deferred.await(antigravityEntered);
+        const saved = yield* service.readSummary({ ...WINDOW, provisional: true });
+        assert.strictEqual(totalOutputTokens(saved), 5);
+
+        yield* Deferred.fail(
+          failure,
+          new UsageReadError({ reason: "scanFailed", detail: "Another source could not be read." }),
+        );
+        disk.resolve();
+        assert.strictEqual((yield* Fiber.join(failed)).reason, "scanFailed");
+        assert.strictEqual(transcripts.openNow, 0);
+        const stopped = transcripts.opened.find(({ name }) => name === "large.jsonl");
+        assert.isBelow(stopped?.reads ?? Infinity, lines.length);
+
+        otherSource = Effect.succeed([]);
+        const next = yield* service.readSummary(WINDOW);
+        assert.strictEqual(totalOutputTokens(next), 5 + lines.length);
+      }).pipe(Effect.scoped),
+  );
   it.effect("persists only changed transcripts and restores their usage after deletion", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;

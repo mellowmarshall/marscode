@@ -35,6 +35,7 @@
       "entry": [
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
+        "generate-mobile-wrapped.ts",
         "knip-schemas.ts",
         "linux-after-pack.ts",
         "macos-after-pack.ts",
@@ -120,6 +121,8 @@
       // enables their Vitest project.
       "entry": [
         "src/epubPreviewMain.tsx!",
+        "src/components/wrapped/mobileWrappedEntry.tsx!",
+        "src/components/wrapped/mobileWrappedUtilsShim.ts!",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",
         "test/readme/*.media.tsx",
@@ -192,6 +195,7 @@
       "includeEntryExports": true,
       // Upstream layout and usage-access exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
       "ignoreIssues": {
+        "src/pullRequestMarkdown.ts": ["exports"],
         "src/state/threadListLayout.ts": ["exports"],
         "src/state/usageAccess.ts": ["exports"],
       },
@@ -203,7 +207,10 @@
         "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage,selection}.js!",
       ],
       // Upstream markdown helper exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
-      "ignoreIssues": { "src/markdownLinks.ts": ["exports"] },
+      "ignoreIssues": {
+        "src/markdownLinks.ts": ["exports"],
+        "src/markdownProseFileLinks.ts": ["exports"],
+      },
     },
     "packages/effect-acp": {
       "includeEntryExports": true,

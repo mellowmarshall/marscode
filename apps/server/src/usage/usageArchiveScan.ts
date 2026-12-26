@@ -6,7 +6,7 @@ import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
-import type { CachedFile, ScanCache } from "./usageScanCache.ts";
+import { ownRecords, type CachedFile, type ScanCache } from "./usageScanCache.ts";
 import {
   ARCHIVE_READ_CONCURRENCY,
   ARCHIVE_READ_TIMEOUT_MS,
@@ -124,6 +124,7 @@ export function isCoveredByLiveBackup(
 export interface ArchiveReadFileResult {
   readonly records: readonly UsageRecord[];
   readonly malformedRecords: readonly number[];
+  readonly cached?: CachedFile;
   readonly failed?: true;
   readonly update?: { readonly entry: CachedFile; readonly replaces: CachedFile | undefined };
 }
@@ -406,22 +407,35 @@ export const scanArchiveTranscriptDir = Effect.fn("UsageService.scanArchiveTrans
 
     const failedReadDirs = new Set<string>();
     const parsedFiles = read.map(
-      ({ path: filePath, records, malformedRecords, failed, update }) => {
+      ({ path: filePath, records, malformedRecords, cached, failed, update }) => {
         if (failed) failedReadDirs.add(NodePath.dirname(filePath));
-        if (update === undefined) return { path: filePath, records, malformedRecords };
+        if (update === undefined) {
+          return cached === undefined
+            ? { path: filePath, records, malformedRecords }
+            : { path: filePath, records, malformedRecords, cached };
+        }
         const current = fileCache.get(filePath);
         if (
           current === update.replaces ||
           current === undefined ||
           ctx.isLaterRead(update.entry, current)
         ) {
-          ctx.setCachedFile(filePath, {
+          const stored: CachedFile = {
             ...update.entry,
             records: ctx.correctedBatch(update.entry.records),
             tailRecords: ctx.correctedBatch(update.entry.tailRecords),
-          });
+          };
+          ctx.setCachedFile(filePath, stored);
+          return { path: filePath, records, malformedRecords, cached: stored };
         }
-        return { path: filePath, records, malformedRecords };
+        return {
+          path: filePath,
+          records:
+            update.entry.sessionId === undefined
+              ? records
+              : [...ownRecords(update.entry), ...update.entry.tailRecords],
+          malformedRecords,
+        };
       },
     );
 

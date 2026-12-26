@@ -465,7 +465,7 @@ CREATE TABLE "orchestration_v2_effect_outbox" (
       updated_at TEXT NOT NULL,
       completed_at TEXT,
       last_error TEXT
-    );
+    , deleted_thread_cleanup INTEGER NOT NULL DEFAULT 0);
 
 -- @statement
 CREATE TABLE scheduled_tasks (
@@ -1198,7 +1198,19 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (187, '1970-01-01 00:00:00', 'WorkflowStepMessage');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (188, '1970-01-01 00:00:00', 'DeletedThreadCleanupClaims');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (189, '1970-01-01 00:00:00', 'LatestAuthoredMessageIndex');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (19, '1970-01-01 00:00:00', 'ProjectionSnapshotLookupIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (190, '1970-01-01 00:00:00', 'FewerEventIndexWrites');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (191, '1970-01-01 00:00:00', 'ResumingMessageIndex');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (2, '1970-01-01 00:00:00', 'OrchestrationCommandReceipts');
@@ -1470,14 +1482,6 @@ INSERT INTO "orchestration_v2_projection_metadata" ("projection_name", "schema_v
 -- @statement
 CREATE UNIQUE INDEX idx_orch_events_stream_version
     ON orchestration_events(aggregate_kind, stream_id, stream_version);
-
--- @statement
-CREATE INDEX idx_orch_events_stream_sequence
-    ON orchestration_events(aggregate_kind, stream_id, sequence);
-
--- @statement
-CREATE INDEX idx_orch_events_command_id
-    ON orchestration_events(command_id);
 
 -- @statement
 CREATE INDEX idx_orch_command_receipts_aggregate
@@ -2442,6 +2446,33 @@ CREATE INDEX orchestration_v2_projection_context_handoffs_window_idx
         '$.summaryText', '', '$.delivery.itemIds', json('[]')
       ) END
     );
+
+-- @statement
+CREATE INDEX orchestration_v2_effect_outbox_claim_live_idx
+    ON orchestration_v2_effect_outbox(status, available_at, created_at, effect_id)
+    WHERE status = 'pending' AND deleted_thread_cleanup = 0;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_messages_latest_authored_idx
+    ON orchestration_v2_projection_messages(thread_id, updated_at DESC, message_id DESC)
+    WHERE role = 'user'
+      AND json_valid(payload_json)
+      AND json_extract(payload_json, '$.createdBy') = 'user'
+      AND json_extract(payload_json, '$.scheduledTaskId') IS NULL;
+
+-- @statement
+CREATE INDEX idx_orch_events_command_id
+    ON orchestration_events(command_id)
+    WHERE command_id IS NOT NULL;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_messages_resuming_idx
+    ON orchestration_v2_projection_messages(thread_id, updated_at DESC, message_id DESC)
+    WHERE role = 'user' AND CASE WHEN json_valid(payload_json) THEN
+    json_extract(payload_json, '$.createdBy') = 'user'
+    OR (json_extract(payload_json, '$.createdBy') = 'agent'
+      AND json_extract(payload_json, '$.creationSource') = 'mcp')
+  END;
 
 -- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert

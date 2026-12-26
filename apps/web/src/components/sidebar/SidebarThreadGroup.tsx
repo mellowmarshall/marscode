@@ -2,6 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   threadGroupPinnable,
   threadGroupPullRequestCount,
+  type ThreadGroupDestination,
 } from "@t3tools/client-runtime/state/thread-groups";
 import {
   canSnooze,
@@ -35,7 +36,7 @@ import {
 } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
-import { animateSidebarLayoutChanges, type ThreadGroupDestination } from "../Sidebar.logic";
+import { animateSidebarLayoutChanges } from "../Sidebar.logic";
 import { ThreadGroupIcon } from "../ProjectFavicon";
 import { projectIconTintClassName } from "../../projectIconColors";
 import { resolveHeadingStatus, type Outline } from "./SidebarThreadGroupOutlines";
