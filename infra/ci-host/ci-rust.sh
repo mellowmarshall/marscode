@@ -3,8 +3,9 @@
 # repo's rust-toolchain.toml pins a release with its components, and its CI
 # sets RUSTUP_AUTO_INSTALL=0, so a host must hold that release before a job
 # comes (the manifest's rust tool). The cargo tool is the same pinned release
-# with no components, the host's default only where it has none (never the
-# floating stable channel). Provision installs both here, as the CI user,
+# with no components, set as the host's default when it has none or its default
+# is older than the pinned release (never the floating stable channel).
+# Provision installs both here, as the CI user,
 # through rustup; the manifest's probes only look (and never let rustup install).
 #
 #   ci-rust.sh TOOLCHAIN COMPONENT... rustup=VERSION TARGET=SHA256...
@@ -21,7 +22,8 @@
 # it. Then the toolchain, with the
 # minimal profile and each COMPONENT, never a rustup self-update (rustup
 # update would fetch the newest rustup, unpinned); a host with no default
-# toolchain gets this one as its default. Never the sh.rustup.rs script. Bash 3.2.
+# toolchain, or whose default toolchain is older than TOOLCHAIN, gets this one
+# as its default (a newer default is kept). Never the sh.rustup.rs script. Bash 3.2.
 set -euo pipefail
 # Off for the whole script: even `rustup --version` installs a missing active
 # toolchain (a rust-toolchain.toml where it runs) when this is on. The explicit
@@ -36,12 +38,13 @@ usage() { echo "usage: ci-rust.sh TOOLCHAIN COMPONENT... rustup=VERSION TARGET=S
 
 # A.B.C X.Y.Z: true when the first is older
 older() {
-  local a b i IFS=.
+  local a b i ai bi IFS=.
   read -r -a a <<<"$1"; read -r -a b <<<"$2"
   for i in 0 1 2; do
-    a[i]=${a[i]//[!0-9]/}; b[i]=${b[i]//[!0-9]/}
-    [ "$((10#${a[i]:-0}))" -lt "$((10#${b[i]:-0}))" ] && return 0
-    [ "$((10#${a[i]:-0}))" -gt "$((10#${b[i]:-0}))" ] && return 1
+    ai=${a[i]:-}; bi=${b[i]:-}
+    ai=${ai//[!0-9]/}; bi=${bi//[!0-9]/}
+    [ "$((10#${ai:-0}))" -lt "$((10#${bi:-0}))" ] && return 0
+    [ "$((10#${ai:-0}))" -gt "$((10#${bi:-0}))" ] && return 1
   done
   return 1
 }
@@ -89,7 +92,15 @@ fi
 set --
 for c in $comps; do set -- "$@" --component "$c"; done
 rustup toolchain install "$tc" --profile minimal --no-self-update "$@"
-rustup default >/dev/null 2>&1 || rustup default "$tc"
+def_tc=$(rustup default 2>/dev/null | awk 'NR==1 {print $1}') || def_tc=""
+def_rustc="" def_cargo=""
+if [ -n "$def_tc" ]; then
+  def_rustc=$(rustc "+$def_tc" --version 2>/dev/null | sed -n '1s/^rustc \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p') || def_rustc=""
+  def_cargo=$(cargo "+$def_tc" --version 2>/dev/null | sed -n '1s/^cargo \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p') || def_cargo=""
+fi
+if [ -z "$def_rustc" ] || [ -z "$def_cargo" ] || older "$def_rustc" "$tc" || older "$def_cargo" "$tc"; then
+  rustup default "$tc"
+fi
 # Judged as the probe judges it (installs are off).
 installed=$(rustup component list --installed --toolchain "$tc")
 for c in $comps; do

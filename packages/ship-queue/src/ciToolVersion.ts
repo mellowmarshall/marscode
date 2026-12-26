@@ -155,3 +155,72 @@ export function computeHostLacks(
   }
   return lacks;
 }
+
+/**
+ * Extracts a pinned release version (`MAJOR.MINOR[.PATCH]`) from a catalog entry's `install`
+ * command, covering `ci-*.sh <ver>`, `v=<ver>` / `v=n<ver>-...`, and `npm install ... <pkg>@<ver>`.
+ */
+export function extractPinnedInstallVersion(install: string | null | undefined): string | null {
+  if (!install) return null;
+  const scriptMatch =
+    /\bci-[a-z0-9-]+\.sh["']?\s+(?:[a-z][a-z0-9-]*\s+)?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:[+;\s]|$)/.exec(
+      install,
+    );
+  if (scriptMatch?.[1]) return scriptMatch[1];
+  const varMatch = /(?:^|[;\s])v=["']?n?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:["';\-\s]|$)/.exec(install);
+  if (varMatch?.[1]) return varMatch[1];
+  const npmMatch =
+    /\bnpm\s+install\b[^;]*\s["']?(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+@([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:["'\s;]|$)/.exec(
+      install,
+    );
+  if (npmMatch?.[1]) return npmMatch[1];
+  return null;
+}
+
+/**
+ * Returns true when `range` strictly rejects every version older than `minVersion` (exact lower
+ * bound via `>=`, `=`, or bare prefix term with `target >= minVersion`, never `*` or bare `>`).
+ */
+export function rangeEnforcesMinimum(range: string, minVersion: string): boolean {
+  if (range === "*" || !VERSION_NUM_RE.test(minVersion)) return false;
+  for (const term of range.split(/\s+/)) {
+    if (!term) continue;
+    const match = VERSION_TERM_RE.exec(term);
+    if (!match) return false;
+    const op = match[1];
+    const target = match[2] ?? "";
+    if (!VERSION_NUM_RE.test(target)) continue;
+    if ((op === ">=" || op === "=" || !op) && compareVersions(target, minVersion) >= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Verifies that every catalog tool whose `install` command pins a release rejects versions older
+ * than that pinned release (unless exempted in `noFloorTools`) and accepts the pinned release.
+ */
+export function validateCatalogFloorParity(
+  toolchain: Readonly<Record<string, CiToolEntry>>,
+  noFloorTools: ReadonlySet<string> = new Set(),
+): ReadonlyArray<string> {
+  const errors: string[] = [];
+  for (const [name, entry] of Object.entries(toolchain)) {
+    if (noFloorTools.has(name)) continue;
+    const pinned = extractPinnedInstallVersion(entry.install);
+    if (!pinned) continue;
+    if (!versionMatchesRange(pinned, entry.version)) {
+      errors.push(
+        `tool ${name}: floor ${JSON.stringify(entry.version)} does not match its own pinned install version ${pinned}`,
+      );
+      continue;
+    }
+    if (!rangeEnforcesMinimum(entry.version, pinned)) {
+      errors.push(
+        `tool ${name}: floor ${JSON.stringify(entry.version)} accepts versions older than its pinned install version ${pinned}`,
+      );
+    }
+  }
+  return errors;
+}

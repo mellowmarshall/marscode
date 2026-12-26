@@ -1,8 +1,17 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for sq_pins.json validation, extraction, digests, and Renovate rules.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { CiToolEntry } from "./ciHosts.ts";
+import {
+  extractPinnedInstallVersion,
+  rangeEnforcesMinimum,
+  validateCatalogFloorParity,
+  versionMatchesRange,
+} from "./ciToolVersion.ts";
 import {
   buildPinPackageRules,
   buildRenovateCustomManagers,
@@ -126,5 +135,271 @@ describe("sq_pins.json specification validation, version extraction, digests, an
       expect(hits.length, `${pin.name}: anchor matches in ${pin.file}`).toBe(1);
       expect(extractPinVersions({ ...spec, pins: [pin] }, repoRoot)).toHaveLength(1);
     }
+  });
+
+  it("enforces floor parity across every pinned tool in ci-hosts.json and sq_pins.json", () => {
+    const repoRoot = NodePath.resolve(import.meta.dirname, "../../..");
+    const spec = loadPinsSpec(NodePath.join(repoRoot, "infra", "ci-host", "sq_pins.json"));
+    const catalogToolchain = (
+      JSON.parse(
+        NodeFS.readFileSync(NodePath.join(repoRoot, "infra", "ci-host", "ci-hosts.json"), "utf8"),
+      ) as { toolchain: Record<string, CiToolEntry> }
+    ).toolchain;
+
+    const noFloorTools = new Set<string>();
+    for (const pin of spec.pins) {
+      if (pin.no_floor) {
+        for (const toolName of pin.lines) noFloorTools.add(toolName);
+      }
+    }
+
+    expect(validateCatalogFloorParity(catalogToolchain, noFloorTools)).toEqual([]);
+
+    // Also validate sq_pins.json `floor.tools` entries whose pinned version lives in a helper script.
+    for (const pin of spec.pins) {
+      const floor = pin.floor as
+        | { tools?: ReadonlyArray<string>; from?: string; pattern?: string }
+        | undefined;
+      if (!floor?.tools?.length) continue;
+      const targetText = NodeFS.readFileSync(NodePath.join(repoRoot, pin.file), "utf8");
+      const searchScope =
+        pin.file === "infra/ci-host/ci-hosts.json"
+          ? targetText
+              .split("\n")
+              .filter((line) => pin.lines.some((tool) => line.includes(`"${tool}":`)))
+              .join("\n")
+          : targetText;
+      let pinned = extractCurrentPinValue(targetText, pin);
+      if (floor.from) {
+        const derivedEntry = pin.derived?.find((d) => d.name === floor.from) as
+          | { read?: string }
+          | undefined;
+        expect(derivedEntry?.read, `${pin.name}: missing derived.${floor.from}`).toBeTruthy();
+        const dm = new RegExp(derivedEntry!.read!).exec(searchScope);
+        expect(dm?.[1], `${pin.name}: derived.${floor.from} did not match`).toBeTruthy();
+        pinned = dm![1]!;
+      }
+      if (floor.pattern) {
+        const m = new RegExp(floor.pattern).exec(pinned);
+        expect(m?.[1], `${pin.name}: floor.pattern did not match ${pinned}`).toBeTruthy();
+        pinned = m![1]!;
+      }
+      for (const toolName of floor.tools) {
+        const entry = catalogToolchain[toolName];
+        expect(entry, `missing catalog tool ${toolName} for pin ${pin.name}`).toBeDefined();
+        expect(
+          versionMatchesRange(pinned, entry!.version),
+          `${toolName} floor ${entry!.version} must accept pinned ${pinned}`,
+        ).toBe(true);
+        expect(
+          rangeEnforcesMinimum(entry!.version, pinned),
+          `${toolName} floor ${entry!.version} must reject versions older than ${pinned}`,
+        ).toBe(true);
+      }
+    }
+
+    // Direct unit checks for all install extraction formats and exact lower-bound edge cases.
+    expect(extractPinnedInstallVersion(catalogToolchain.cargo!.install)).toBe("1.99.1");
+    expect(extractPinnedInstallVersion(catalogToolchain.squawk!.install)).toBe("2.73.0");
+    expect(extractPinnedInstallVersion(catalogToolchain.ffmpeg!.install)).toBe("8.1.3");
+    expect(extractPinnedInstallVersion(catalogToolchain.biome!.install)).toBe("2.6.6");
+    expect(extractPinnedInstallVersion(catalogToolchain.pnpm!.install)).toBe("9.15.9");
+    expect(extractPinnedInstallVersion('v="1.2.3" && echo ok')).toBe("1.2.3");
+    expect(extractPinnedInstallVersion("npm install -g '@biomejs/biome@2.6.6'")).toBe("2.6.6");
+    expect(extractPinnedInstallVersion("bash ci-tool.sh 1.2.3;")).toBe("1.2.3");
+
+    expect(rangeEnforcesMinimum(">=8.0.5", "8.1")).toBe(false);
+    expect(rangeEnforcesMinimum(">=8.1", "8.1")).toBe(true);
+    expect(rangeEnforcesMinimum(">=1.99.0.1", "1.99.1")).toBe(false);
+    expect(rangeEnforcesMinimum(">=1.0.20261001", "1.1.0")).toBe(false);
+    expect(rangeEnforcesMinimum("*", "0.0.0")).toBe(false);
+    expect(rangeEnforcesMinimum("=1.99.1", "1.99.1")).toBe(true);
+    expect(rangeEnforcesMinimum(">=9.15.9 <10", "9.15.9")).toBe(true);
+    expect(rangeEnforcesMinimum(">1.99.0", "1.99.1")).toBe(false);
+
+    const staleErrors = validateCatalogFloorParity({
+      cargo: { ...catalogToolchain.cargo!, version: ">=1.85" },
+      tooHigh: { ...catalogToolchain.cargo!, version: ">=2.0.0" },
+      wildcardZero: { version: "*", probe: "t --version", install: "v=0.0.0; true" },
+    });
+    expect(staleErrors).toHaveLength(3);
+    expect(staleErrors[0]).toContain("cargo");
+    expect(staleErrors[1]).toContain("does not match");
+    expect(staleErrors[2]).toContain("wildcardZero");
+  });
+
+  it("ci-rust.sh upgrades a host default older than the pinned floor while preserving a newer default", () => {
+    const repoRoot = NodePath.resolve(import.meta.dirname, "../../..");
+    const scriptPath = NodePath.join(repoRoot, "infra", "ci-host", "ci-rust.sh");
+
+    const runCase = (opts: {
+      readonly initialDefault: string | null;
+      readonly initialRustcVer: string | null;
+      readonly initialCargoVer?: string | null | undefined;
+      readonly components?: ReadonlyArray<string> | undefined;
+    }) => {
+      const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-ci-rust-"));
+      try {
+        const fakeBin = NodePath.join(tmp, "bin");
+        const stateDir = NodePath.join(tmp, "state");
+        const repoDir = NodePath.join(tmp, "repo");
+        NodeFS.mkdirSync(fakeBin, { recursive: true });
+        NodeFS.mkdirSync(stateDir, { recursive: true });
+        NodeFS.mkdirSync(repoDir, { recursive: true });
+        // Directory-local override returns 1.99.1 if called without +<toolchain>, proving cwd isolation.
+        NodeFS.writeFileSync(
+          NodePath.join(repoDir, "rust-toolchain.toml"),
+          '[toolchain]\nchannel = "1.99.1"\n',
+        );
+        if (opts.initialDefault) {
+          NodeFS.writeFileSync(NodePath.join(stateDir, "default"), `${opts.initialDefault}\n`);
+        }
+        if (opts.initialRustcVer) {
+          NodeFS.writeFileSync(NodePath.join(stateDir, "rustc_ver"), `${opts.initialRustcVer}\n`);
+        }
+        const cargoVer =
+          opts.initialCargoVer === undefined ? opts.initialRustcVer : opts.initialCargoVer;
+        if (cargoVer) {
+          NodeFS.writeFileSync(NodePath.join(stateDir, "cargo_ver"), `${cargoVer}\n`);
+        }
+
+        const rustupShim = `#!/usr/bin/env bash
+set -euo pipefail
+[ "\${RUSTUP_AUTO_INSTALL:-}" = "0" ] || { echo "RUSTUP_AUTO_INSTALL must be 0" >&2; exit 9; }
+state="${stateDir}"
+case "\${1:-}" in
+  --version) echo "rustup 1.29.3 (fake)" ;;
+  toolchain) exit 0 ;;
+  default)
+    if [ $# -ge 2 ]; then
+      echo "$2" > "$state/default"
+      echo "$2" > "$state/rustc_ver"
+      echo "$2" > "$state/cargo_ver"
+      echo "$2" >> "$state/set_calls"
+      exit 0
+    fi
+    if [ -f "$state/default" ]; then
+      printf '%s (default)\\ninfo: extra diagnostic line\\n' "$(cat "$state/default")"
+      exit 0
+    fi
+    exit 1
+    ;;
+  component)
+    echo "clippy-x86_64-unknown-linux-gnu"
+    echo "rustfmt-x86_64-unknown-linux-gnu"
+    ;;
+  *) exit 0 ;;
+esac
+`;
+        const makeToolShim = (tool: "rustc" | "cargo", verFile: string) => `#!/usr/bin/env bash
+set -euo pipefail
+[ "\${RUSTUP_AUTO_INSTALL:-}" = "0" ] || { echo "RUSTUP_AUTO_INSTALL must be 0" >&2; exit 9; }
+state="${stateDir}"
+case "\${1:-}" in
+  +1.99.1) echo "${tool} 1.99.1 (fake)" ;;
+  +*)
+    [ -f "$state/default" ] || exit 1
+    want="+$(cat "$state/default")"
+    [ "$1" = "$want" ] || { echo "unexpected toolchain arg: $1 (want $want)" >&2; exit 8; }
+    [ -f "$state/${verFile}" ] || exit 1
+    echo "${tool} $(cat "$state/${verFile}") (fake)"
+    ;;
+  *)
+    # Bare invocation obeys cwd rust-toolchain.toml, so ci-rust.sh must not rely on it.
+    echo "${tool} 1.99.1 (cwd-override)"
+    ;;
+esac
+`;
+        NodeFS.writeFileSync(NodePath.join(fakeBin, "rustup"), rustupShim, { mode: 0o755 });
+        NodeFS.writeFileSync(NodePath.join(fakeBin, "rustc"), makeToolShim("rustc", "rustc_ver"), {
+          mode: 0o755,
+        });
+        NodeFS.writeFileSync(NodePath.join(fakeBin, "cargo"), makeToolShim("cargo", "cargo_ver"), {
+          mode: 0o755,
+        });
+
+        const res = NodeChildProcess.spawnSync(
+          "bash",
+          [
+            scriptPath,
+            "1.99.1",
+            ...(opts.components ?? []),
+            "rustup=1.29.3",
+            "x86_64-unknown-linux-gnu=" + "a".repeat(64),
+            "aarch64-unknown-linux-gnu=" + "b".repeat(64),
+            "aarch64-apple-darwin=" + "c".repeat(64),
+          ],
+          {
+            cwd: repoDir,
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+            },
+          },
+        );
+        expect(res.status, res.stderr).toBe(0);
+        const setCalls = NodeFS.existsSync(NodePath.join(stateDir, "set_calls"))
+          ? NodeFS.readFileSync(NodePath.join(stateDir, "set_calls"), "utf8").trim().split("\n")
+          : [];
+        return {
+          finalDefault: NodeFS.readFileSync(NodePath.join(stateDir, "default"), "utf8").trim(),
+          setCalls,
+        };
+      } finally {
+        NodeFS.rmSync(tmp, { recursive: true, force: true });
+      }
+    };
+
+    // Older default (1.95.0 < 1.99.1) is upgraded even with rust-toolchain.toml in cwd.
+    expect(
+      runCase({ initialDefault: "stable-x86_64-unknown-linux-gnu", initialRustcVer: "1.95.0" }),
+    ).toEqual({ finalDefault: "1.99.1", setCalls: ["1.99.1"] });
+    // Equal default (1.99.1) is preserved without rewriting default.
+    expect(
+      runCase({ initialDefault: "1.99.1-x86_64-unknown-linux-gnu", initialRustcVer: "1.99.1" }),
+    ).toEqual({ finalDefault: "1.99.1-x86_64-unknown-linux-gnu", setCalls: [] });
+    // Newer default (1.101.0) is preserved without rewriting default.
+    expect(
+      runCase({
+        initialDefault: "stable-x86_64-unknown-linux-gnu",
+        initialRustcVer: "1.101.0",
+        components: ["clippy", "rustfmt"],
+      }),
+    ).toEqual({ finalDefault: "stable-x86_64-unknown-linux-gnu", setCalls: [] });
+    // Missing default is set to pinned release.
+    expect(runCase({ initialDefault: null, initialRustcVer: null })).toEqual({
+      finalDefault: "1.99.1",
+      setCalls: ["1.99.1"],
+    });
+    // Broken/uninstalled default or missing/lagging cargo is upgraded.
+    expect(runCase({ initialDefault: "broken-toolchain", initialRustcVer: null })).toEqual({
+      finalDefault: "1.99.1",
+      setCalls: ["1.99.1"],
+    });
+    expect(
+      runCase({
+        initialDefault: "custom-toolchain",
+        initialRustcVer: "1.101.0",
+        initialCargoVer: "1.95.0",
+      }),
+    ).toEqual({ finalDefault: "1.99.1", setCalls: ["1.99.1"] });
+    // Nightly prereleases: newer preserved, older upgraded; 2-part non-semver falls back safely.
+    expect(
+      runCase({
+        initialDefault: "nightly-x86_64-unknown-linux-gnu",
+        initialRustcVer: "1.103.0-nightly",
+      }),
+    ).toEqual({ finalDefault: "nightly-x86_64-unknown-linux-gnu", setCalls: [] });
+    expect(
+      runCase({
+        initialDefault: "nightly-x86_64-unknown-linux-gnu",
+        initialRustcVer: "1.95.0-nightly",
+      }),
+    ).toEqual({ finalDefault: "1.99.1", setCalls: ["1.99.1"] });
+    expect(runCase({ initialDefault: "weird-toolchain", initialRustcVer: "1.99" })).toEqual({
+      finalDefault: "1.99.1",
+      setCalls: ["1.99.1"],
+    });
   });
 });
