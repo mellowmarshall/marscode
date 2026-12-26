@@ -115,6 +115,12 @@ export const SEAM_GROUPS: ReadonlyArray<SeamGroup> = [
     ],
   },
   {
+    label: "apps/mobile-nitro",
+    cwd: "apps/mobile-nitro",
+    args: [],
+    files: ["src/features/thread/serverApprovalQueue.test.ts"],
+  },
+  {
     label: "apps/web unit",
     cwd: "apps/web",
     args: ["--project", "unit"],

@@ -1,5 +1,6 @@
 packages:
   - apps/*
+  - apps/mobile-nitro/Modules/*
   - evals
   - infra/*
   - oxlint-plugin-t3code
@@ -350,6 +351,16 @@ patchedDependencies:
   # knip --cache reuses a config file's result while the config is unchanged, even after a file it
   # imports changes, so warm runs report stale setup files. Config files are loaded on every run.
   knip@6.53.0: patches/knip@6.53.0.patch
+  # clerk-ios needs iOS 17, and the generated app package must not declare a lower floor than its modules.
+  nitro-ui-cli@0.6.1: patches/nitro-ui-cli@0.6.1.patch
+  nitro-ui-renderer@0.6.1: patches/nitro-ui-renderer@0.6.1.patch
+  nitro-ui-navigation@0.6.1: patches/nitro-ui-navigation@0.6.1.patch
+  # Dev bundles carried each font as a decimal byte array; the 2.6 MB mono font alone made Hermes run
+  # an Android emulator out of memory compiling it.
+  nitro-ui-bundler@0.6.1: patches/nitro-ui-bundler@0.6.1.patch
+  # Its warning pill's window took the status bar, keeping the iPhone Duo's clock in the rail over sheets.
+  nitro-ui-dev@0.6.1: patches/nitro-ui-dev@0.6.1.patch
+  nitro-ui-runtime@0.6.1: patches/nitro-ui-runtime@0.6.1.patch
   # The SDK spawns the CLI itself. The hook reports that process, so an agent scope can hold and reap it.
   "@microsoft/copilot-sdk@2.0.16": patches/@microsoft__copilot-sdk@2.0.16.patch
   # Small compressed messages skip libuv's thread pool, so slow file reads no longer hold up
@@ -381,6 +392,8 @@ permissions:
   drizzle-kit:
     skills: false
   expo-sqlite:
+    skills: false
+  nitro-ui-cli:
     skills: false
 
 # @cursor/sdk finds its platform package (sandbox helper, rg, tree-sitter) by
@@ -451,5 +464,23 @@ minimumReleaseAgeExclude:
   - gt-react@12.0.0
   - gt-remark@12.0.0
   - gt@12.0.0
+  - nitro-hermes@0.6.1
+  - nitro-hermes-darwin-arm64@0.0.0-g563b73fc868409b3b59ca77278b9fad963e507aa.bd8fa4c217e528a82
+  - nitro-hermes-darwin-x64@0.0.0-g563b73fc868409b3b59ca77278b9fad963e507aa.bd8fa4c217e528a82
+  - nitro-hermes-linux-x64@0.0.0-g563b73fc868409b3b59ca77278b9fad963e507aa.bd8fa4c217e528a82
+  - nitro-hermes-windows64@0.0.0-g563b73fc868409b3b59ca77278b9fad963e507aa.bd8fa4c217e528a82
+  - nitro-mmkv@0.6.1
+  - nitro-networking@0.6.1
+  - nitro-ui-bundler@0.6.1
+  - nitro-ui-cli@0.6.1
+  - nitro-ui-core@0.6.1
+  - nitro-ui-dev@0.6.1
+  - nitro-ui-glass@0.6.1
+  - nitro-ui-harness@0.6.1
+  - nitro-ui-layout@0.6.1
+  - nitro-ui-layout-starlight@0.6.1
+  - nitro-ui-navigation@0.6.1
+  - nitro-ui-renderer@0.6.1
+  - nitro-ui-runtime@0.6.1
   - knip@6.53.0
   - agent-device@0.22.0

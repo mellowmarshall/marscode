@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge Android APK + self-hosted signed OTA runner runs without Effect/node_modules.
+// oxlint-disable effecttsgo/node-builtin-import -- Standalone post-merge Nitro Android signed APK runner runs without Effect/node_modules.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -13,29 +13,27 @@ import {
   publishMobileAndroidApk,
   readPublishedMobileManifest,
   verifySignedReleaseApk,
-  withAndroidGradleCache,
 } from "./marscode-sync-mobile-android-apk.ts";
-import {
-  mobileAndroidFeedDir,
-  mobileAndroidOtaUrl,
-  type MobileAndroidConfig,
-  type MobileAndroidRecord,
+import type {
+  MobileAndroidConfig,
+  MobileAndroidRecord,
 } from "./marscode-sync-mobile-android-config.ts";
-import {
-  parseExpoConfigJson,
-  publishMobileAndroidOta,
-} from "./marscode-sync-mobile-android-ota.ts";
+import { mobileAndroidFeedDir } from "./marscode-sync-mobile-android-config.ts";
 import type { TargetDecision } from "./marscode-sync-plan.ts";
 import { compareNightlyVersions } from "./marscode-sync-update-feed.ts";
 
-const STRIPPED_HOST_ENV_KEYS = [
-  "T3CODE_MOBILE_VERSION",
-  "T3CODE_MOBILE_ANDROID_VERSION_CODE",
-  "MOBILE_VERSION_POLICY",
-  "T3CODE_MOBILE_UPDATES_ENABLED",
-  "EXPO_UPDATES_FINGERPRINT_OVERRIDE",
-  "EXPO_UPDATES_WORKFLOW_OVERRIDE",
-  "T3CODE_IOS_PERSONAL_TEAM",
+const NITRO_KEYSTORE_KEYS = [
+  "NITRO_ANDROID_KEYSTORE_PATH",
+  "NITRO_ANDROID_KEYSTORE_PASSWORD",
+  "NITRO_ANDROID_KEY_ALIAS",
+  "NITRO_ANDROID_KEY_PASSWORD",
+] as const;
+
+const KEYSTORE_ENV_MAP = [
+  ["T3CODE_ANDROID_KEYSTORE_PATH", "NITRO_ANDROID_KEYSTORE_PATH"],
+  ["T3CODE_ANDROID_KEYSTORE_PASSWORD", "NITRO_ANDROID_KEYSTORE_PASSWORD"],
+  ["T3CODE_ANDROID_KEY_ALIAS", "NITRO_ANDROID_KEY_ALIAS"],
+  ["T3CODE_ANDROID_KEY_PASSWORD", "NITRO_ANDROID_KEY_PASSWORD"],
 ] as const;
 
 function newerNightlyVersion(
@@ -48,24 +46,36 @@ function newerNightlyVersion(
 }
 
 export function parseFingerprintOutput(stdout: string): string {
-  const start = stdout.indexOf("{");
-  if (start === -1) {
-    throw new Error("marscode-sync: fingerprint:generate produced no JSON output");
+  const trimmed = stdout.trim();
+  if (/^[a-f0-9]{16,128}$/i.test(trimmed)) {
+    return trimmed.toLowerCase();
   }
-  const parsed = JSON.parse(stdout.slice(start)) as { readonly hash?: unknown };
-  if (typeof parsed.hash !== "string" || !/^[a-f0-9]{16,128}$/i.test(parsed.hash.trim())) {
-    throw new Error("marscode-sync: fingerprint:generate returned an invalid hash");
+  const start = trimmed.indexOf("{");
+  if (start !== -1) {
+    const parsed = JSON.parse(trimmed.slice(start)) as { readonly hash?: unknown };
+    if (typeof parsed.hash === "string" && /^[a-f0-9]{16,128}$/i.test(parsed.hash.trim())) {
+      return parsed.hash.trim().toLowerCase();
+    }
   }
-  return parsed.hash.trim();
+  throw new Error("marscode-sync: native-fingerprint returned an invalid hash");
+}
+
+function findCmakeBinDirs(androidSdkDir: string): string[] {
+  const cmakeDir = NodePath.join(androidSdkDir, "cmake");
+  if (!NodeFS.existsSync(cmakeDir)) return [];
+  return NodeFS.readdirSync(cmakeDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .toSorted((left, right) => right.localeCompare(left, undefined, { numeric: true }))
+    .map((version) => NodePath.join(cmakeDir, version, "bin"))
+    .filter((binDir) => NodeFS.existsSync(binDir));
 }
 
 export function buildMobileAndroidEnv(
   baseEnv: Readonly<Record<string, string | undefined>>,
-  updateFeed: UpdateFeedConfig,
+  _updateFeed: UpdateFeedConfig,
   config: MobileAndroidConfig,
   options: {
-    readonly version?: string | undefined;
-    readonly versionCode?: number | undefined;
     readonly keystoreEnv?: Readonly<Record<string, string>> | undefined;
   } = {},
 ): Record<string, string> {
@@ -76,51 +86,35 @@ export function buildMobileAndroidEnv(
   for (const key of KEYSTORE_REQUIRED_KEYS) {
     delete env[key];
   }
-  for (const key of STRIPPED_HOST_ENV_KEYS) {
+  for (const key of NITRO_KEYSTORE_KEYS) {
     delete env[key];
   }
-  env.APP_VARIANT = "production";
-  env.T3CODE_MOBILE_UPDATES_ENABLED = "1";
-  env.EXPO_NO_GIT_STATUS = "1";
-  env.EXPO_NO_TYPESCRIPT_SETUP = "1";
   env.ANDROID_HOME = config.androidSdkDir;
   env.ANDROID_SDK_ROOT = config.androidSdkDir;
   env.JAVA_HOME = config.javaHome;
-  env.T3CODE_MOBILE_APP_NAME = config.appName;
-  env.T3CODE_MOBILE_SLUG = config.slug;
-  env.T3CODE_MOBILE_SCHEME = config.scheme;
-  env.T3CODE_MOBILE_ANDROID_PACKAGE = config.androidPackage;
-  env.T3CODE_MOBILE_UPDATES_URL = mobileAndroidOtaUrl(updateFeed, config);
-  env.T3CODE_MOBILE_UPDATES_CHANNEL = config.channel;
-  env.T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE = config.codeSigningCertificate;
-  env.T3CODE_MOBILE_CODE_SIGNING_KEY_ID = config.codeSigningKeyId;
   const nodeOptions = env.NODE_OPTIONS?.trim() ?? "";
   if (!nodeOptions.includes("--dns-result-order=")) {
     env.NODE_OPTIONS = nodeOptions
       ? `${nodeOptions} --dns-result-order=ipv4first`
       : "--dns-result-order=ipv4first";
   }
-  if (options.version !== undefined) {
-    env.T3CODE_MOBILE_VERSION = options.version;
-  }
-  if (options.versionCode !== undefined) {
-    env.T3CODE_MOBILE_ANDROID_VERSION_CODE = String(options.versionCode);
-  }
   if (options.keystoreEnv) {
-    for (const key of KEYSTORE_REQUIRED_KEYS) {
-      const value = options.keystoreEnv[key];
-      if (value) env[key] = value;
+    for (const [sourceKey, targetKey] of KEYSTORE_ENV_MAP) {
+      const value = options.keystoreEnv[sourceKey];
+      if (value) env[targetKey] = value;
     }
   }
   env.PATH = prependPathDirs(env.PATH, [
     NodePath.join(config.javaHome, "bin"),
     NodePath.join(config.androidSdkDir, "platform-tools"),
+    ...findCmakeBinDirs(config.androidSdkDir),
   ]);
   return env;
 }
 
 function readMobileBaseVersion(worktree: string): string {
   const appConfigPath = NodePath.join(worktree, "apps", "mobile", "app.config.ts");
+  if (!NodeFS.existsSync(appConfigPath)) return "2.3.0";
   const raw = NodeFS.readFileSync(appConfigPath, "utf8");
   const match = /^ {2}version: repoEnv\.T3CODE_MOBILE_VERSION \?\? "([^"]+)"/m.exec(raw);
   return match?.[1]?.trim() || "2.3.0";
@@ -140,177 +134,91 @@ export function runMobileAndroidSync(input: {
   readonly runner: CommandRunner;
 }): MobileAndroidRecord {
   const sha = assertValidSha(input.headSha);
-  const mobileDir = NodePath.join(input.worktree, "apps", "mobile");
+  const mobileDir = NodePath.join(input.worktree, "apps", "mobile-nitro");
+  const androidDir = NodePath.join(mobileDir, "android");
   const baseEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config);
 
-  const fpRes = input.runner.runCmd(
-    "vp",
-    ["exec", "fingerprint", "fingerprint:generate", "--platform", "android"],
-    { cwd: mobileDir, env: baseEnv },
-  );
+  const fpRes = input.runner.runCmd("node", ["scripts/native-fingerprint.ts", "android"], {
+    cwd: mobileDir,
+    env: baseEnv,
+  });
   if (fpRes.status !== 0) {
     throw new Error(
-      `marscode-sync: fingerprint:generate failed (exit ${fpRes.status}): ${fpRes.stderr || fpRes.stdout}`,
+      `marscode-sync: native-fingerprint failed (exit ${fpRes.status}): ${fpRes.stderr || fpRes.stdout}`,
     );
   }
   const fingerprint = parseFingerprintOutput(fpRes.stdout);
 
   const feedDir = mobileAndroidFeedDir(input.updateFeed, input.config);
   const publishedManifest = readPublishedMobileManifest(feedDir);
-  const reusable =
-    publishedManifest &&
-    publishedManifest.fingerprint === fingerprint &&
-    NodeFS.existsSync(
-      NodePath.join(feedDir, `v${publishedManifest.version}`, publishedManifest.apkFile),
-    )
-      ? publishedManifest
-      : undefined;
+  const keystoreEnv = parseKeystoreEnvFile(input.config.keystoreEnvFile);
+  const version = assertValidVersion(
+    chooseFleetVersion({
+      desktopVersion: readMobileBaseVersion(input.worktree),
+      previousVersion: newerNightlyVersion(publishedManifest?.version, input.previous?.version),
+      date: input.date ?? utcDate(),
+      minSeq: input.date === undefined ? utcSecondsOfDay() : undefined,
+    }),
+  );
+  const versionCode =
+    Math.max(input.previous?.versionCode ?? 0, publishedManifest?.versionCode ?? 0) + 1;
+  const gradleEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config, {
+    keystoreEnv,
+  });
 
-  let version = reusable?.version ?? input.previous?.version ?? "";
-  let versionCode = reusable?.versionCode ?? input.previous?.versionCode ?? 0;
-  let apkFile = reusable?.apkFile ?? input.previous?.apkFile ?? "";
+  input.runner.runChecked("vp", ["run", "--filter", "@t3tools/mobile-nitro", "prepare:native"], {
+    cwd: input.worktree,
+    env: baseEnv,
+    inheritStdio: true,
+  });
+  input.runner.runChecked(
+    NodePath.join(androidDir, "gradlew"),
+    [
+      "--no-daemon",
+      ":app:assembleRelease",
+      `-PnitroApplicationId=${input.config.androidPackage}`,
+      `-PnitroAppName=${input.config.appName}`,
+      `-PnitroScheme=${input.config.scheme}`,
+      `-PnitroVersionCode=${versionCode}`,
+      `-PnitroVersionName=${version}`,
+      `-PnitroUIAbis=${input.config.abi}`,
+    ],
+    { cwd: androidDir, env: gradleEnv, inheritStdio: true },
+  );
 
-  if (input.force || !reusable) {
-    const keystoreEnv = parseKeystoreEnvFile(input.config.keystoreEnvFile);
-    version = assertValidVersion(
-      chooseFleetVersion({
-        desktopVersion: readMobileBaseVersion(input.worktree),
-        previousVersion: newerNightlyVersion(publishedManifest?.version, input.previous?.version),
-        date: input.date ?? utcDate(),
-        minSeq: input.date === undefined ? utcSecondsOfDay() : undefined,
-      }),
-    );
-    versionCode =
-      Math.max(input.previous?.versionCode ?? 0, publishedManifest?.versionCode ?? 0) + 1;
-    const prebuildEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config, {
-      version,
-      versionCode,
-    });
-    const gradleEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config, {
-      version,
-      versionCode,
-      keystoreEnv,
-    });
-    const androidDir = NodePath.join(mobileDir, "android");
-    const gradleCacheDir = NodePath.join(input.dataRoot, "mobile-android-gradle-cache");
-
-    withAndroidGradleCache(
-      mobileDir,
-      gradleCacheDir,
-      () => {
-        input.runner.runChecked(
-          "vp",
-          ["exec", "expo", "prebuild", "--clean", "--platform", "android", "--no-install"],
-          { cwd: mobileDir, env: prebuildEnv, inheritStdio: true },
-        );
-      },
-      () => {
-        input.runner.runChecked(
-          NodePath.join(androidDir, "gradlew"),
-          [
-            "--no-daemon",
-            "app:assembleRelease",
-            `-PreactNativeArchitectures=${input.config.abi}`,
-            "-x",
-            "lintVitalAnalyzeRelease",
-            "-x",
-            "lintVitalRelease",
-          ],
-          { cwd: androidDir, env: gradleEnv, inheritStdio: true },
-        );
-
-        const builtApk = NodePath.join(
-          androidDir,
-          "app",
-          "build",
-          "outputs",
-          "apk",
-          "release",
-          "app-release.apk",
-        );
-        if (!NodeFS.existsSync(builtApk)) {
-          throw new Error(`marscode-sync: expected signed release APK at ${builtApk}`);
-        }
-        verifySignedReleaseApk(builtApk, input.config.androidSdkDir, input.runner, baseEnv);
-
-        const published = publishMobileAndroidApk({
-          updateFeed: input.updateFeed,
-          config: input.config,
-          sourceApkPath: builtApk,
-          version,
-          versionCode,
-          sha,
-          fingerprint,
-        });
-        apkFile = published.apkFile;
-      },
-    );
-    input.log(
-      `marscode-sync: published signed Android APK ${version} (code ${versionCode}, fp ${fingerprint.slice(0, 10)}) -> ${input.updateFeed.url}/${input.config.apkSubdir}`,
-    );
-  } else {
-    input.log(
-      `marscode-sync: Android native fingerprint unchanged (${fingerprint.slice(0, 10)}); reusing APK ${version}`,
-    );
+  const builtApk = NodePath.join(
+    androidDir,
+    "app",
+    "build",
+    "outputs",
+    "apk",
+    "release",
+    "app-release.apk",
+  );
+  if (!NodeFS.existsSync(builtApk)) {
+    throw new Error(`marscode-sync: expected signed release APK at ${builtApk}`);
   }
+  verifySignedReleaseApk(builtApk, input.config.androidSdkDir, input.runner, baseEnv);
 
-  const otaEnv = buildMobileAndroidEnv(input.env, input.updateFeed, input.config, {
+  const published = publishMobileAndroidApk({
+    updateFeed: input.updateFeed,
+    config: input.config,
+    sourceApkPath: builtApk,
     version,
     versionCode,
+    sha,
+    fingerprint,
   });
-  const configRes = input.runner.runCmd(
-    "vp",
-    ["exec", "expo", "config", "--type", "public", "--json"],
-    {
-      cwd: mobileDir,
-      env: otaEnv,
-    },
+  input.log(
+    `marscode-sync: published signed Nitro Android APK ${version} (code ${versionCode}, fp ${fingerprint.slice(0, 10)}) -> ${input.updateFeed.url}/${input.config.apkSubdir}`,
   );
-  if (configRes.status !== 0) {
-    throw new Error(
-      `marscode-sync: expo config --type public --json failed (exit ${configRes.status}): ${configRes.stderr || configRes.stdout}`,
-    );
-  }
-  const expoClientConfig = parseExpoConfigJson(configRes.stdout);
-
-  const exportDir = NodePath.join(input.dataRoot, ".tmp", `mobile-ota-${process.pid}`);
-  NodeFS.rmSync(exportDir, { recursive: true, force: true });
-  NodeFS.mkdirSync(exportDir, { recursive: true });
-  let otaUpdateId: string;
-  try {
-    input.runner.runChecked(
-      "vp",
-      ["exec", "expo", "export", "--platform", "android", "--output-dir", exportDir],
-      { cwd: mobileDir, env: otaEnv, inheritStdio: true },
-    );
-    const ota = publishMobileAndroidOta({
-      updateFeed: input.updateFeed,
-      config: input.config,
-      exportDir,
-      fingerprint,
-      sha,
-      version,
-      expoClientConfig,
-      pinnedFingerprints: publishedManifest?.fingerprint
-        ? [publishedManifest.fingerprint]
-        : undefined,
-    });
-    otaUpdateId = ota.updateId;
-    input.log(
-      `marscode-sync: published self-hosted signed Android OTA ${ota.updateId} at ${sha.slice(0, 10)} (fp ${fingerprint.slice(0, 10)}, ${ota.assetCount} assets) -> ${ota.otaUrl}`,
-    );
-  } finally {
-    NodeFS.rmSync(exportDir, { recursive: true, force: true });
-  }
 
   return {
     sha,
     version,
     versionCode,
     fingerprint,
-    apkFile,
-    otaSha: sha,
-    otaUpdateId,
+    apkFile: published.apkFile,
   };
 }
 

@@ -116,7 +116,7 @@ const APP_IMAGE_EXACT_FILES = new Set([
   "scripts/update-release-package-versions.ts",
 ]);
 
-const APP_IMAGE_EXCLUDED_PREFIXES = ["apps/marketing/", "apps/mobile/"];
+const APP_IMAGE_EXCLUDED_PREFIXES = ["apps/marketing/", "apps/mobile/", "apps/mobile-nitro/"];
 
 const APP_IMAGE_INCLUDED_PREFIXES = ["apps/", "packages/", "native/", "assets/", "packaging/"];
 

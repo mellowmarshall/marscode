@@ -5,7 +5,7 @@ import type { M } from "gt-i18n";
 type IssueKeyFields = Pick<IssueDetail, "scope" | "displayKey">;
 
 /** A team key already includes its scope, while an issue number needs its repository. */
-function issueKeyIncludesScope({ scope, displayKey }: IssueKeyFields) {
+export function issueKeyIncludesScope({ scope, displayKey }: IssueKeyFields) {
   return displayKey.startsWith(`${scope}-`);
 }
 

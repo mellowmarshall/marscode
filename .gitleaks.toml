@@ -35,6 +35,13 @@ paths = ["^apps/server/src/devtools/jobs/Jobs\\.test\\.ts$"]
 regexTarget = "match"
 regexes = ["^HF_TOKEN=hf_1234567890abcdefgh\\b"]
 
+[[rules.allowlists]]
+description = "Upstream public T3 Connect Clerk publishable key (not a secret)"
+condition = "AND"
+paths = ["^apps/mobile-nitro/src/cloud/config\\.ts$"]
+regexTarget = "match"
+regexes = ["^CLERK_PUBLISHABLE_KEY\\s*=\\s*\"pk_live_Y2xlcmsudDMuY29kZXMk\"$"]
+
 [[rules]]
 id = "curl-auth-user"
 [[rules.allowlists]]
