@@ -7,13 +7,8 @@ import * as NodePath from "node:path";
 
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import {
-  OTA_CURRENT_FILENAME,
-  OTA_RUNTIMES_DIR,
-  readPublishedOtaEnvelope,
-  verifyExpoManifestSignature,
-} from "./marscode-mobile-ota-protocol.ts";
-import { SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
+import { OTA_FINGERPRINT_PATTERN } from "./marscode-mobile-ota-protocol.ts";
+import { SYNC_BINARY_TARGETS, matchesAppImageSource } from "./marscode-sync-catalog.ts";
 import { parseCliArgs } from "./marscode-sync-cli.ts";
 import { parseFleetDeployConfig, type UpdateFeedConfig } from "./marscode-sync-fleet-config.ts";
 import { loadFleetDeployForSync, type CommandRunner } from "./marscode-sync-fleet.ts";
@@ -28,8 +23,6 @@ import {
   MOBILE_ANDROID_TARGET_ID,
   mobileAndroidFeedDir,
   mobileAndroidManifestExists,
-  mobileAndroidOtaDir,
-  mobileAndroidOtaUrl,
   type MobileAndroidConfig,
 } from "./marscode-sync-mobile-android-config.ts";
 import {
@@ -91,7 +84,6 @@ function generateTestCodeSigningPair(dir: string): {
 
 const ALL_BINS = new Set(SYNC_BINARY_TARGETS.map((target) => target.binName));
 const SAMPLE_FP_A = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
-const SAMPLE_FP_B = "f0e1d2c3b4a5968778695a4b3c2d1e0f87654321";
 
 function sampleRawMobileAndroid(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -173,28 +165,6 @@ function makeFixtureEnv(baseDir: string): {
     keepReleases: 2,
   };
   return { updateFeed, config, worktree, dataRoot };
-}
-
-function writeFakeExpoExport(exportDir: string, bundleText: string): void {
-  const bundleRel = "_expo/static/js/android/index-test.hbc";
-  const assetRel = "assets/af8f5aa56d2068837ea042cad454d96f";
-  NodeFS.mkdirSync(NodePath.join(exportDir, "_expo/static/js/android"), { recursive: true });
-  NodeFS.mkdirSync(NodePath.join(exportDir, "assets"), { recursive: true });
-  NodeFS.writeFileSync(NodePath.join(exportDir, bundleRel), bundleText);
-  NodeFS.writeFileSync(NodePath.join(exportDir, assetRel), "<vector />");
-  NodeFS.writeFileSync(
-    NodePath.join(exportDir, "metadata.json"),
-    JSON.stringify({
-      version: 0,
-      bundler: "metro",
-      fileMetadata: {
-        android: {
-          bundle: bundleRel,
-          assets: [{ path: assetRel, ext: "xml" }],
-        },
-      },
-    }),
-  );
 }
 
 describe("fleet-deploy.json mobileAndroid config", () => {
@@ -485,55 +455,28 @@ describe("mobileAndroid sync planning and state watermarks", () => {
   });
 });
 
-describe("runMobileAndroidSync APK publishing, signing checks, and self-hosted signed OTA", () => {
-  it("builds, verifies, publishes signed APK + self-hosted OTA on fingerprint change, isolates secrets, and reuses APK on JS-only changes", () => {
+describe("runMobileAndroidSync Nitro APK publishing, signing checks, and secret isolation", () => {
+  it("builds, verifies, and publishes a signed Nitro APK with mapped secrets and rising versionCode", () => {
     const root = makeTempDir("marscode-mobile-run-");
     const { updateFeed, config, worktree, dataRoot } = makeFixtureEnv(root);
+    NodeFS.mkdirSync(NodePath.join(worktree, "apps", "mobile-nitro", "android"), {
+      recursive: true,
+    });
     expect(checkMobileAndroidHost(config)).toEqual({ eligible: true });
+    expect(OTA_FINGERPRINT_PATTERN.test(SAMPLE_FP_A)).toBe(true);
 
-    let activeFingerprint = SAMPLE_FP_A;
-    let exportGeneration = 0;
     const calls: Array<{
       readonly cmd: string;
       readonly args: ReadonlyArray<string>;
       readonly env?: Readonly<Record<string, string | undefined>> | undefined;
-      readonly androidDirPresent: boolean;
     }> = [];
-    const apkBytes = Buffer.from("signed-release-apk-bytes-v1");
+    const apkBytes = Buffer.from("signed-nitro-release-apk-v1");
 
     const runner: CommandRunner = {
       runCmd: (cmd, args, options) => {
-        const androidDir = NodePath.join(worktree, "apps", "mobile", "android");
-        calls.push({
-          cmd,
-          args,
-          env: options.env,
-          androidDirPresent: NodeFS.existsSync(androidDir),
-        });
-        if (cmd === "vp" && args[1] === "fingerprint") {
-          return {
-            status: 0,
-            stdout: JSON.stringify({ hash: activeFingerprint, sources: [] }),
-            stderr: "",
-          };
-        }
-        if (cmd === "vp" && args[1] === "expo" && args[2] === "config") {
-          return {
-            status: 0,
-            stdout: JSON.stringify({
-              name: config.appName,
-              slug: config.slug,
-              scheme: config.scheme,
-              version: options.env?.T3CODE_MOBILE_VERSION ?? "2.3.0",
-              sdkVersion: "58.0.0",
-              updates: {
-                enabled: true,
-                codeSigningCertificate: "/local/should-be-stripped/cert.pem",
-              },
-              extra: { appVariant: "production" },
-            }),
-            stderr: "",
-          };
+        calls.push({ cmd, args, env: options.env });
+        if (cmd === "node" && args[0] === "scripts/native-fingerprint.ts") {
+          return { status: 0, stdout: `${SAMPLE_FP_A}\n`, stderr: "" };
         }
         if (cmd.endsWith("apksigner")) {
           return {
@@ -549,20 +492,12 @@ describe("runMobileAndroidSync APK publishing, signing checks, and self-hosted s
         throw new Error(`unexpected runCmd: ${cmd} ${args.join(" ")}`);
       },
       runChecked: (cmd, args, options) => {
-        const androidDir = NodePath.join(worktree, "apps", "mobile", "android");
-        calls.push({
-          cmd,
-          args,
-          env: options.env,
-          androidDirPresent: NodeFS.existsSync(androidDir),
-        });
-        if (cmd === "vp" && args[1] === "expo" && args[2] === "prebuild") {
-          NodeFS.mkdirSync(NodePath.join(androidDir, "app"), { recursive: true });
+        const androidDir = NodePath.join(worktree, "apps", "mobile-nitro", "android");
+        calls.push({ cmd, args, env: options.env });
+        if (cmd === "vp" && args[0] === "run" && args[3] === "prepare:native") {
           return "";
         }
         if (cmd.endsWith("gradlew")) {
-          NodeFS.mkdirSync(NodePath.join(androidDir, ".gradle"), { recursive: true });
-          NodeFS.writeFileSync(NodePath.join(androidDir, ".gradle", "cache.bin"), "warm");
           const outApk = NodePath.join(
             androidDir,
             "app",
@@ -574,13 +509,6 @@ describe("runMobileAndroidSync APK publishing, signing checks, and self-hosted s
           );
           NodeFS.mkdirSync(NodePath.dirname(outApk), { recursive: true });
           NodeFS.writeFileSync(outApk, apkBytes);
-          return "";
-        }
-        if (cmd === "vp" && args[1] === "expo" && args[2] === "export") {
-          const outIdx = args.indexOf("--output-dir");
-          const outDir = args[outIdx + 1]!;
-          exportGeneration += 1;
-          writeFakeExpoExport(outDir, `hermes-bundle-gen-${exportGeneration}`);
           return "";
         }
         throw new Error(`unexpected runChecked: ${cmd} ${args.join(" ")}`);
@@ -598,21 +526,22 @@ describe("runMobileAndroidSync APK publishing, signing checks, and self-hosted s
       env: {
         PATH: "/usr/bin",
         T3CODE_ANDROID_KEYSTORE_PASSWORD: "must-be-stripped",
+        NITRO_ANDROID_KEYSTORE_PASSWORD: "must-also-be-stripped",
       },
       log: (msg) => logs.push(msg),
       date: "20261211",
       runner,
     });
 
-    expect(first.version).toBe("2.3.1-nightly.20261211.1");
-    expect(first.versionCode).toBe(1);
-    expect(first.fingerprint).toBe(SAMPLE_FP_A);
-    expect(first.apkFile).toBe("MarsCode-2.3.1-nightly.20261211.1-arm64-v8a.apk");
-    expect(first.otaSha).toBe("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    expect(first.otaUpdateId).toBeTruthy();
+    expect(first).toEqual({
+      sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      version: "2.3.1-nightly.20261211.1",
+      versionCode: 1,
+      fingerprint: SAMPLE_FP_A,
+      apkFile: "MarsCode-2.3.1-nightly.20261211.1-arm64-v8a.apk",
+    });
 
     const feedDir = mobileAndroidFeedDir(updateFeed, config);
-    const otaDir = mobileAndroidOtaDir(updateFeed, config);
     expect(mobileAndroidManifestExists(updateFeed, config)).toBe(true);
 
     const manifest = JSON.parse(
@@ -635,38 +564,28 @@ describe("runMobileAndroidSync APK publishing, signing checks, and self-hosted s
       'href="v2.3.1-nightly.20261211.1/MarsCode-2.3.1-nightly.20261211.1-arm64-v8a.apk"',
     );
 
-    const envelope = readPublishedOtaEnvelope(
-      NodePath.join(otaDir, OTA_RUNTIMES_DIR, SAMPLE_FP_A, OTA_CURRENT_FILENAME),
-    );
-    expect(envelope?.id).toBe(first.otaUpdateId);
-    expect(envelope?.channel).toBe("production");
-    const certPem = NodeFS.readFileSync(config.codeSigningCertificate, "utf8");
-    verifyExpoManifestSignature(
-      Buffer.from(envelope!.manifestBody, "utf8"),
-      envelope!.signatureHeader,
-      certPem,
-      "main",
-    );
-
     const gradleCall = calls.find((entry) => entry.cmd.endsWith("gradlew"))!;
     expect(gradleCall.args).toEqual([
       "--no-daemon",
-      "app:assembleRelease",
-      "-PreactNativeArchitectures=arm64-v8a",
-      "-x",
-      "lintVitalAnalyzeRelease",
-      "-x",
-      "lintVitalRelease",
+      ":app:assembleRelease",
+      "-PnitroApplicationId=com.marscode.mobile",
+      "-PnitroAppName=MarsCode",
+      "-PnitroScheme=marscode",
+      "-PnitroVersionCode=1",
+      "-PnitroVersionName=2.3.1-nightly.20261211.1",
+      "-PnitroUIAbis=arm64-v8a",
     ]);
-    expect(gradleCall.env?.T3CODE_ANDROID_KEYSTORE_PASSWORD).toBe("store-pass-value");
-    expect(gradleCall.env?.T3CODE_MOBILE_UPDATES_URL).toBe(mobileAndroidOtaUrl(updateFeed, config));
+    expect(gradleCall.env?.NITRO_ANDROID_KEYSTORE_PASSWORD).toBe("store-pass-value");
+    expect(gradleCall.env?.NITRO_ANDROID_KEY_ALIAS).toBe("marscode-release");
+    expect(gradleCall.env?.NITRO_ANDROID_KEY_PASSWORD).toBe("key-pass-value");
+    expect(gradleCall.env?.T3CODE_ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
 
-    const exportCall = calls.find(
-      (entry) => entry.cmd === "vp" && entry.args[1] === "expo" && entry.args[2] === "export",
+    const prepareCall = calls.find(
+      (entry) =>
+        entry.cmd === "vp" && entry.args[0] === "run" && entry.args[3] === "prepare:native",
     )!;
-    expect(exportCall.androidDirPresent).toBe(false);
-    expect(exportCall.env?.T3CODE_ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
-    expect(calls.some((entry) => entry.cmd === "npx")).toBe(false);
+    expect(prepareCall.env?.NITRO_ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
+    expect(prepareCall.env?.T3CODE_ANDROID_KEYSTORE_PASSWORD).toBeUndefined();
 
     calls.length = 0;
     const second = runMobileAndroidSync({
@@ -682,63 +601,32 @@ describe("runMobileAndroidSync APK publishing, signing checks, and self-hosted s
       date: "20261211",
       runner,
     });
+    expect(second.version).toBe("2.3.1-nightly.20261211.2");
+    expect(second.versionCode).toBe(2);
 
-    expect(second.version).toBe(first.version);
-    expect(second.versionCode).toBe(1);
-    expect(second.fingerprint).toBe(SAMPLE_FP_A);
-    expect(second.apkFile).toBe(first.apkFile);
-    expect(second.otaSha).toBe("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    expect(second.otaUpdateId).not.toBe(first.otaUpdateId);
-    expect(calls.map((entry) => entry.args.slice(0, 3))).toEqual([
-      ["exec", "fingerprint", "fingerprint:generate"],
-      ["exec", "expo", "config"],
-      ["exec", "expo", "export"],
-    ]);
-
-    activeFingerprint = SAMPLE_FP_B;
-    calls.length = 0;
     const third = runMobileAndroidSync({
       updateFeed,
       config,
       worktree,
       dataRoot,
       headSha: "cccccccccccccccccccccccccccccccccccccccc",
-      previous: undefined,
-      force: false,
-      env: { PATH: "/usr/bin" },
-      log: (msg) => logs.push(msg),
-      date: "20261211",
-      runner,
-    });
-    expect(third.version).toBe("2.3.1-nightly.20261211.2");
-    expect(third.versionCode).toBe(2);
-    expect(third.fingerprint).toBe(SAMPLE_FP_B);
-
-    const fourth = runMobileAndroidSync({
-      updateFeed,
-      config,
-      worktree,
-      dataRoot,
-      headSha: "dddddddddddddddddddddddddddddddddddddddd",
-      previous: third,
+      previous: second,
       force: true,
       env: { PATH: "/usr/bin" },
       log: (msg) => logs.push(msg),
       date: "20261211",
       runner,
     });
-    expect(fourth.version).toBe("2.3.1-nightly.20261211.3");
-    expect(fourth.versionCode).toBe(3);
+    expect(third.version).toBe("2.3.1-nightly.20261211.3");
+    expect(third.versionCode).toBe(3);
 
     const versionDirs = NodeFS.readdirSync(feedDir)
       .filter((name) => name.startsWith("v"))
       .toSorted();
     expect(versionDirs).toEqual(["v2.3.1-nightly.20261211.2", "v2.3.1-nightly.20261211.3"]);
 
-    const envelopePath = NodePath.join(otaDir, OTA_RUNTIMES_DIR, SAMPLE_FP_B, OTA_CURRENT_FILENAME);
-    NodeFS.writeFileSync(envelopePath, "{not-json");
-    expect(mobileAndroidManifestExists(updateFeed, config)).toBe(false);
-    NodeFS.rmSync(envelopePath, { force: true });
+    const apkPath = NodePath.join(feedDir, `v${third.version}`, third.apkFile);
+    NodeFS.rmSync(apkPath, { force: true });
     expect(mobileAndroidManifestExists(updateFeed, config)).toBe(false);
 
     const failingRunner: CommandRunner = {
@@ -785,7 +673,7 @@ describe("runMobileAndroidSync APK publishing, signing checks, and self-hosted s
         runner: failingRunner,
         onSynced: () => {},
       }),
-    ).toThrow(/fingerprint:generate failed/);
+    ).toThrow(/native-fingerprint failed/);
   });
 
   it("refuses debug-signed or unverified APKs, accepts build-tools 37 apksigner output, and validates keystore and host env isolation", () => {
@@ -846,33 +734,28 @@ describe("runMobileAndroidSync APK publishing, signing checks, and self-hosted s
     );
     expect(() => parseKeystoreEnvFile(missingFileKeystore)).toThrow(/does not exist/);
 
+    expect(parseFingerprintOutput(`${SAMPLE_FP_A}\n`)).toBe(SAMPLE_FP_A);
     expect(parseFingerprintOutput(`warning\n{"hash":"${SAMPLE_FP_A}"}\n`)).toBe(SAMPLE_FP_A);
-    expect(() => parseFingerprintOutput("no json here")).toThrow(/no JSON output/);
+    expect(() => parseFingerprintOutput("no hash here")).toThrow(/invalid hash/);
     expect(() => parseFingerprintOutput('{"hash":"short"}')).toThrow(/invalid hash/);
 
     const env = buildMobileAndroidEnv(
       {
         PATH: "/usr/bin",
         T3CODE_ANDROID_KEY_PASSWORD: "old",
-        MOBILE_VERSION_POLICY: "appVersion",
-        T3CODE_MOBILE_UPDATES_ENABLED: "0",
-        EXPO_UPDATES_FINGERPRINT_OVERRIDE: "override",
-        EXPO_UPDATES_WORKFLOW_OVERRIDE: "generic",
-        T3CODE_IOS_PERSONAL_TEAM: "1",
+        NITRO_ANDROID_KEY_PASSWORD: "old-nitro",
       },
       updateFeed,
       config,
     );
     expect(env.T3CODE_ANDROID_KEY_PASSWORD).toBeUndefined();
-    expect(env.MOBILE_VERSION_POLICY).toBeUndefined();
-    expect(env.EXPO_UPDATES_FINGERPRINT_OVERRIDE).toBeUndefined();
-    expect(env.EXPO_UPDATES_WORKFLOW_OVERRIDE).toBeUndefined();
-    expect(env.T3CODE_IOS_PERSONAL_TEAM).toBeUndefined();
-    expect(env.T3CODE_MOBILE_UPDATES_ENABLED).toBe("1");
-    expect(env.T3CODE_MOBILE_UPDATES_URL).toBe("https://updates.example.test:8444/mobile/ota");
-    expect(env.T3CODE_MOBILE_UPDATES_CHANNEL).toBe("production");
+    expect(env.NITRO_ANDROID_KEY_PASSWORD).toBeUndefined();
+    expect(env.ANDROID_HOME).toBe(config.androidSdkDir);
+    expect(env.JAVA_HOME).toBe(config.javaHome);
     expect(env.NODE_OPTIONS).toContain("--dns-result-order=ipv4first");
 
+    expect(matchesMobileAndroidSource("apps/mobile-nitro/src/App.tsx")).toBe(true);
+    expect(matchesAppImageSource("apps/mobile-nitro/src/App.tsx")).toBe(false);
     expect(matchesMobileAndroidSource("native/libghostty-vt/src/term.zig")).toBe(true);
     expect(matchesMobileAndroidSource("native/apple-speech/AppleSpeechEngine.swift")).toBe(true);
     expect(matchesMobileAndroidSource("third-party-licenses.config.json")).toBe(true);

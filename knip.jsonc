@@ -141,6 +141,10 @@
       // The build task in vite.config.ts depends on @t3tools/docs#build and copies its output.
       "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
     },
+    "apps/mobile-nitro": {
+      // Nitro UI loads the bundler plugin by its path in app.json.
+      "ignore": ["bundler/stripImportMetaEnv.ts"],
+    },
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
@@ -191,26 +195,12 @@
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
     },
-    "packages/client-runtime": {
-      "includeEntryExports": true,
-      // Upstream layout and usage-access exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
-      "ignoreIssues": {
-        "src/pullRequestMarkdown.ts": ["exports"],
-        "src/state/threadListLayout.ts": ["exports"],
-        "src/state/usageAccess.ts": ["exports"],
-      },
-    },
     "packages/shared": {
       "includeEntryExports": true,
       // The HTML render generator bundles these entries by path.
       "entry": [
         "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage,selection}.js!",
       ],
-      // Upstream markdown helper exports consumed only by omitted apps/mobile-nitro; retained to avoid upstream merge conflicts.
-      "ignoreIssues": {
-        "src/markdownLinks.ts": ["exports"],
-        "src/markdownProseFileLinks.ts": ["exports"],
-      },
     },
     "packages/effect-acp": {
       "includeEntryExports": true,

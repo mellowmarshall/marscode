@@ -2,12 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import {
-  OTA_CURRENT_FILENAME,
-  OTA_FINGERPRINT_PATTERN,
-  OTA_RUNTIMES_DIR,
-  readPublishedOtaEnvelope,
-} from "./marscode-mobile-ota-protocol.ts";
+import { OTA_FINGERPRINT_PATTERN } from "./marscode-mobile-ota-protocol.ts";
 import type { UpdateFeedConfig } from "./marscode-sync-fleet-config.ts";
 import type { DesktopHostStatus, SyncState, TargetDecision } from "./marscode-sync-plan.ts";
 
@@ -41,6 +36,7 @@ const MOBILE_ANDROID_EXACT_FILES = new Set([
 ]);
 
 const MOBILE_ANDROID_PREFIXES = [
+  "apps/mobile-nitro/",
   "apps/mobile/",
   "packages/client-runtime/",
   "packages/contracts/",
@@ -279,34 +275,27 @@ export function mobileAndroidManifestExists(
   config: MobileAndroidConfig | undefined,
 ): boolean {
   if (!updateFeed || !config) return false;
-  const manifestPath = NodePath.join(
-    mobileAndroidFeedDir(updateFeed, config),
-    MOBILE_ANDROID_MANIFEST_NAME,
-  );
+  const feedDir = mobileAndroidFeedDir(updateFeed, config);
+  const manifestPath = NodePath.join(feedDir, MOBILE_ANDROID_MANIFEST_NAME);
   if (!NodeFS.existsSync(manifestPath)) return false;
   try {
     const parsed = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8")) as {
+      readonly version?: unknown;
+      readonly apkFile?: unknown;
       readonly fingerprint?: unknown;
     };
     if (
+      typeof parsed.version !== "string" ||
+      parsed.version.trim().length === 0 ||
+      typeof parsed.apkFile !== "string" ||
+      parsed.apkFile.trim().length === 0 ||
       typeof parsed.fingerprint !== "string" ||
       !OTA_FINGERPRINT_PATTERN.test(parsed.fingerprint)
     ) {
       return false;
     }
-    const envelopePath = NodePath.join(
-      mobileAndroidOtaDir(updateFeed, config),
-      OTA_RUNTIMES_DIR,
-      parsed.fingerprint,
-      OTA_CURRENT_FILENAME,
-    );
-    const envelope = readPublishedOtaEnvelope(envelopePath);
-    return (
-      envelope !== undefined &&
-      envelope.runtimeVersion === parsed.fingerprint &&
-      envelope.manifestBody.length > 0 &&
-      envelope.signatureHeader.length > 0
-    );
+    const apkPath = NodePath.join(feedDir, `v${parsed.version.trim()}`, parsed.apkFile.trim());
+    return NodeFS.existsSync(apkPath);
   } catch {
     return false;
   }
@@ -380,10 +369,9 @@ export function formatMobileAndroidDryRunLine(
   decision: TargetDecision,
 ): string {
   const feedUrl = `${updateFeed.url}/${config.apkSubdir}`;
-  const otaUrl = mobileAndroidOtaUrl(updateFeed, config);
   const desc =
     decision.action === "build"
-      ? `sync (${decision.reason}) -> ${mobileAndroidFeedDir(updateFeed, config)} (${feedUrl}) + OTA ${otaUrl} (${config.channel})`
+      ? `sync (${decision.reason}) -> ${mobileAndroidFeedDir(updateFeed, config)} (${feedUrl}) [nitro APK]`
       : `skip (${decision.reason}${decision.detail ? `: ${decision.detail}` : ""})`;
   return `[dry-run] ${MOBILE_ANDROID_TARGET_ID}: ${desc}`;
 }
