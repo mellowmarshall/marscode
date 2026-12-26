@@ -115,6 +115,7 @@ import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { usePanelAnimationSettings, usePanelPresence } from "~/panelAnimations";
 import {
   ISSUES_PANEL_REF,
+  isRightPanelOpen,
   selectActiveRightPanelSurface,
   selectSelectedRightPanelSurface,
   selectThreadRightPanelState,
@@ -133,6 +134,7 @@ import { isShipQueueJobLive } from "~/devtools/shipQueueJobDisplay";
 import { PluginSlot } from "~/plugins/PluginSlot";
 import { useIsPluginEnabled } from "~/plugins/usePlugin";
 import { issueEnvironment, useIssueList } from "~/state/issues";
+import { readPagePanelRef } from "~/state/pagePanel";
 import { environmentSummaries } from "~/state/presentation";
 import { useDebouncedValue } from "~/state/queries";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -207,6 +209,7 @@ function getShortcutContext() {
     terminalOpen: false,
     previewFocus: false,
     previewOpen: false,
+    rightPanelOpen: isRightPanelOpen(readPagePanelRef("/issues")),
     modelPickerOpen: false,
     isWeb: !isElectron,
     isDesktop: isElectron,
@@ -619,7 +622,7 @@ export function IssuesPage() {
   const onRightPanelKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || isCommandPaletteOpen() || panelSurface === null) return;
     const command = resolveShortcutCommand(event, keybindings, {
-      context: { ...getShortcutContext(), rightPanelOpen: rightPanelState.isOpen },
+      context: getShortcutContext(),
     });
     if (command === "thread.copyReference") {
       const target = readActiveCopyTarget();

@@ -207,9 +207,13 @@ export function SidebarIconLabel(props: {
 }
 
 // A worktree's own icon names its branch too, so icon only keeps it for worktree threads.
-export function SidebarCompactBranch(props: { thread: SidebarThreadSummary }) {
-  const { thread } = props;
-  if (thread.worktreePath?.trim()) return <ThreadWorktreeIndicator thread={thread} />;
+export function SidebarCompactBranch(props: {
+  thread: SidebarThreadSummary;
+  isScratchProject?: boolean | undefined;
+}) {
+  const { thread, isScratchProject = false } = props;
+  const worktreePath = isScratchProject ? null : thread.worktreePath?.trim() || null;
+  if (worktreePath) return <ThreadWorktreeIndicator thread={thread} />;
   if (!thread.branch) return null;
   return (
     <SidebarIconLabel label={thread.branch} tooltipLabel={<bdi dir="ltr">{thread.branch}</bdi>}>

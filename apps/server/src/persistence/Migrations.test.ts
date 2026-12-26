@@ -213,6 +213,29 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
+  it.effect("builds the authored and resuming message indexes past a malformed user message", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 188 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
+      `;
+
+      yield* runMigrations({ toMigrationInclusive: 191 });
+
+      const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
+      assert.includeMembers(
+        indexes.map((index) => index.name),
+        [
+          "orchestration_v2_projection_messages_latest_authored_idx",
+          "orchestration_v2_projection_messages_resuming_idx",
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("strips image bytes stored before #49136 from tool rows with a viewedImagePath", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -318,6 +341,9 @@ it("keeps id-keyed migration references on the migrations they name", () => {
     [170, "ProviderTurnUsageIndex"],
     [173, "TurnPlanningIndexes"],
     [186, "RefreshEscapeSearchText"],
+    [189, "LatestAuthoredMessageIndex"],
+    [190, "FewerEventIndexWrites"],
+    [191, "ResumingMessageIndex"],
   ];
   assert.deepStrictEqual(
     [...LONG_MIGRATION_IDS]
@@ -333,6 +359,7 @@ it("keeps id-keyed migration references on the migrations they name", () => {
       [144, "TurnItemFoldPlanningIndexes"],
       [154, "HomeWidgetInlineWorkOutput"],
       [158, "RunUpdatedEventIndex"],
+      [190, "FewerEventIndexWrites"],
     ],
   );
   assert.strictEqual(

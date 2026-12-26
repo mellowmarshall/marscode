@@ -162,6 +162,7 @@ export function useSidebarThreadGitAndModel(params: {
 
   return {
     checkoutThread,
+    checkoutIsRepo: visibleGitStatus?.isRepo ?? null,
     branchMismatch,
     modelInstanceId,
     providerEntry,
