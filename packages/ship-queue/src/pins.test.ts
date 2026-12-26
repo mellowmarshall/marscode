@@ -121,6 +121,15 @@ describe("sq_pins.json specification validation, version extraction, digests, an
         expect.objectContaining({ matchUpdateTypes: ["major", "minor"], enabled: true }),
       ]),
     );
+    const cargoAuditRules = forDep("cargo-audit");
+    expect(cargoAuditRules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ allowedVersions: "/^0\\./" }),
+        expect.objectContaining({ matchUpdateTypes: ["major", "minor"], enabled: true }),
+      ]),
+    );
+    const cargoAuditPin = spec.pins.find((pin) => pin.name === "cargo-audit")!;
+    expect(cargoAuditPin.versioning).toBe("semver");
     const ranges = ffmpeg.map((r) => r.allowedVersions).filter((v) => typeof v === "string");
     expect(ranges).toEqual(
       ffmpegPin.allowedVersions ? [ffmpegPin.allowedVersions] : [expect.any(String)],
@@ -206,6 +215,8 @@ describe("sq_pins.json specification validation, version extraction, digests, an
 
     // Direct unit checks for all install extraction formats and exact lower-bound edge cases.
     expect(extractPinnedInstallVersion(catalogToolchain.cargo!.install)).toBe("1.99.1");
+    expect(extractPinnedInstallVersion(catalogToolchain["cargo-audit"]!.install)).toBe("0.22.2");
+    expect(extractPinnedInstallVersion(catalogToolchain.semgrep!.install)).toBe("1.181.0");
     expect(extractPinnedInstallVersion(catalogToolchain.squawk!.install)).toBe("2.73.0");
     expect(extractPinnedInstallVersion(catalogToolchain.ffmpeg!.install)).toBe("8.1.3");
     expect(extractPinnedInstallVersion(catalogToolchain.biome!.install)).toBe("2.6.6");
@@ -233,18 +244,12 @@ describe("sq_pins.json specification validation, version extraction, digests, an
       null,
     );
 
-    // Coverage checks on covered tools, missing pin files, missing pins, and bootstrapper-only pins.
+    // Every non-apt, non-refresh tool in ci-hosts.json must have an automated pin (or unmanaged note).
     const pinFilesByRel: Record<string, string> = {};
     for (const rel of new Set(spec.pins.map((p) => p.file))) {
       pinFilesByRel[rel] = NodeFS.readFileSync(NodePath.join(repoRoot, rel), "utf8");
     }
-    expect(
-      validateCatalogPinCoverage(
-        { node: catalogToolchain.node!, pnpm: catalogToolchain.pnpm!, vp: catalogToolchain.vp! },
-        spec,
-        pinFilesByRel,
-      ),
-    ).toEqual([]);
+    expect(validateCatalogPinCoverage(catalogToolchain, spec, pinFilesByRel)).toEqual([]);
 
     const emptyFileErrors = validateCatalogPinCoverage({ node: catalogToolchain.node! }, spec, {});
     expect(emptyFileErrors).toHaveLength(1);
@@ -264,9 +269,13 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     expect(uncoveredErrors).toHaveLength(1);
     expect(uncoveredErrors[0]).toContain("rogue");
 
+    const withoutRustPins = {
+      ...spec,
+      pins: spec.pins.filter((p) => p.name !== "rust" && p.name !== "cargo"),
+    };
     const bootstrapOnlyErrors = validateCatalogPinCoverage(
       { rust: catalogToolchain.rust!, cargo: catalogToolchain.cargo! },
-      spec,
+      withoutRustPins,
       pinFilesByRel,
     );
     expect(bootstrapOnlyErrors).toHaveLength(2);

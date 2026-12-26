@@ -278,6 +278,81 @@
       }
     },
     {
+      "name": "rust",
+      "file": "infra/ci-host/ci-hosts.json",
+      "lines": ["rust"],
+      "datasource": "github-releases",
+      "depName": "rust-lang/rust",
+      "match": "\"rust\": \\{[^\\n]*?ci-rust\\.sh\\\\\" (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+) ",
+      "assets": {},
+      "sums": {
+        "kind": "rustup"
+      },
+      "writer": {
+        "kind": "none"
+      },
+      "floor": {
+        "tools": ["rust"]
+      }
+    },
+    {
+      "name": "cargo",
+      "file": "infra/ci-host/ci-hosts.json",
+      "lines": ["cargo"],
+      "datasource": "github-releases",
+      "depName": "rust-lang/rust",
+      "match": "\"cargo\": \\{[^\\n]*?ci-rust\\.sh\\\\\" (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+) ",
+      "assets": {},
+      "sums": {
+        "kind": "rustup"
+      },
+      "writer": {
+        "kind": "none"
+      },
+      "floor": {
+        "tools": ["cargo"]
+      }
+    },
+    {
+      "name": "cargo-audit",
+      "file": "infra/ci-host/ci-hosts.json",
+      "lines": ["cargo-audit"],
+      "datasource": "crate",
+      "depName": "cargo-audit",
+      "versioning": "semver",
+      "major": true,
+      "allowedVersions": "/^0\\./",
+      "match": "\"cargo-audit\": \\{[^\\n]*?--version (?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+) cargo-audit",
+      "assets": {},
+      "sums": {
+        "kind": "crate"
+      },
+      "writer": {
+        "kind": "none"
+      },
+      "floor": {
+        "tools": ["cargo-audit"]
+      }
+    },
+    {
+      "name": "semgrep",
+      "file": "infra/ci-host/ci-hosts.json",
+      "lines": ["semgrep"],
+      "datasource": "pypi",
+      "depName": "semgrep",
+      "match": "\"semgrep\": \\{[^\\n]*?semgrep==(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)",
+      "assets": {},
+      "sums": {
+        "kind": "pypi"
+      },
+      "writer": {
+        "kind": "none"
+      },
+      "floor": {
+        "tools": ["semgrep"]
+      }
+    },
+    {
       "name": "rustup",
       "file": "infra/ci-host/ci-hosts.json",
       "lines": ["rust", "cargo"],
@@ -626,6 +701,10 @@
     "ffmpeg": "BtbN's autobuilds publish checksums.sha256 and no signature",
     "uv": "astral signs with GitHub artifact attestations (sigstore), which need gh attestation or cosign online; no offline check on the hosts",
     "python": "python-build-standalone publishes SHA256SUMS and GitHub attestations, no GPG signature",
+    "rust": "rustup verifies official static.rust-lang.org channel manifests and SHA-256 checksums on install",
+    "cargo": "rustup verifies official static.rust-lang.org channel manifests and SHA-256 checksums on install",
+    "cargo-audit": "crates.io checksum verification is enforced by cargo install --locked",
+    "semgrep": "PyPI wheel and sdist hashes are verified by uv tool install",
     "rustup": "static.rust-lang.org signs the toolchains, not rustup-init (no rustup-init.asc)",
     "biome": "npm checks the package's integrity; its registry signatures need the npm CLI (npm audit signatures)",
     "typescript": "npm checks the package's integrity; its registry signatures need the npm CLI (npm audit signatures)",
