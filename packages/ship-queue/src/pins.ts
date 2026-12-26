@@ -3,8 +3,12 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import type { CiToolEntry } from "./ciHosts.ts";
+import { extractPinnedInstallVersion } from "./ciToolVersion.ts";
+
 const WRITERS = new Set(["case", "words", "fleet", "none"]);
-const SUMS = new Set(["list", "sidecar", "github-digest", "npm"]);
+const SELF_VERIFIED_SUMS = new Set(["npm", "rustup", "crate", "pypi"]);
+const SUMS = new Set(["list", "sidecar", "github-digest", ...SELF_VERIFIED_SUMS]);
 const SOURCES = new Set(["value", "json", "sums-name", "file"]);
 const FPR_RE = /^[0-9A-F]{40}$/;
 const PIN_FIELDS = new Set([
@@ -214,10 +218,14 @@ export function validatePinsSpec(raw: unknown, sourceLabel = "sq_pins.json"): Pi
       throw new Error(`${where}: match must contain (?<currentValue>...)`);
     }
     const assets = p.assets as Record<string, string>;
-    const isNpm = sums.kind === "npm";
+    const isSelfVerified = SELF_VERIFIED_SUMS.has(sums.kind);
     const isNoneWriter = writer.kind === "none";
-    if (isNpm !== isNoneWriter) {
-      throw new Error(`${where}: npm sums must pair with none writer`);
+    if (isSelfVerified !== isNoneWriter) {
+      throw new Error(
+        isSelfVerified
+          ? `${where}: ${sums.kind} sums must pair with none writer`
+          : `${where}: none writer must pair with self-verified sums`,
+      );
     }
     if (!isNoneWriter) {
       const writerPlatforms = Object.keys(
@@ -355,6 +363,8 @@ export function buildPinPackageRules(pins: PinsSpec): ReadonlyArray<Record<strin
         matchUpdateTypes: ["minor"],
         enabled: false,
       });
+    } else {
+      rules.push({ ...match, matchUpdateTypes: ["major", "minor"], enabled: true });
     }
   }
   return rules;
@@ -394,4 +404,81 @@ export function reconcileDeclaredPins(
       missing.push(`${label} (Renovate read ${read}, the pin says ${matched})`);
   }
   return missing;
+}
+
+const INTERNAL_OR_OS_INSTALLER_RE =
+  /\b(?:ci-marscode-cli\.sh|ci-gnu-userland\.sh|ci-docker-engine\.sh)\b/;
+
+/**
+ * Verifies every non-apt, non-refresh tool in `ci-hosts.json` is either managed by a pin in
+ * `sq_pins.json` (with a pin actually tracking its installed release, not just a bootstrapper)
+ * or explicitly listed in `sq_pins.json`'s `unmanaged` array.
+ */
+export function validateCatalogPinCoverage(
+  toolchain: Readonly<Record<string, CiToolEntry>>,
+  spec: PinsSpec,
+  filesByRelPath: Readonly<Record<string, string>>,
+): ReadonlyArray<string> {
+  const unmanagedTools = new Set((spec.unmanaged ?? []).map((u) => u.line));
+  const pinValuesByTool = new Map<string, Set<string>>();
+  for (const pin of spec.pins) {
+    const fileText = filesByRelPath[pin.file];
+    const extracted = new Set<string>();
+    if (fileText !== undefined) {
+      try {
+        const val = extractCurrentPinValue(fileText, pin);
+        extracted.add(val);
+        const floor = pin.floor as { from?: string; pattern?: string } | undefined;
+        if (floor?.from) {
+          const derived = pin.derived?.find((d) => d.name === floor.from) as
+            | { read?: string }
+            | undefined;
+          const scope =
+            pin.file === "infra/ci-host/ci-hosts.json"
+              ? fileText
+                  .split(/\r?\n/)
+                  .filter((line) => pin.lines.some((t) => line.includes(`"${t}":`)))
+                  .join("\n")
+              : fileText;
+          const dm = derived?.read ? new RegExp(derived.read).exec(scope) : null;
+          if (dm?.[1]) {
+            extracted.add(dm[1]);
+            const pm = floor.pattern ? new RegExp(floor.pattern).exec(dm[1]) : null;
+            if (pm?.[1]) extracted.add(pm[1]);
+          }
+        }
+        const stripped = val.split("+")[0];
+        if (stripped) extracted.add(stripped);
+      } catch {
+        // Anchor mismatches are caught by anchor validation tests.
+      }
+    }
+    for (const toolName of pin.lines) {
+      const bucket = pinValuesByTool.get(toolName) ?? new Set<string>();
+      for (const v of extracted) bucket.add(v);
+      pinValuesByTool.set(toolName, bucket);
+    }
+  }
+
+  const errors: string[] = [];
+  for (const [name, entry] of Object.entries(toolchain)) {
+    if (!entry.install) continue;
+    if (entry.refresh || INTERNAL_OR_OS_INSTALLER_RE.test(entry.install)) continue;
+    if (unmanagedTools.has(name)) continue;
+
+    const coveredVersions = pinValuesByTool.get(name);
+    if (!coveredVersions || coveredVersions.size === 0) {
+      errors.push(
+        `tool ${name}: non-apt installer is neither covered by sq_pins.json nor listed in unmanaged`,
+      );
+      continue;
+    }
+    const installedVer = extractPinnedInstallVersion(entry.install);
+    if (installedVer && !coveredVersions.has(installedVer)) {
+      errors.push(
+        `tool ${name}: installer pins ${installedVer}, but no sq_pins.json entry covering ${name} tracks that version (found: ${[...coveredVersions].join(", ") || "none"})`,
+      );
+    }
+  }
+  return errors;
 }

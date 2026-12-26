@@ -158,7 +158,8 @@ export function computeHostLacks(
 
 /**
  * Extracts a pinned release version (`MAJOR.MINOR[.PATCH]`) from a catalog entry's `install`
- * command, covering `ci-*.sh <ver>`, `v=<ver>` / `v=n<ver>-...`, and `npm install ... <pkg>@<ver>`.
+ * command, covering `ci-*.sh <ver>`, `v=<ver>` / `v=n<ver>-...`, `npm install ... <pkg>@<ver>`,
+ * `cargo install ... --version <ver>`, and `uv tool install ... <pkg>==<ver>`.
  */
 export function extractPinnedInstallVersion(install: string | null | undefined): string | null {
   if (!install) return null;
@@ -170,10 +171,25 @@ export function extractPinnedInstallVersion(install: string | null | undefined):
   const varMatch = /(?:^|[;\s])v=["']?n?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:["';\-\s]|$)/.exec(install);
   if (varMatch?.[1]) return varMatch[1];
   const npmMatch =
-    /\bnpm\s+install\b[^;]*\s["']?(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+@([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:["'\s;]|$)/.exec(
+    /\bnpm\s+install\b[^;&|\n]*\s["']?(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+@([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:["'\s;&|]|$)/.exec(
       install,
     );
   if (npmMatch?.[1]) return npmMatch[1];
+  const cargoFlagMatch =
+    /\bcargo\s+install\b[^;&|\n]*\s--version(?:=|\s+)["']?=?([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:["'\s;&|]|$)/.exec(
+      install,
+    );
+  if (cargoFlagMatch?.[1]) return cargoFlagMatch[1];
+  const cargoAtMatch =
+    /\bcargo\s+install\b[^;&|\n]*\s["']?[a-z0-9._-]+@([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:["'\s;&|]|$)/.exec(
+      install,
+    );
+  if (cargoAtMatch?.[1]) return cargoAtMatch[1];
+  const uvToolMatch =
+    /\buv\s+tool\s+install\b[^;&|\n]*\s["']?[A-Za-z0-9._-]+(?:\[[A-Za-z0-9._,-]+\])?==([0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:["'\s;&|]|$)/.exec(
+      install,
+    );
+  if (uvToolMatch?.[1]) return uvToolMatch[1];
   return null;
 }
 

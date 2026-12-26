@@ -20,6 +20,7 @@ import {
   extractPinVersions,
   loadPinsSpec,
   reconcileDeclaredPins,
+  validateCatalogPinCoverage,
 } from "./pins.ts";
 
 describe("sq_pins.json specification validation, version extraction, digests, and Renovate managers", () => {
@@ -115,6 +116,11 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     const ffmpegPin = spec.pins.find((pin) => pin.depName === "BtbN/FFmpeg-Builds")!;
     const ffmpeg = forDep("BtbN/FFmpeg-Builds");
     expect(ffmpeg.some((r) => r.enabled === false)).toBe(false);
+    expect(ffmpeg).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ matchUpdateTypes: ["major", "minor"], enabled: true }),
+      ]),
+    );
     const ranges = ffmpeg.map((r) => r.allowedVersions).filter((v) => typeof v === "string");
     expect(ranges).toEqual(
       ffmpegPin.allowedVersions ? [ffmpegPin.allowedVersions] : [expect.any(String)],
@@ -207,6 +213,64 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     expect(extractPinnedInstallVersion('v="1.2.3" && echo ok')).toBe("1.2.3");
     expect(extractPinnedInstallVersion("npm install -g '@biomejs/biome@2.6.6'")).toBe("2.6.6");
     expect(extractPinnedInstallVersion("bash ci-tool.sh 1.2.3;")).toBe("1.2.3");
+    expect(extractPinnedInstallVersion("cargo install --locked --version=0.22.2 cargo-audit")).toBe(
+      "0.22.2",
+    );
+    expect(
+      extractPinnedInstallVersion("cargo install --locked --version =0.22.2 cargo-audit"),
+    ).toBe("0.22.2");
+    expect(extractPinnedInstallVersion("cargo install --locked cargo-audit@0.22.2")).toBe("0.22.2");
+    expect(extractPinnedInstallVersion("cargo install --locked foo && echo --version 9.9.9")).toBe(
+      null,
+    );
+    expect(extractPinnedInstallVersion("uv tool install --force 'semgrep==1.181.0'")).toBe(
+      "1.181.0",
+    );
+    expect(extractPinnedInstallVersion("uv tool install --force 'Django[argon2]==5.1.2'")).toBe(
+      "5.1.2",
+    );
+    expect(extractPinnedInstallVersion("uv tool install --force foo && echo bar==9.9.9")).toBe(
+      null,
+    );
+
+    // Coverage checks on covered tools, missing pin files, missing pins, and bootstrapper-only pins.
+    const pinFilesByRel: Record<string, string> = {};
+    for (const rel of new Set(spec.pins.map((p) => p.file))) {
+      pinFilesByRel[rel] = NodeFS.readFileSync(NodePath.join(repoRoot, rel), "utf8");
+    }
+    expect(
+      validateCatalogPinCoverage(
+        { node: catalogToolchain.node!, pnpm: catalogToolchain.pnpm!, vp: catalogToolchain.vp! },
+        spec,
+        pinFilesByRel,
+      ),
+    ).toEqual([]);
+
+    const emptyFileErrors = validateCatalogPinCoverage({ node: catalogToolchain.node! }, spec, {});
+    expect(emptyFileErrors).toHaveLength(1);
+    expect(emptyFileErrors[0]).toContain("node");
+
+    const uncoveredErrors = validateCatalogPinCoverage(
+      {
+        rogue: {
+          version: ">=1.0.0",
+          probe: "rogue --version",
+          install: "cargo install --locked --version 1.0.0 rogue",
+        },
+      },
+      spec,
+      pinFilesByRel,
+    );
+    expect(uncoveredErrors).toHaveLength(1);
+    expect(uncoveredErrors[0]).toContain("rogue");
+
+    const bootstrapOnlyErrors = validateCatalogPinCoverage(
+      { rust: catalogToolchain.rust!, cargo: catalogToolchain.cargo! },
+      spec,
+      pinFilesByRel,
+    );
+    expect(bootstrapOnlyErrors).toHaveLength(2);
+    expect(bootstrapOnlyErrors[0]).toContain("1.99.1");
 
     expect(rangeEnforcesMinimum(">=8.0.5", "8.1")).toBe(false);
     expect(rangeEnforcesMinimum(">=8.1", "8.1")).toBe(true);
