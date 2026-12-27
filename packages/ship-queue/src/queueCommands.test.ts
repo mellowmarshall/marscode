@@ -69,19 +69,17 @@ function liveProcess(): {
 }
 
 describe("the CI turn by hand", () => {
-  it("ci-busy names a holder, takes a free turn for the guard's run, and answers by hand without taking it", async () => {
+  it("ci-busy names a holder, takes a free turn with --take, and answers by hand without taking it", async () => {
     const fx = makeFixture();
     const slug = "acme-fixture/sample-repo";
     const run = liveProcess();
-    const guard = { TREE_GUARD_RUN_PID: String(run.pid), TREE_GUARD_RUN_REPO: slug };
 
-    // Free: the guard's run takes the turn (exit 1: run), and holds it until it exits.
-    expect((await cli(fx, ["ci-busy"], guard)).code).toBe(1);
+    // Free: --take claims the turn (exit 1: run), and holds it until the process exits.
+    expect(
+      (await cli(fx, ["ci-busy", "--take", "--pid", String(run.pid), "--repo", slug])).code,
+    ).toBe(1);
     const other = liveProcess();
-    const asked = await cli(fx, ["ci-busy"], {
-      TREE_GUARD_RUN_PID: String(other.pid),
-      TREE_GUARD_RUN_REPO: slug,
-    });
+    const asked = await cli(fx, ["ci-busy", "--take", "--pid", String(other.pid), "--repo", slug]);
     expect(asked.code).toBe(0);
     expect(asked.out).toMatch(new RegExp(`^pid ${run.pid} \\(held \\d+s\\)`));
 
@@ -94,7 +92,7 @@ describe("the CI turn by hand", () => {
     // The run ends: the turn is free again, and a hand question takes nothing.
     process.kill(run.pid, "SIGKILL");
     await run.exited;
-    const byHand = await cli(fx, ["ci-busy"], { TREE_GUARD_RUN_REPO: slug });
+    const byHand = await cli(fx, ["ci-busy", "--repo", slug]);
     expect(byHand.code).toBe(1);
     expect(NodeFS.existsSync(repoLockPath(fx.root, slug)) && byHand.out).toBeFalsy();
   });
@@ -107,17 +105,14 @@ describe("the CI turn by hand", () => {
     const turn = await cli(fx, ["ci-turn", "unit", "--", "bash", "-c", `touch ${marker}`]);
     expect(turn.code).toBe(0);
     expect(NodeFS.existsSync(marker)).toBe(true);
-    const gone = await cli(fx, ["ci-busy"], { TREE_GUARD_RUN_PID: "999999999" });
+    const gone = await cli(fx, ["ci-busy", "--take", "--pid", "999999999", "--repo", slug]);
     expect(gone.code).toBe(2);
     expect(gone.err).toContain("ci-busy: no live run process '999999999'");
-    // A turn another live process holds is named for the guard's run.
+    // A turn another live process holds is named for a contending run.
     const holder = liveProcess();
     claimLock(repoLockPath(fx.root, slug), holder, () => true);
     const run = liveProcess();
-    const busy = await cli(fx, ["ci-busy"], {
-      TREE_GUARD_RUN_PID: String(run.pid),
-      TREE_GUARD_RUN_REPO: slug,
-    });
+    const busy = await cli(fx, ["ci-busy", "--take", "--pid", String(run.pid), "--repo", slug]);
     expect(busy.code).toBe(0);
   });
 
@@ -150,11 +145,6 @@ describe("the CI turn by hand", () => {
     expect(
       (await cli(fx, ["ci-busy", "--take", "--pid", `${other.pid}foo`, "--repo", slug])).code,
     ).toBe(2);
-    const envFallback = await cli(fx, ["ci-busy", "--pid", String(other.pid)], {
-      TREE_GUARD_RUN_REPO: slug,
-    });
-    expect(envFallback.code).toBe(0);
-    expect(envFallback.out).toContain(`pid ${run.pid}`);
   });
 
   it("ci-turn is re-entrant for an ancestor lock holder, rejects SHIP_QUEUE_CI=1 spoofing, and preserves signal exit codes", async () => {

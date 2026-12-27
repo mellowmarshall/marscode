@@ -19,63 +19,6 @@ const NODE_INSTALL_SUBS: Readonly<Record<string, ReadonlySet<string>>> = {
 const GLOBAL_FLAGS = new Set(["-g", "--global"]);
 const PREFIX_FLAGS = new Set(["--prefix", "--dir", "-C"]);
 
-const PM_DIR_FLAGS = new Set(["--dir", "-C", "--prefix"]);
-const PM_VALUE_FLAGS = new Set([
-  "--dir",
-  "-C",
-  "--prefix",
-  "--filter",
-  "-F",
-  "--reporter",
-  "--loglevel",
-  "--workspace-concurrency",
-]);
-const NPM_VALUE_FLAGS = new Set([...PM_VALUE_FLAGS, "--workspace", "-w"]);
-const PM_BUILTINS = new Set([
-  "install",
-  "i",
-  "add",
-  "remove",
-  "rm",
-  "update",
-  "up",
-  "exec",
-  "x",
-  "dlx",
-  "why",
-  "list",
-  "ls",
-  "outdated",
-  "audit",
-  "store",
-  "config",
-  "link",
-  "unlink",
-  "prune",
-  "publish",
-  "pack",
-  "import",
-  "rebuild",
-  "root",
-  "bin",
-  "env",
-  "setup",
-  "create",
-  "init",
-  "patch",
-  "patch-commit",
-  "fetch",
-  "deploy",
-  "licenses",
-  "server",
-  "doctor",
-  "help",
-  "ci",
-  "cache",
-  "view",
-  "version",
-]);
-
 function isUnderPath(candidate: string, root: string): boolean {
   const realCand = safeRealpath(candidate);
   const realRoot = safeRealpath(root);
@@ -286,50 +229,4 @@ export function decideInstallShellCommand(
     if (verdict.verdict === "deny") return verdict;
   }
   return ALLOW_VERDICT;
-}
-
-export function extractPackageScript(
-  manager: string,
-  args: ReadonlyArray<string>,
-  cwd: string,
-): { readonly script: string | null; readonly directory: string } {
-  const base = NodePath.basename(manager);
-  if (base !== "pnpm" && base !== "npm" && base !== "vp" && base !== "yarn" && base !== "bun") {
-    return { script: null, directory: cwd };
-  }
-  let directory = cwd;
-  const valueFlags = base === "npm" ? NPM_VALUE_FLAGS : PM_VALUE_FLAGS;
-  const words: string[] = [];
-
-  for (let i = 0; i < args.length && words.length < 2; i += 1) {
-    const tok = args[i]!;
-    if (tok === "--") break;
-    const eq = tok.indexOf("=");
-    const flag = eq === -1 ? tok : tok.slice(0, eq);
-    if (valueFlags.has(flag) && eq !== -1) {
-      if (PM_DIR_FLAGS.has(flag)) directory = NodePath.resolve(directory, tok.slice(eq + 1));
-      continue;
-    }
-    if (valueFlags.has(tok)) {
-      if (PM_DIR_FLAGS.has(tok) && i + 1 < args.length) {
-        directory = NodePath.resolve(directory, args[i + 1]!);
-      }
-      i += 1;
-      continue;
-    }
-    if (!tok.startsWith("-")) words.push(tok);
-  }
-
-  if (words.length === 0) return { script: null, directory };
-  const cmd = words[0]!;
-  if (cmd === "run" || cmd === "run-script") {
-    return { script: words[1] ?? null, directory };
-  }
-  if (cmd === "test" || cmd === "t" || cmd === "tst") {
-    return { script: "test", directory };
-  }
-  if ((base === "pnpm" || base === "yarn" || base === "bun") && !PM_BUILTINS.has(cmd)) {
-    return { script: cmd, directory };
-  }
-  return { script: null, directory };
 }

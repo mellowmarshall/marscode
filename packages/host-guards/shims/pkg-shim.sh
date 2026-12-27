@@ -22,7 +22,7 @@ if [ ! -x "$HOST_GUARD" ]; then
   exit 2
 fi
 
-"$HOST_GUARD" install-check --with-tree -- "$shim_name" "$@" || exit $?
+"$HOST_GUARD" install-check -- "$shim_name" "$@" || exit $?
 
 if [ -r "$PORTS_ENV" ]; then
   # shellcheck source=/dev/null

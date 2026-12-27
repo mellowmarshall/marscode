@@ -23,7 +23,6 @@ git_shim_cfg_unsafe=0
 git_shim_eoo=0
 git_shim_sub=""
 git_shim_sub2=""
-git_shim_cwd="$PWD"
 
 if [ -n "${GIT_CONFIG_PARAMETERS:-}${GIT_CONFIG_COUNT:-}" ]; then
   git_shim_cfg=1
@@ -64,10 +63,6 @@ while [ "$git_shim_i" -lt "$#" ]; do
         ;;
       -C)
         git_shim_i=$((git_shim_i + 1))
-        case "${git_shim_args[git_shim_i]:-}" in
-          /*) git_shim_cwd="${git_shim_args[git_shim_i]}" ;;
-          ?*) git_shim_cwd="$git_shim_cwd/${git_shim_args[git_shim_i]}" ;;
-        esac
         ;;
       --git-dir|--work-tree|--namespace|--super-prefix|--attr-source|--list-cmds|--exec-path)
         git_shim_i=$((git_shim_i + 1))
@@ -188,9 +183,6 @@ if [ "$git_shim_ask" = 1 ]; then
   "$HOST_GUARD" git-check -- "$@" || exit $?
   if [ "$git_shim_sub" = "worktree" ] && [ "$git_shim_sub2" = "add" ]; then
     "$HOST_GUARD" install-check -- git "$@" || exit $?
-  fi
-  if [ "$git_shim_sub" = "push" ]; then
-    "$HOST_GUARD" tree-check --kind push --cwd "$git_shim_cwd" -- "$@" || exit $?
   fi
 fi
 

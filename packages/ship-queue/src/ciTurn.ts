@@ -103,8 +103,8 @@ function runChildCommand(cmd: string, cmdArgs: ReadonlyArray<string>, io: Subcom
 
 /**
  * `ci-busy [--take] [--pid PID] [--repo SLUG]`: exit 0 with the holder on stdout while anything
- * else holds the run's repo turn (refuse the run); exit 1 when the run may go. With `--take` (or
- * legacy `TREE_GUARD_RUN_PID`), a free turn is claimed for that PID until it exits.
+ * else holds the run's repo turn (refuse the run); exit 1 when the run may go. With `--take`, a
+ * free turn is claimed for `--pid` (or parent PID) until that process exits.
  */
 export async function runCiBusy(
   root: string,
@@ -118,9 +118,8 @@ export async function runCiBusy(
     return 64;
   }
 
-  const envPid = io.env.TREE_GUARD_RUN_PID?.trim();
-  const take = parsed.value.take || Boolean(envPid);
-  const pidStr = parsed.value.pidRaw || envPid || String(process.ppid);
+  const take = parsed.value.take;
+  const pidStr = parsed.value.pidRaw || String(process.ppid);
   const pid = DIGITS_RE.test(pidStr) ? Number.parseInt(pidStr, 10) : Number.NaN;
   const start = Number.isInteger(pid) && pid > 1 ? processStartTicks(pid) : null;
   if (!start) {
@@ -128,7 +127,7 @@ export async function runCiBusy(
     return 2;
   }
   const run: ProcessIdentity = { pid, startTicks: start };
-  let slug = (parsed.value.repo || io.env.TREE_GUARD_RUN_REPO?.trim() || "").toLowerCase();
+  let slug = (parsed.value.repo || "").toLowerCase();
   if (!slug) {
     let cwd = io.cwd;
     try {

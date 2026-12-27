@@ -8,7 +8,7 @@ import { runGhSubcommand } from "./ghRun.ts";
 import { runPreToolUseHook } from "./hook.ts";
 import { enforceDirectGuard, REFUSED_EXIT_CODE } from "./hookEnforce.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
-import { decideInstallTokens, extractPackageScript } from "./installGuard.ts";
+import { decideInstallTokens } from "./installGuard.ts";
 import {
   createOverrideState,
   overrideHint,
@@ -18,13 +18,12 @@ import {
   type OverrideRuntime,
 } from "./override.ts";
 import { decidePortsCheck, runPortsSessionHook } from "./portsGuard.ts";
-import { defaultProcFs, readProcStat, type ProcFsReader } from "./procFs.ts";
+import { defaultProcFs, type ProcFsReader } from "./procFs.ts";
 import { resolveCallerIdentity } from "./procIdentity.ts";
 import { resolveT3ServerPid, resolveT3ThreadId } from "./t3ServerTrust.ts";
 import type { GuardVerdict } from "./pushGuard.ts";
 import { decideReleaseGuard } from "./releaseGuard.ts";
 import { checkShimDepth } from "./shimDepth.ts";
-import { decideTreeGuard, type TreeGuardKind } from "./treeGuard.ts";
 
 const HOST_GUARDS_VERSION = "1.0.0";
 /** Probed by the hygiene receipt (`text-guard` layer, PLAYBOOK §16.8). */
@@ -178,91 +177,6 @@ function runSelfCheck(config: HostGuardsConfig, io: CliIo, jsonMode: boolean): n
   return report.ok ? 0 : 1;
 }
 
-function parseFlagValue(
-  args: ReadonlyArray<string>,
-  flag: string,
-  index: number,
-): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly error: string } {
-  if (index + 1 >= args.length) return { ok: false, error: `${flag} requires a value` };
-  const val = args[index + 1]!;
-  if (!val || val.startsWith("--")) {
-    return { ok: false, error: `${flag} requires a non-empty value` };
-  }
-  return { ok: true, value: val };
-}
-
-function parseTreeCheckArgs(
-  args: ReadonlyArray<string>,
-  fallbackCwd: string,
-):
-  | {
-      readonly ok: true;
-      readonly kind?: TreeGuardKind | undefined;
-      readonly script?: string | undefined;
-      readonly cwd: string;
-      readonly skipCaller: boolean;
-      readonly commandArgs: ReadonlyArray<string>;
-    }
-  | { readonly ok: false; readonly error: string } {
-  let kind: TreeGuardKind | undefined;
-  let script: string | undefined;
-  let cwd = fallbackCwd;
-  let skipCaller = false;
-  let commandArgs: ReadonlyArray<string> = [];
-
-  for (let i = 0; i < args.length; i += 1) {
-    const a = args[i]!;
-    if (a === "--") {
-      commandArgs = args.slice(i + 1);
-      break;
-    }
-    if (a === "--kind") {
-      const parsed = parseFlagValue(args, "--kind", i);
-      if (!parsed.ok) return parsed;
-      const val = parsed.value;
-      if (val !== "test" && val !== "gate" && val !== "auto" && val !== "push") {
-        return {
-          ok: false,
-          error: `invalid --kind '${val}' (expected test, gate, auto, or push)`,
-        };
-      }
-      kind = val;
-      i += 1;
-      continue;
-    }
-    if (a === "--script") {
-      const parsed = parseFlagValue(args, "--script", i);
-      if (!parsed.ok) return parsed;
-      script = parsed.value;
-      i += 1;
-      continue;
-    }
-    if (a === "--cwd") {
-      const parsed = parseFlagValue(args, "--cwd", i);
-      if (!parsed.ok) return parsed;
-      cwd = parsed.value;
-      i += 1;
-      continue;
-    }
-    if (a === "--skip-caller") {
-      skipCaller = true;
-      continue;
-    }
-    if (a.startsWith("-")) {
-      return { ok: false, error: `unknown flag '${a}'` };
-    }
-    commandArgs = args.slice(i);
-    break;
-  }
-  if (kind === undefined && script === undefined) {
-    return { ok: false, error: "tree-check requires --kind or --script" };
-  }
-  if (!NodeFS.existsSync(cwd)) {
-    return { ok: false, error: `--cwd does not exist: ${cwd}` };
-  }
-  return { ok: true, kind, script, cwd, skipCaller, commandArgs };
-}
-
 function usageText(): string {
   return [
     "usage: marscode-host-guard <command> [args...]",
@@ -270,8 +184,7 @@ function usageText(): string {
     "  git-check [--cwd DIR] [--] <git-args...>",
     "  gh-check [--cwd DIR] [--] <gh-args...>",
     "  gh-run [--cwd DIR] [--real-gh PATH] [--] <gh-args...>",
-    "  install-check [--cwd DIR] [--with-tree] [--] <cmd...>",
-    "  tree-check [--kind test|gate|auto|push] [--script NAME] [--cwd DIR] [--skip-caller] [--] <args...> (--skip-caller requires direct invocation, not a forked subshell)",
+    "  install-check [--cwd DIR] [--] <cmd...>",
     "  ports-check [--cwd DIR] [--] <cmd...>",
     "  ports-session <claude|grok|codex>",
     "  release-check [--cwd DIR] [--] <eas-args...>",
@@ -289,10 +202,6 @@ function usageText(): string {
 
 export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): Promise<number> {
   const [sub, ...args] = argv;
-  const entryParentPid =
-    io.procFs !== undefined
-      ? (readProcStat(io.procFs.selfPid(), io.procFs).ppid ?? process.ppid)
-      : process.ppid;
   if (!sub || sub === "--help" || sub === "-h") {
     io.out(usageText());
     return 0;
@@ -370,62 +279,12 @@ export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): P
   }
 
   if (sub === "install-check") {
-    let withTree = false;
-    const filtered: string[] = [];
-    for (const a of args) {
-      if (a === "--with-tree") {
-        withTree = true;
-      } else {
-        filtered.push(a);
-      }
-    }
-    const { cwd, rest } = splitCwdAndRest(filtered, io.cwd);
+    const { cwd, rest } = splitCwdAndRest(args, io.cwd);
     const decision = decideInstallTokens(rest, cwd, config);
     if (decision.verdict === "deny") {
       return enforceVerdict("home-dev-install", rest, cwd, decision, runtime);
     }
-    if (withTree && rest.length > 0) {
-      const pkg = extractPackageScript(rest[0]!, rest.slice(1), cwd);
-      if (pkg.script) {
-        const treeVerdict = decideTreeGuard(
-          { script: pkg.script, cwd: pkg.directory, runPid: entryParentPid },
-          config,
-          io.env,
-          io.procFs,
-        );
-        if (treeVerdict.verdict === "deny") {
-          return enforceVerdict("tree-guard", rest, pkg.directory, treeVerdict, runtime);
-        }
-      }
-    }
     return 0;
-  }
-
-  if (sub === "tree-check") {
-    const parsed = parseTreeCheckArgs(args, io.cwd);
-    if (!parsed.ok) {
-      io.err(`marscode-host-guard: ${parsed.error}`);
-      return 64;
-    }
-    const decision = decideTreeGuard(
-      {
-        kind: parsed.kind,
-        script: parsed.script,
-        args: parsed.commandArgs,
-        cwd: parsed.cwd,
-        skipCaller: parsed.skipCaller,
-        runPid: entryParentPid,
-      },
-      config,
-      io.env,
-      io.procFs,
-    );
-    if (decision.verdict === "allow") return 0;
-    const cmd =
-      parsed.commandArgs.length > 0
-        ? parsed.commandArgs
-        : [parsed.script || parsed.kind || "tree-check"];
-    return enforceVerdict("tree-guard", cmd, parsed.cwd, decision, runtime);
   }
 
   if (sub === "ports-check") {

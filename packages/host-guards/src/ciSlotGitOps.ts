@@ -225,7 +225,7 @@ function isNonBaseNonHeadBranch(branch: string, repo: RepoInfo): boolean {
   );
 }
 
-export function parseCiSlotWorktreePath(
+function parseCiSlotWorktreePath(
   rawPath: string,
   cwd: string,
   repo: RepoInfo,
@@ -256,7 +256,7 @@ export function parseCiSlotWorktreePath(
   return null;
 }
 
-export function isCleanNonAgentBatchCaller(
+function isCleanNonAgentBatchCaller(
   runEnv: NodeJS.ProcessEnv,
   procFs: ProcFsReader,
   options?: { readonly allowBashFuncEnv?: boolean | undefined },

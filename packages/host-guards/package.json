@@ -77,10 +77,6 @@
     "./t3-server-trust": {
       "types": "./src/t3ServerTrust.ts",
       "import": "./src/t3ServerTrust.ts"
-    },
-    "./tree-guard": {
-      "types": "./src/treeGuard.ts",
-      "import": "./src/treeGuard.ts"
     }
   },
   "scripts": {
