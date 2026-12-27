@@ -378,9 +378,9 @@ function isT3ServerHooklessCheckout(sub: ReadonlyArray<string>, isPrimary: boole
 
 const PEER_BUNDLE_TEMP_REF_RE = /^refs\/remotes\/peer-bundle\/[0-9a-f]{12}$/;
 const T3_CHECKPOINT_REF_RE =
-  /^refs\/t3\/(?:orchestration-v2\/checkpoints\/[A-Za-z0-9_-]+\/ordinal\/(?:0|[1-9]\d*)(?:-(?:refused-)?start)?|checkpoints\/[A-Za-z0-9_-]+\/turn\/(?:0|[1-9]\d*))$/;
+  /^refs\/t3\/(?:orchestration-v2\/checkpoints\/[A-Za-z0-9_-]+\/(?:ordinal\/(?:0|[1-9]\d*)(?:-(?:refused-)?start)?|pre-rewind)|checkpoints\/[A-Za-z0-9_-]+\/turn\/(?:0|[1-9]\d*))$/;
 const T3_PRIVATE_TEMP_DELETE_REF_RE =
-  /^refs\/t3\/(?:fetch-ref\/[A-Za-z0-9._-]+|review-guide\/[A-Za-z0-9._-]+\/base)$/;
+  /^refs\/t3\/(?:fetch-ref\/[A-Za-z0-9_-]+|review-guide\/[A-Za-z0-9_-]+\/base)$/;
 
 function isT3ServerHooklessUpdateRef(sub: ReadonlyArray<string>, repo: RepoInfo): boolean {
   const args = sub.slice(1);
@@ -397,7 +397,7 @@ function isT3ServerHooklessUpdateRef(sub: ReadonlyArray<string>, repo: RepoInfo)
   if (T3_CHECKPOINT_REF_RE.test(ref)) {
     return true;
   }
-  if (isDelete && !ref.includes("..") && T3_PRIVATE_TEMP_DELETE_REF_RE.test(ref)) {
+  if (isDelete && T3_PRIVATE_TEMP_DELETE_REF_RE.test(ref)) {
     return true;
   }
   if (ref.startsWith("refs/t3code/handoff/")) {
