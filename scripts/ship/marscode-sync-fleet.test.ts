@@ -22,6 +22,11 @@ import {
   buildLinuxStageProbeScript,
   remotePathExpr,
 } from "./marscode-sync-fleet-scripts.ts";
+import {
+  buildMacCliSyncScript,
+  planMacCliHostsSync,
+  runMacCliHostsSync,
+} from "./marscode-sync-mac-cli.ts";
 import { buildMacDeployScript } from "./marscode-sync-mac-script.ts";
 import {
   loadFleetDeployForSync,
@@ -833,5 +838,136 @@ describe("runFleetSync orchestration and extracted-tree startup", () => {
     expect(res.status).toBe(0);
     expect(res.stdout).toContain("--fleet-config");
     expect(res.stdout).toContain("--skip-fleet");
+  });
+
+  it("plans and runs direct macOS CLI & host-guards sync without burst deferral", () => {
+    const sha = "a".repeat(40);
+    const prevSha = "b".repeat(40);
+    const macHost = {
+      name: "mac-workstation",
+      ssh: "mac-workstation",
+      kind: "macos-arm64-app" as const,
+      delivery: "feed" as const,
+      repo: "~/Dev/marscode",
+      dataRoot: "~/.local/share/marscode-sync",
+    };
+    const linuxHost = {
+      name: "linux-box",
+      ssh: "linux-box",
+      kind: "linux-x64-server" as const,
+      delivery: "feed" as const,
+    };
+
+    const plan = planMacCliHostsSync({
+      state: { version: 1, targets: {}, macCliHosts: { "mac-workstation": prevSha } },
+      fleetHosts: [linuxHost, macHost],
+      only: null,
+      skipCiHosts: false,
+      skipFleet: false,
+      force: false,
+      getChanged: () => ["packages/host-guards/src/gitGuard.ts"],
+    });
+    expect(plan.anyHostToSync).toBe(true);
+    expect(plan.hosts).toHaveLength(1);
+    expect(plan.hosts[0]?.decision).toEqual({
+      action: "build",
+      reason: "changed",
+      sinceSha: prevSha,
+    });
+
+    const unchanged = planMacCliHostsSync({
+      state: { version: 1, targets: {}, macCliHosts: { "mac-workstation": prevSha } },
+      fleetHosts: [macHost],
+      only: null,
+      skipCiHosts: false,
+      skipFleet: false,
+      force: false,
+      getChanged: () => ["apps/web/src/components/ChatView.tsx"],
+    });
+    expect(unchanged.anyHostToSync).toBe(false);
+    expect(unchanged.hosts[0]?.decision).toEqual({ action: "skip", reason: "unchanged" });
+
+    const sshChanged = planMacCliHostsSync({
+      state: { version: 1, targets: {}, macCliHosts: { "mac-workstation": prevSha } },
+      fleetHosts: [macHost],
+      only: null,
+      skipCiHosts: false,
+      skipFleet: false,
+      force: false,
+      getChanged: () => ["packages/ssh/src/index.ts"],
+    });
+    expect(sshChanged.anyHostToSync).toBe(true);
+
+    const script = buildMacCliSyncScript({
+      headSha: sha,
+      repo: "~/Dev/marscode",
+      dataRoot: "~/.local/share/marscode-sync",
+    });
+    expect(script).toContain("umask 022");
+    expect(script).toContain('CLI_DATA_ROOT="$DATA_ROOT/cli-sync"');
+    expect(script).toContain("-mmin +30");
+    expect(script).toContain("-mmin +1");
+    expect(script).toContain("rev-parse --is-inside-work-tree");
+    expect(script).toContain('git -C "$REPO" worktree prune');
+    expect(script).toContain("--skip-app --skip-fleet --skip-mobile --skip-ci-hosts");
+
+    // Extract the exact marscode-sync.ts CLI args rendered by buildMacCliSyncScript and parse with parseCliArgs.
+    const syncLine = script.split("\n").find((l) => l.includes("scripts/ship/marscode-sync.ts"));
+    expect(syncLine).toBeDefined();
+    const parseDir = makeTempDir("marscode-mac-cli-parse-");
+    const parsePrimary = NodePath.join(parseDir, "repo");
+    const parseDataRoot = NodePath.join(parseDir, "cli-sync");
+    NodeFS.mkdirSync(parsePrimary, { recursive: true });
+    NodeFS.mkdirSync(parseDataRoot, { recursive: true });
+    const rawTokens = syncLine!
+      .slice(syncLine!.indexOf('marscode-sync.ts"') + 'marscode-sync.ts"'.length)
+      .trim()
+      .split(/\s+/)
+      .map((tok) =>
+        tok
+          .replace(/^"|"$/g, "")
+          .replace("$HEAD_SHA", sha)
+          .replace("$REPO", parsePrimary)
+          .replace("$CLI_DATA_ROOT", parseDataRoot),
+      );
+    const parsedCli = parseCliArgs(rawTokens, parsePrimary);
+    expect(parsedCli.targetSha).toBe(sha);
+    expect(parsedCli.skipApp).toBe(true);
+    expect(parsedCli.skipFleet).toBe(true);
+    expect(parsedCli.skipMobile).toBe(true);
+    expect(parsedCli.skipCiHosts).toBe(true);
+
+    // Invalid fleet-deploy.json must fail loudly when --only mac-cli is explicitly requested.
+    const badCfgDir = makeTempDir("marscode-mac-cli-badcfg-");
+    const badCfgPath = NodePath.join(badCfgDir, "fleet-deploy.json");
+    NodeFS.writeFileSync(badCfgPath, "{not-json");
+    expect(() =>
+      loadFleetDeployForSync({
+        configPath: badCfgPath,
+        skipFleet: false,
+        only: new Set(["mac-cli"]),
+        warn: () => {},
+      }),
+    ).toThrow();
+
+    const synced: Record<string, string> = {};
+    const logs: string[] = [];
+    const warns: string[] = [];
+    const results = runMacCliHostsSync({
+      planned: plan.hosts,
+      primary: "/tmp/marscode",
+      headSha: sha,
+      env: {},
+      log: (m) => logs.push(m),
+      warn: (m) => warns.push(m),
+      onHostSynced: (name, s) => {
+        synced[name] = s;
+      },
+      runCmd: () => ({ status: 0, stdout: "", stderr: "" }),
+    });
+    expect(results).toEqual([{ host: "mac-workstation", ok: true }]);
+    expect(synced).toEqual({ "mac-workstation": sha });
+    expect(logs.some((l) => l.includes("synced macOS CLIs on mac-workstation"))).toBe(true);
+    expect(warns).toEqual([]);
   });
 });

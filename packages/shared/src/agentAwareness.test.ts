@@ -156,6 +156,56 @@ describe("projectThreadAwarenessV2", () => {
     // Its background agent can still wait for an approval.
     expect(finishedChild(false, 1)).toEqual({ id: "request-link-card", waitsForInput: false });
     expect(finishedChild(false, 0)).toBeNull();
+    // Runless server approvals (`userOnly: true`) outlive finished local subagent turns.
+    expect(
+      subagentUserWait({
+        creationSource: "mcp",
+        ...v2Thread({
+          status: "waiting",
+          activityRunStatus: null,
+          lineage: {
+            rootThreadId: "parent" as ThreadId,
+            parentThreadId: "parent" as ThreadId,
+            relationshipToParent: "subagent",
+          },
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("server-approval:guard:req-1"),
+            kind: "command",
+            createdAt: updatedAt,
+            userOnly: true,
+          },
+        }),
+        runningSubagentCount: 0,
+      }),
+    ).toEqual({ id: "server-approval:guard:req-1", waitsForInput: false });
+    // Top-level remote-delegated threads (`delegatedFrom`) are published directly, not via subagentUserWait
+    // (returning non-null here would self-enqueue the thread infinitely in AgentAwarenessRelay).
+    const remoteDelegated = {
+      ...v2Thread({
+        status: "waiting",
+        activityRunStatus: null,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("server-approval:guard:req-remote"),
+          kind: "command",
+          createdAt: updatedAt,
+          userOnly: true,
+        },
+      }),
+      delegatedFrom: {
+        environmentId: "env-parent" as EnvironmentId,
+        threadId: "parent" as ThreadId,
+        title: "Parent",
+      },
+      runningSubagentCount: 0,
+    };
+    expect(subagentUserWait({ creationSource: "mcp", ...remoteDelegated })).toBeNull();
+    expect(
+      projectThreadAwarenessV2({
+        environmentId: "env-1" as EnvironmentId,
+        project,
+        thread: remoteDelegated,
+      }),
+    ).toMatchObject({ phase: "waiting_for_approval" });
   });
   it("still reports outcomes for threads stored with a null delegatedFrom", () => {
     expect(

@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { validateCiHostsManifest, type CiHostsManifest } from "./ciHosts.ts";
 import { applyToolCatalog, trackedToolCatalog } from "./ciHostsCatalog.ts";
 import { reconcileMarscodeToolsOnHost } from "./ciHostSync.ts";
+import { runShipQueueCli } from "./cli.ts";
 import {
   buildHostProbeScript,
   evaluateHostCheckEntry,
@@ -26,6 +27,7 @@ import {
 } from "./hostPrefixPolicy.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { createPassClaim } from "./passRecord.ts";
+import { processStartTicks } from "./processIdentity.ts";
 import { evaluateToolDrift, formatToolDriftReport } from "./toolDrift.ts";
 import { reconcileToolDrift } from "./toolDriftReconcile.ts";
 import { readToolDriftReconcileState } from "./toolDriftReconcileState.ts";
@@ -647,5 +649,68 @@ describe("hosts check, drift, provision, and reconcile integration", () => {
     });
     expect(failRec.ok).toBe(false);
     expect(readToolDriftReconcileState(queueRoot).hosts["ci-b"]?.consecutiveFailures).toBe(1);
+  });
+
+  it("tightens .local/share/ship-queue/{live,versions} and prints usage on hosts drift --help", async () => {
+    const tmp = mkTempDir("sq-prefix-sub-");
+    const home = NodePath.join(tmp, "home");
+    const liveDir = NodePath.join(home, ".local", "share", "ship-queue", "live");
+    const versionsDir = NodePath.join(home, ".local", "share", "ship-queue", "versions");
+    NodeFS.mkdirSync(liveDir, { recursive: true });
+    NodeFS.mkdirSync(versionsDir, { recursive: true });
+    NodeFS.chmodSync(home, 0o750);
+    for (const rel of [".local", ".local/share", ".local/share/ship-queue"]) {
+      NodeFS.chmodSync(NodePath.join(home, rel), 0o755);
+    }
+    NodeFS.chmodSync(liveDir, 0o775);
+    NodeFS.chmodSync(versionsDir, 0o775);
+
+    const probe = runBash(buildHostPrefixProbeScript({}), home);
+    expect(probe.status).toBe(0);
+    expect(probe.stdout).toContain("mode:.local/share/ship-queue/live:0775");
+    expect(probe.stdout).toContain("mode:.local/share/ship-queue/versions:0775");
+
+    const repair = runBash(buildHostPrefixRepairScript({}), home);
+    expect(repair.status).toBe(0);
+    expect(modeOf(liveDir)).toBe(0o755);
+    expect(modeOf(versionsDir)).toBe(0o755);
+
+    let out = "";
+    let err = "";
+    const code = await runShipQueueCli(["hosts", "drift", "--help"], {
+      io: {
+        stdout: (t) => {
+          out += t;
+        },
+        stderr: (t) => {
+          err += t;
+        },
+        env: {},
+        cwd: tmp,
+      },
+    });
+    expect(code, err).toBe(0);
+    expect(out).toContain("ship-queue hosts <");
+
+    // Option values like `--reason -h` must not be mistaken for a standalone help flag.
+    let offOut = "";
+    let offErr = "";
+    const offCode = await runShipQueueCli(["hosts", "off", "nonexistent-host", "--reason", "-h"], {
+      io: {
+        stdout: (t) => {
+          offOut += t;
+        },
+        stderr: (t) => {
+          offErr += t;
+        },
+        env: {},
+        cwd: tmp,
+      },
+    });
+    expect(offOut).not.toContain("ship-queue hosts <");
+    expect(offCode !== 0 || offErr.length > 0).toBe(true);
+    // Live kernel startTicks must be populated on both Linux (/proc) and macOS (libproc).
+    const ticks = processStartTicks(process.pid);
+    expect(ticks).toMatch(/^\d+$/);
   });
 });

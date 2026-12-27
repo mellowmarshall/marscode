@@ -470,6 +470,28 @@ describe("v2 thread shell lists", () => {
       registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
         ?.pendingSubagentRequest,
     ).toBe("user_input");
+
+    // A runless server approval (`userOnly: true`, kind `"command"`) outlives a finished child
+    // waiting on background work and rolls up as `"approval"` on the parent thread.
+    const waitingOnServerApproval = {
+      ...finished,
+      status: "waiting" as const,
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("server-approval:guard:req-1041"),
+        kind: "command" as const,
+        createdAt: v2Now,
+        blocking: true,
+        userOnly: true,
+      },
+    };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [root, waitingOnServerApproval],
+    });
+    expect(
+      registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
+        ?.pendingSubagentRequest,
+    ).toBe("approval");
     registry.dispose();
   });
 

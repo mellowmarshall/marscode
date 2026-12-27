@@ -10130,6 +10130,60 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect("marks pending server approvals userOnly in both SQL and in-memory thread shells", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:projection-server-approval-user-only");
+      const nodeId = NodeId.make("node:server-approval:guard:req-1041");
+      const requestId = RuntimeRequestId.make("server-approval:guard:req-1041");
+      yield* projectionStore.apply(
+        threadCreatedEvent(
+          "event:server-approval-user-only:thread",
+          makeThread(threadId, now, {
+            createdBy: "agent",
+            creationSource: "mcp",
+            title: "Delegated server approval",
+          }),
+        ),
+      );
+      yield* projectionStore.apply({
+        id: EventId.make("event:server-approval-user-only:req"),
+        type: "runtime-request.updated",
+        threadId,
+        nodeId,
+        driver,
+        occurredAt: now,
+        payload: {
+          id: requestId,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("server-approval"),
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      const sqlShell = (yield* projectionStore.getShellSnapshot()).threads.find(
+        (t) => t.id === threadId,
+      );
+      const memShell = ProjectionStore.threadShellFromProjection(
+        yield* projectionStore.getThreadProjection(threadId),
+      );
+      for (const shell of [sqlShell, memShell]) {
+        assert.equal(shell?.pendingRuntimeRequest?.id, requestId);
+        assert.equal(shell?.pendingRuntimeRequest?.kind, "command");
+        assert.isTrue(shell?.pendingRuntimeRequest?.blocking);
+        assert.isTrue(shell?.pendingRuntimeRequest?.userOnly);
+      }
+    }),
+  );
+
   it.effect("counts history inherited by fork shells, but not by side chats", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;

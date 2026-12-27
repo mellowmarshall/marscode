@@ -31,6 +31,8 @@ export const BASE_STRICT_PREFIX_DIRS: ReadonlyArray<string> = [
   ".local/lib/marscode-tools",
   ".local/share",
   ".local/share/ship-queue",
+  ".local/share/ship-queue/live",
+  ".local/share/ship-queue/versions",
   ".local/share/ship-queue-ci",
   ".config",
 ];

@@ -94,6 +94,8 @@ const TRUSTED_BIN_PREFIXES = [
 const ROOT_SESSION_COMMS = new Set(["login", "sshd", "sshd-session", "agetty"]);
 const TERMINAL_ANCESTOR_EXES = new Set([
   "kitty",
+  "terminal",
+  "iterm2",
   "sshd",
   "sshd-session",
   "login",
@@ -215,12 +217,18 @@ function isTrustedTerminalBinary(exePath: string, procFs: ProcFsReader): boolean
   const base = NodePath.basename(exePath).toLowerCase();
   if (!TERMINAL_ANCESTOR_EXES.has(base)) return false;
   const st = procFs.stat(exePath);
-  if (!st) return false;
-  return (
-    st.uid === 0 &&
-    (st.mode & 0o002) === 0 &&
-    TRUSTED_BIN_PREFIXES.some((prefix) => exePath.startsWith(prefix))
-  );
+  if (!st || (st.mode & 0o002) !== 0) return false;
+  if (st.uid === 0 && TRUSTED_BIN_PREFIXES.some((prefix) => exePath.startsWith(prefix))) {
+    return true;
+  }
+  if (
+    procFs.platform?.() === "darwin" &&
+    (st.uid === 0 || st.uid === procFs.currentUid()) &&
+    (exePath.startsWith("/System/Applications/") || exePath.startsWith("/Applications/"))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function hasTerminalAncestor(options?: {
@@ -231,6 +239,8 @@ export function hasTerminalAncestor(options?: {
   const procFs = options?.procFs ?? defaultProcFs;
   if (!procFs.hasProc()) return true;
   const selfCg = readProcCgroup(options?.startPid ?? "self", procFs);
+  // Only Linux systemd terminal scopes isolate T3 terminals from agent processes under t3ServerPid.
+  // macOS lacks cgroups, so an agent under t3ServerPid must never be allowed to self-attest via a PTY.
   const inT3TermScope = T3_TERMINAL_SCOPE_RE.test(selfCg) && !isAgentCgroup(selfCg);
   const t3Pid = inT3TermScope ? (options?.t3ServerPid ?? null) : null;
 

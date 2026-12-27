@@ -2,6 +2,7 @@
 import * as NodePath from "node:path";
 import { AGENT_THREAD_ENV } from "@t3tools/shared/procIdentity";
 
+import { isTrustedMacAppServerBinary } from "./darwinProc.ts";
 import { isTempPath, TEST_TMP_PREFIXES } from "./hostConfig.ts";
 import {
   defaultProcFs,
@@ -123,6 +124,8 @@ export function isTrustedT3ServerProcess(
     exeOk = argv
       .slice(1)
       .some((arg) => isServerScriptArg(arg) && !isUntrustedPath(procFs.realpath(arg)));
+  } else if (isTrustedMacAppServerBinary(exe, argv, procFs, isServerScriptArg)) {
+    exeOk = true;
   }
 
   if (!exeOk) return false;

@@ -150,7 +150,8 @@ export function loadFleetDeployForSync(input: {
         (input.only.has("fleet") ||
           input.only.has(FLEET_ROLLOUT_TARGET_ID) ||
           input.only.has(UPDATE_FEED_TARGET_ID) ||
-          input.only.has("feed")));
+          input.only.has("feed") ||
+          input.only.has("mac-cli")));
     if (fleetOnly) throw err;
     input.warn(`marscode-sync: warning: ignoring invalid fleet config: ${String(err)}`);
     return { hosts: [] };

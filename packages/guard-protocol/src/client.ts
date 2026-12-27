@@ -15,6 +15,8 @@ import {
   canonicalReal,
   DEFAULT_GUARD_SOCKET_NAME,
   defaultGuardSocketDir,
+  markDarwinVerifiedSocket,
+  verifyDarwinSocketOnConnect,
   verifyLinuxSocketPeer,
 } from "./socketPeer.ts";
 import type { GuardTaskSpec } from "./taskGrant.ts";
@@ -104,6 +106,7 @@ export function resolveGuardSocketPath(
     // A test's stand-in broker is not the MarsCode server, so the peer check is the real one's.
     const harnessBroker = canonicalSocketDirForTests !== null && !(GUARD_SOCKET_ENV in env);
     if (!testMode && !harnessBroker && !verifyLinuxSocketPeer(sockPath, uid, st)) return null;
+    if (!testMode && !harnessBroker) markDarwinVerifiedSocket(sockPath);
     return sockPath;
   } catch {
     return null;
@@ -131,10 +134,16 @@ export function resolveGuardRequestTimeoutMs(
   return DEFAULT_REQUEST_TIMEOUT_MS;
 }
 
+export interface SendGuardRpcOptions {
+  readonly verifyDarwinPeer?: boolean | undefined;
+  readonly expectedServerPid?: number | undefined;
+}
+
 export function sendGuardRpc(
   socketPath: string,
   payload: Record<string, unknown>,
   timeoutMs: number,
+  options?: SendGuardRpcOptions,
 ): Promise<
   | { readonly ok: true; readonly data: Record<string, unknown> }
   | { readonly ok: false; readonly errCode: "unreachable" | "timeout" | "protocol" }
@@ -154,19 +163,34 @@ export function sendGuardRpc(
     };
 
     const socket = NodeNet.createConnection(socketPath);
+    socket.pause();
     const timer = setTimeout(() => finish({ ok: false, errCode: "timeout" }), timeoutMs);
     const chunks: Buffer[] = [];
     let totalBytes = 0;
+    let peerVerified = false;
 
     socket.on("error", () => finish({ ok: false, errCode: "unreachable" }));
     socket.on("connect", () => {
-      try {
-        socket.write(`${JSON.stringify(payload)}\n`);
-      } catch {
-        finish({ ok: false, errCode: "unreachable" });
-      }
+      void verifyDarwinSocketOnConnect(socket, socketPath, options).then((ok) => {
+        if (settled) return;
+        if (!ok) {
+          finish({ ok: false, errCode: "unreachable" });
+          return;
+        }
+        peerVerified = true;
+        socket.resume();
+        try {
+          socket.write(`${JSON.stringify(payload)}\n`);
+        } catch {
+          finish({ ok: false, errCode: "unreachable" });
+        }
+      });
     });
     socket.on("data", (chunk: Buffer) => {
+      if (!peerVerified) {
+        finish({ ok: false, errCode: "unreachable" });
+        return;
+      }
       totalBytes += chunk.byteLength;
       if (totalBytes > MAX_RESPONSE_BYTES) {
         finish({ ok: false, errCode: "protocol" });
@@ -191,6 +215,10 @@ export function sendGuardRpc(
       chunks.push(chunk);
     });
     socket.on("end", () => {
+      if (!peerVerified) {
+        finish({ ok: false, errCode: "unreachable" });
+        return;
+      }
       if (chunks.length === 0) {
         finish({ ok: false, errCode: "protocol" });
         return;

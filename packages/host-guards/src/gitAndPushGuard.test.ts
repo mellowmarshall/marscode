@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { BUILTINS, COMMIT_CREATING_SUBS, READ_ONLY_NO_HOOK_SUBS } from "./gitCommandSets.ts";
 import { decideGit } from "./gitGuard.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
 import { decidePush } from "./pushGuard.ts";
@@ -721,5 +722,20 @@ describe("gitGuard and pushGuard against real git repos", () => {
     ]) {
       expect(decideGit(args, {}, worktreeDir, config).verdict, args.join(" ")).toBe("deny");
     }
+  });
+
+  it("includes every read-only, commit-creating, and bundle built-in in BUILTINS so alias.<cmd> cannot spoof them", () => {
+    for (const cmd of READ_ONLY_NO_HOOK_SUBS) {
+      expect(BUILTINS.has(cmd), `READ_ONLY_NO_HOOK_SUBS entry ${cmd} missing from BUILTINS`).toBe(
+        true,
+      );
+    }
+    for (const cmd of COMMIT_CREATING_SUBS) {
+      expect(BUILTINS.has(cmd), `COMMIT_CREATING_SUBS entry ${cmd} missing from BUILTINS`).toBe(
+        true,
+      );
+    }
+    expect(BUILTINS.has("bundle")).toBe(true);
+    expect(BUILTINS.has("read-tree")).toBe(true);
   });
 });

@@ -243,17 +243,27 @@ export async function handlePeerSubmit(input: {
           command: "git",
           args: ["bundle", "verify", bundlePath],
           cwd: primary,
-          env: { GIT_TERMINAL_PROMPT: "0" },
+          env: { GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
         });
       let verified = await verifyBundle();
-      if (verified.exitCode !== 0) {
+      const missingPrereq = (output: string) =>
+        /lacks (?:this|these) prerequisite|missing.*prerequisite|requires (?:this|these) (?:\d+ )?refs?|cannot verify.*thin/i.test(
+          output,
+        );
+      if (verified.exitCode !== 0 && missingPrereq(`${verified.stderr}\n${verified.stdout}`)) {
         await git(deps.run, primary, ["fetch", "-q", "origin"]);
         verified = await verifyBundle();
       }
       if (verified.exitCode !== 0) {
+        const combined = `${verified.stderr}\n${verified.stdout}`;
         const detail = (verified.stderr || verified.stdout).trim().split("\n").at(-1) ?? "";
+        if (missingPrereq(combined)) {
+          return refuse(
+            `controller is missing prerequisite commits for ${branch}; fetch/rebase onto origin/${baseBranch} and resubmit${detail ? ` (${detail})` : ""}`,
+          );
+        }
         return refuse(
-          `controller is missing prerequisite commits for ${branch}; fetch/rebase onto origin/${baseBranch} and resubmit${detail ? ` (${detail})` : ""}`,
+          `could not verify git bundle for ${branch}: ${detail || `exit ${verified.exitCode}`}`,
         );
       }
 

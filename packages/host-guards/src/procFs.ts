@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { parseProcEnvironValue, parseProcStatParent } from "@t3tools/shared/procIdentity";
 
+import { createDarwinProcFs } from "./darwinProc.ts";
 import { canonicalHomeDir, safeRealpath } from "./hostConfig.ts";
 
 const PROC_NET_UNIX_RE = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)\s+(\d+)\s+(.*)$/;
@@ -16,6 +17,7 @@ export interface ProcStatMeta {
 }
 
 export interface ProcFsReader {
+  readonly platform?: () => NodeJS.Platform;
   readonly hasProc: () => boolean;
   readonly selfPid: () => number;
   readonly currentUid: () => number;
@@ -37,6 +39,8 @@ function createNodeProcFs(): ProcFsReader {
     isFile: st.isFile(),
   });
   return {
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone CLI has no Effect runtime.
+    platform: () => process.platform,
     hasProc: () => NodeFS.existsSync("/proc"),
     selfPid: () => process.pid,
     currentUid: () => (typeof process.getuid === "function" ? process.getuid() : 0),
@@ -80,7 +84,11 @@ function createNodeProcFs(): ProcFsReader {
   };
 }
 
-export const defaultProcFs: ProcFsReader = createNodeProcFs();
+export const defaultProcFs: ProcFsReader =
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone CLI has no Effect runtime.
+  process.platform === "darwin" && !NodeFS.existsSync("/proc")
+    ? createDarwinProcFs()
+    : createNodeProcFs();
 
 export interface ParsedProcStat {
   readonly comm: string;
@@ -203,11 +211,13 @@ export function verifyServerOwnsSocket(
 ): boolean {
   const table = procFs.readText("/proc/net/unix");
   if (!table) return false;
+  const realSockPath = procFs.realpath(sockPath);
   let listeningInode: string | null = null;
   for (const line of table.split("\n")) {
     const m = PROC_NET_UNIX_RE.exec(line);
     if (!m) continue;
-    if (m[1] === "01" && (m[3]?.trimEnd() ?? "") === sockPath) {
+    const rawPath = m[3]?.trimEnd() ?? "";
+    if (m[1] === "01" && (rawPath === sockPath || procFs.realpath(rawPath) === realSockPath)) {
       listeningInode = m[2] ?? null;
       break;
     }

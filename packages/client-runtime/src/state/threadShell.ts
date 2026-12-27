@@ -173,7 +173,7 @@ const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
     subagents ask on their parent, so they are skipped. */
 export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
   if (
-    (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom === undefined) ||
+    (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom == null) ||
     isProviderNativeSubagentThread(thread)
   ) {
     return null;
