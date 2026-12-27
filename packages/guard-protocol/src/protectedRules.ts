@@ -53,7 +53,9 @@ export const PROTECTED_RULES: ReadonlyArray<ProtectedRule> = [
   {
     test: (p) =>
       p === SHIP_DECLARATION_FILE ||
+      p.startsWith(`${SHIP_DECLARATION_FILE}/`) ||
       p === LEGACY_SHIP_DECLARATION_FILE ||
+      p.startsWith(`${LEGACY_SHIP_DECLARATION_FILE}/`) ||
       p.startsWith("scripts/ship/"),
     gateId: "ship-declaration",
     reason: "ship-queue declaration or step script modified",

@@ -118,12 +118,43 @@ describe("declarationFile resolution", () => {
     const corruptRunner: ProcessRunner = async (req) => {
       if (req.args.includes("cat-file")) return { exitCode: 1, stdout: "", stderr: "corrupt" };
       if (req.args.includes("ls-tree")) {
-        return { exitCode: 0, stdout: ".ship-queue.conf\n", stderr: "" };
+        return {
+          exitCode: 0,
+          stdout: `100644 blob ${"a".repeat(40)}\t.ship-queue.conf\n`,
+          stderr: "",
+        };
       }
       return runProcess(req);
     };
     await expect(readShipConfAtCommitStrict(corruptRunner, dir, "HEAD")).rejects.toThrow(
       "cannot read HEAD:.ship-queue.conf",
     );
+  });
+
+  it("rejects git trees and symlink blobs at .ship-queue.conf instead of hiding .tree-guard.conf", async () => {
+    const treeDir = makeGitRepo();
+    NodeFS.writeFileSync(NodePath.join(treeDir, ".tree-guard.conf"), "ship_repo=legacy-repo\n");
+    NodeFS.mkdirSync(NodePath.join(treeDir, ".ship-queue.conf"));
+    NodeFS.writeFileSync(NodePath.join(treeDir, ".ship-queue.conf", "nested"), "noop\n");
+    NodeChildProcess.execFileSync("git", ["add", "-A"], { cwd: treeDir });
+    NodeChildProcess.execFileSync("git", ["commit", "-q", "-m", "dir shadow"], { cwd: treeDir });
+
+    await expect(readShipConfAtCommitStrict(runProcess, treeDir, "HEAD")).rejects.toThrow(
+      "not a regular file",
+    );
+    expect(await readShipConfAtCommit(runProcess, treeDir, "HEAD")).toBeNull();
+
+    const linkDir = makeGitRepo();
+    NodeFS.writeFileSync(NodePath.join(linkDir, ".tree-guard.conf"), "ship_repo=legacy-repo\n");
+    NodeFS.symlinkSync(".tree-guard.conf", NodePath.join(linkDir, ".ship-queue.conf"));
+    NodeChildProcess.execFileSync("git", ["add", "-A"], { cwd: linkDir });
+    NodeChildProcess.execFileSync("git", ["commit", "-q", "-m", "symlink shadow"], {
+      cwd: linkDir,
+    });
+
+    await expect(readShipConfAtCommitStrict(runProcess, linkDir, "HEAD")).rejects.toThrow(
+      "not a regular file",
+    );
+    expect(await readShipConfAtCommit(runProcess, linkDir, "HEAD")).toBeNull();
   });
 });

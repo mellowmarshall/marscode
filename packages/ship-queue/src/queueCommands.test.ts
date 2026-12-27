@@ -151,7 +151,6 @@ describe("the CI turn by hand", () => {
       (await cli(fx, ["ci-busy", "--take", "--pid", `${other.pid}foo`, "--repo", slug])).code,
     ).toBe(2);
     const envFallback = await cli(fx, ["ci-busy", "--pid", String(other.pid)], {
-      SHIP_QUEUE_TURN_REPO: "",
       TREE_GUARD_RUN_REPO: slug,
     });
     expect(envFallback.code).toBe(0);

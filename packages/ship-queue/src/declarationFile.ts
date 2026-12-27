@@ -24,23 +24,57 @@ export interface ShipConfPathMatch {
   readonly exists: boolean;
 }
 
-/** Reads `.ship-queue.conf` at COMMIT, falling back to `.tree-guard.conf`; null when absent. */
+const REGULAR_GIT_MODES = new Set(["100644", "100755"]);
+const LS_TREE_LINE_RE = /^([0-7]{6})\s+(\S+)\s+([0-9a-f]{40,64})\t(.+)$/;
+
+type GitTreeEntryCheck =
+  | { readonly kind: "absent" }
+  | { readonly kind: "regular" }
+  | { readonly kind: "non-regular"; readonly mode: string }
+  | { readonly kind: "error" };
+
+async function inspectGitDeclarationEntry(
+  run: ProcessRunner,
+  cwd: string,
+  commit: string,
+  file: string,
+): Promise<GitTreeEntryCheck> {
+  const listed = await git(run, cwd, ["ls-tree", commit, "--", file]);
+  if (listed.exitCode !== 0) return { kind: "error" };
+  const line = listed.stdout
+    .split(/\r?\n/)
+    .map((entry) => entry.trimEnd())
+    .find((entry) => entry.length > 0);
+  if (!line) return { kind: "absent" };
+  const match = LS_TREE_LINE_RE.exec(line);
+  if (!match?.[1] || !match[2]) return { kind: "error" };
+  if (match[2] === "blob" && REGULAR_GIT_MODES.has(match[1])) {
+    return { kind: "regular" };
+  }
+  return { kind: "non-regular", mode: `${match[1]} ${match[2]}` };
+}
+
+/** Reads regular-file `.ship-queue.conf` at COMMIT, falling back to `.tree-guard.conf`; null when absent or non-regular. */
 export async function readShipConfAtCommit(
   run: ProcessRunner,
   cwd: string,
   commit: string,
 ): Promise<ShipConfRead | null> {
   for (const file of SHIP_DECLARATION_FILES) {
+    const entry = await inspectGitDeclarationEntry(run, cwd, commit, file);
+    if (entry.kind === "absent") continue;
+    if (entry.kind !== "regular") return null;
     const text = await gitOut(run, cwd, ["show", `${commit}:${file}`]);
     if (text !== null) return { file, text };
+    return null;
   }
   return null;
 }
 
 /**
  * Fail-closed git read: returns null only when `git ls-tree` confirms neither declaration file
- * exists in COMMIT's tree; throws if a file exists but is unreadable/corrupt or git cannot read
- * the commit.
+ * exists in COMMIT's tree; throws if an entry is a tree/symlink/non-regular file, its blob is
+ * unreadable/corrupt, or git cannot read the commit.
  */
 export async function readShipConfAtCommitStrict(
   run: ProcessRunner,
@@ -49,10 +83,16 @@ export async function readShipConfAtCommitStrict(
 ): Promise<ShipConfRead | null> {
   for (const file of SHIP_DECLARATION_FILES) {
     const spec = `${commit}:${file}`;
+    const entry = await inspectGitDeclarationEntry(run, cwd, commit, file);
+    if (entry.kind === "absent") continue;
+    if (entry.kind === "non-regular") {
+      throw new Error(`${spec} is not a regular file (${entry.mode}) in ${cwd}`);
+    }
+    if (entry.kind === "error") {
+      throw new Error(`cannot read ${spec} in ${cwd}`);
+    }
     const existsRes = await git(run, cwd, ["cat-file", "-e", spec]);
     if (existsRes.exitCode !== 0) {
-      const listed = await git(run, cwd, ["ls-tree", "--name-only", commit, "--", file]);
-      if (listed.exitCode === 0 && listed.stdout.trim() === "") continue;
       throw new Error(`cannot read ${spec} in ${cwd}`);
     }
     const text = await gitOut(run, cwd, ["show", spec]);
