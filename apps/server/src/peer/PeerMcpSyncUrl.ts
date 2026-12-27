@@ -4,7 +4,7 @@ export const PLAIN_ENV_REF = /^\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
 export const NON_EMPTY_ENV_FALLBACK_REF = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*:-([^}]+)\}/;
 
 export const SENSITIVE_CREDENTIAL_KEY =
-  /(?:^|[_-])(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth|credential|cookie|session|dsn|connection[_-]?string)(?:$|[_-])|(?:api|access|private|auth)Key|(?:access|refresh|auth|bearer|client)Token|clientSecret/i;
+  /(?:^|[_-])(?:key|keys|token|tokens|secret|secrets|password|passwords|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth|authorization|credential|credentials|cookie|cookies|session|dsn|connection[_-]?string|sig|signature|jwt|pat|bearer)(?:$|[_-])|(?:api|access|private|auth)Key|(?:access|refresh|auth|bearer|client)Token|clientSecret/i;
 
 const INLINE_CREDENTIAL_URI = /[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@/i;
 
@@ -68,23 +68,19 @@ function isHostLocalIpv6(hextets: readonly number[]): boolean {
   return (hextets[0]! & 0xffc0) === 0xfe80;
 }
 
-function hasSensitiveParams(params: URLSearchParams): boolean {
-  for (const [paramName, paramValue] of params) {
-    if (
-      SENSITIVE_CREDENTIAL_KEY.test(paramName.trim()) &&
-      paramValue !== "" &&
-      !PLAIN_ENV_REF.test(paramValue)
-    ) {
+function hasLiteralParams(params: URLSearchParams): boolean {
+  for (const [, paramValue] of params) {
+    if (paramValue !== "" && !PLAIN_ENV_REF.test(paramValue)) {
       return true;
     }
   }
   return false;
 }
 
-function hasSensitiveUrlParamsOrHash(parsed: URL): boolean {
-  if (hasSensitiveParams(parsed.searchParams)) return true;
+function hasLiteralUrlParamsOrHash(parsed: URL): boolean {
+  if (hasLiteralParams(parsed.searchParams)) return true;
   if (parsed.hash.length > 1 && parsed.hash.includes("=")) {
-    return hasSensitiveParams(new URLSearchParams(parsed.hash.slice(1)));
+    return hasLiteralParams(new URLSearchParams(parsed.hash.slice(1)));
   }
   return false;
 }
@@ -98,7 +94,7 @@ export function hasPlaintextCredentialUri(raw: string): boolean {
   try {
     const parsed = new URL(raw.slice(start));
     if (parsed.username !== "" || parsed.password !== "") return true;
-    return hasSensitiveUrlParamsOrHash(parsed);
+    return hasLiteralUrlParamsOrHash(parsed);
   } catch {
     return false;
   }
@@ -114,7 +110,7 @@ export function isSyncableHttpUrl(rawUrl: string): boolean {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   if (parsed.username !== "" || parsed.password !== "") return false;
-  if (hasSensitiveUrlParamsOrHash(parsed)) return false;
+  if (hasLiteralUrlParamsOrHash(parsed)) return false;
   const host = normalizeHostname(parsed.hostname);
   if (host.length === 0 || host === "localhost" || host.endsWith(".localhost")) return false;
   const ipv4 = parseIpv4Octets(host);

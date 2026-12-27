@@ -22,20 +22,6 @@ export const MAX_SYNC_MCP_SERVERS = 64;
 
 const PLAIN_HEADER_REF = /^(?:(?:Bearer|Basic|Token) )?\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
 
-const SENSITIVE_HTTP_HEADERS: ReadonlySet<string> = new Set([
-  "authorization",
-  "proxy-authorization",
-  "cookie",
-  "set-cookie",
-  "x-api-key",
-  "api-key",
-  "x-auth-token",
-  "x-access-token",
-]);
-
-const SENSITIVE_ENV_NAME =
-  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|COOKIE|SESSION|DSN|CONNECTION_STRING)(?:$|_)/i;
-
 const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:$/;
 const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
 
@@ -119,15 +105,11 @@ function sanitizePortableVariables(
     if (kind === "env" && hasPlaintextCredentialUri(variable.value)) return null;
     const trimmedName = variable.name.trim();
     if (kind === "header") {
-      if (
-        SENSITIVE_HTTP_HEADERS.has(trimmedName.toLowerCase()) &&
-        variable.value !== "" &&
-        !PLAIN_HEADER_REF.test(variable.value)
-      ) {
+      if (variable.value !== "" && !PLAIN_HEADER_REF.test(variable.value)) {
         return null;
       }
     } else if (
-      SENSITIVE_ENV_NAME.test(trimmedName) &&
+      SENSITIVE_CREDENTIAL_KEY.test(trimmedName) &&
       variable.value !== "" &&
       !PLAIN_ENV_REF.test(variable.value)
     ) {
@@ -176,13 +158,8 @@ function sanitizePortableOAuth(
 function isPlaintextCredentialHeaderSpec(rawHeader: string): boolean {
   const colonIndex = rawHeader.indexOf(":");
   if (colonIndex <= 0) return false;
-  const headerName = rawHeader.slice(0, colonIndex).trim().toLowerCase();
   const headerValue = rawHeader.slice(colonIndex + 1).trim();
-  return (
-    SENSITIVE_HTTP_HEADERS.has(headerName) &&
-    headerValue !== "" &&
-    !PLAIN_HEADER_REF.test(headerValue)
-  );
+  return headerValue !== "" && !PLAIN_HEADER_REF.test(headerValue);
 }
 
 function hasPlaintextCredentialArgs(args: ReadonlyArray<string>): boolean {

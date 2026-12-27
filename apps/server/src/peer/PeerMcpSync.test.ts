@@ -193,6 +193,30 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
             headers: [],
           },
         },
+        [McpServerName.make("query-key-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1?key=plaintext_key_123",
+            headers: [],
+          },
+        },
+        [McpServerName.make("vendor-header-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1",
+            headers: [{ name: "X-Goog-Api-Key", value: "AIzaSyLiteral", sensitive: false }],
+          },
+        },
+        [McpServerName.make("private-token-header-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1",
+            headers: [{ name: "Private-Token", value: "glpat-literal", sensitive: false }],
+          },
+        },
         [McpServerName.make("disabled-stdio")]: {
           enabled: false,
           transport: {
@@ -206,9 +230,9 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
           enabled: true,
           transport: {
             type: "http",
-            url: "https://mcp.example.com/v1?version=2&access_token=${MCP_QUERY_TOKEN}",
+            url: "https://mcp.example.com/v1?key=${MCP_QUERY_KEY}",
             headers: [
-              { name: "X-Client", value: "desktop", sensitive: false },
+              { name: "X-Goog-Api-Key", value: "${GOOG_API_KEY}", sensitive: false },
               { name: "Authorization", value: "Bearer ${MCP_TOKEN}", sensitive: false },
             ],
             oauth: {
@@ -348,9 +372,9 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
       name: McpServerName.make("remote-http"),
       transport: {
         type: "http",
-        url: "https://mcp.example.com/v1?version=2&access_token=${MCP_QUERY_TOKEN}",
+        url: "https://mcp.example.com/v1?key=${MCP_QUERY_KEY}",
         headers: [
-          { name: "X-Client", value: "desktop", sensitive: false },
+          { name: "X-Goog-Api-Key", value: "${GOOG_API_KEY}", sensitive: false },
           { name: "Authorization", value: "Bearer ${MCP_TOKEN}", sensitive: false },
         ],
         oauth: {
