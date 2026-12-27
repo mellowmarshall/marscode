@@ -1,6 +1,10 @@
-import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
+import type {
+  McpServerConfig,
+  McpServerName,
+  McpServerProjectOverride,
+} from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProjectScript } from "@t3tools/contracts/project";
@@ -441,6 +445,12 @@ export class ServerSettingsService extends Context.Service<
       instance: ProviderInstanceConfig,
     ) => Effect.Effect<boolean, ServerSettingsError>;
 
+    readonly provisionMcpServer?: (
+      name: McpServerName,
+      server: McpServerConfig,
+      options?: { readonly eager?: boolean | undefined },
+    ) => Effect.Effect<boolean, ServerSettingsError>;
+
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
     readonly updateProjectMcpServer: (
       projectId: ProjectId,
@@ -558,6 +568,35 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
             };
           }),
         );
+      }).pipe(Effect.map(() => applied));
+    },
+    provisionMcpServer: (name, server, options) => {
+      let applied = false;
+      return updateTestSettings((currentSettings) => {
+        if (
+          Object.hasOwn(currentSettings.mcpServers, name) ||
+          currentSettings.autoProvisionedMcpServerNames.includes(name) ||
+          isManagedSettingPath(managedPolicy, "mcpServers") ||
+          isManagedSettingPath(managedPolicy, "autoProvisionedMcpServerNames")
+        ) {
+          return Effect.succeed(currentSettings);
+        }
+        applied = true;
+        const shouldAddEager =
+          options?.eager === true &&
+          !currentSettings.eagerMcpServers.includes(name) &&
+          !isManagedSettingPath(managedPolicy, "eagerMcpServers");
+        return Effect.succeed({
+          ...currentSettings,
+          mcpServers: {
+            ...currentSettings.mcpServers,
+            [name]: server,
+          },
+          autoProvisionedMcpServerNames: [...currentSettings.autoProvisionedMcpServerNames, name],
+          ...(shouldAddEager
+            ? { eagerMcpServers: [...currentSettings.eagerMcpServers, name] }
+            : {}),
+        });
       }).pipe(Effect.map(() => applied));
     },
     updateProjectMcpServer: (projectId, name, server) =>
@@ -2124,6 +2163,37 @@ const make = Effect.gen(function* () {
               };
             }),
           );
+        },
+        { skipWhenSameRef: true },
+      ).pipe(Effect.map(() => applied));
+    },
+    provisionMcpServer: (name, server, options) => {
+      let applied = false;
+      return updateAndPersistSettings(
+        {},
+        (current) => {
+          if (
+            Object.hasOwn(current.mcpServers, name) ||
+            current.autoProvisionedMcpServerNames.includes(name) ||
+            isManagedSettingPath(managedPolicy, "mcpServers") ||
+            isManagedSettingPath(managedPolicy, "autoProvisionedMcpServerNames")
+          ) {
+            return Effect.succeed(current);
+          }
+          applied = true;
+          const shouldAddEager =
+            options?.eager === true &&
+            !current.eagerMcpServers.includes(name) &&
+            !isManagedSettingPath(managedPolicy, "eagerMcpServers");
+          return Effect.succeed({
+            ...current,
+            mcpServers: {
+              ...current.mcpServers,
+              [name]: server,
+            },
+            autoProvisionedMcpServerNames: [...current.autoProvisionedMcpServerNames, name],
+            ...(shouldAddEager ? { eagerMcpServers: [...current.eagerMcpServers, name] } : {}),
+          });
         },
         { skipWhenSameRef: true },
       ).pipe(Effect.map(() => applied));

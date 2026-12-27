@@ -1,0 +1,734 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { McpServerName } from "@t3tools/contracts/agentTools";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as TestClock from "effect/testing/TestClock";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Toolkit from "effect/ai/Toolkit";
+
+import type { McpClientSession } from "../auth/EnvironmentAuth.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpSync from "./PeerMcpSync.ts";
+import {
+  collectSyncableMcpServers,
+  expandSyncHomePath,
+  normalizeHomePrefix,
+  sanitizeIncomingMcpTransport,
+} from "./PeerMcpSyncPortable.ts";
+import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+
+const hub = descriptorOf("environment-hub", "Hub", { linkMcpSync: true });
+const spoke = descriptorOf("environment-spoke", "Spoke", { linkMcpSync: true });
+const oldSpoke = descriptorOf("environment-old-spoke", "Old Spoke");
+const NoTools = Toolkit.make();
+
+const serveSpoke = (descriptor: ExecutionEnvironmentDescriptor = spoke) =>
+  servePeer(
+    descriptor,
+    McpHttpServer.toolkitRegistration(NoTools, McpToolAccess.toLayer(NoTools, {})),
+  );
+
+const fakePeerCaller = (access: McpClientSession["access"] = "full-access"): McpClientSession => ({
+  sessionId: AuthSessionId.make("session-1"),
+  label: "Hub",
+  access,
+  peerLink: true,
+});
+
+it("collectSyncableMcpServers keeps enabled portable non-secret servers and normalizes home paths", () => {
+  const entries = collectSyncableMcpServers(
+    {
+      mcpServers: {
+        [McpServerName.make("local-search")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/search-mcp",
+            args: ["serve", "--config", "/home/alice/.config/search.json"],
+            env: [
+              { name: "SEARCH_DIR", value: "/home/alice/.cache/search", sensitive: false },
+              { name: "API_TOKEN", value: "${SEARCH_API_TOKEN}", sensitive: false },
+            ],
+          },
+        },
+        [McpServerName.make("secret-stdio")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/secret-mcp",
+            args: [],
+            env: [{ name: "SECRET_KEY", value: "top-secret", sensitive: true }],
+          },
+        },
+        [McpServerName.make("disabled-stdio")]: {
+          enabled: false,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/disabled-mcp",
+            args: [],
+            env: [],
+          },
+        },
+        [McpServerName.make("remote-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1",
+            headers: [{ name: "X-Client", value: "desktop", sensitive: false }],
+            oauth: { clientId: "public-client" },
+          },
+        },
+        [McpServerName.make("loopback-v4")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://127.0.0.1:8787/mcp", headers: [] },
+        },
+        [McpServerName.make("loopback-localhost")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://localhost:8787/mcp", headers: [] },
+        },
+        [McpServerName.make("loopback-v6")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://[::1]:8787/mcp", headers: [] },
+        },
+        [McpServerName.make("loopback-mapped")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://[::ffff:127.0.0.1]:8787/mcp", headers: [] },
+        },
+        [McpServerName.make("secret-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/auth",
+            headers: [{ name: "Authorization", value: "", sensitive: true, valueRedacted: true }],
+          },
+        },
+        [McpServerName.make("secret-oauth")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/oauth",
+            headers: [],
+            oauth: {
+              clientId: "cid",
+              clientSecret: { value: "shh", sensitive: true },
+            },
+          },
+        },
+      },
+      eagerMcpServers: ["local-search"],
+    },
+    "/home/alice",
+  );
+
+  expect(entries).toEqual([
+    {
+      name: McpServerName.make("local-search"),
+      transport: {
+        type: "stdio",
+        command: "~/.local/bin/search-mcp",
+        args: ["serve", "--config", "~/.config/search.json"],
+        env: [
+          { name: "SEARCH_DIR", value: "~/.cache/search", sensitive: false },
+          { name: "API_TOKEN", value: "${SEARCH_API_TOKEN}", sensitive: false },
+        ],
+      },
+      eager: true,
+    },
+    {
+      name: McpServerName.make("remote-http"),
+      transport: {
+        type: "http",
+        url: "https://mcp.example.com/v1",
+        headers: [{ name: "X-Client", value: "desktop", sensitive: false }],
+        oauth: { clientId: "public-client" },
+      },
+    },
+  ]);
+
+  expect(normalizeHomePrefix("C:\\Users\\alice\\.local\\bin\\tool.exe", "C:\\Users\\alice")).toBe(
+    "~/.local/bin/tool.exe",
+  );
+  expect(normalizeHomePrefix("/opt/tool", "/")).toBe("/opt/tool");
+});
+
+it.effect("expands ~/ paths safely on receiver and rejects traversal and loopback URLs", () =>
+  Effect.gen(function* () {
+    const pathService = yield* Path.Path;
+    expect(expandSyncHomePath("~/.local/bin/tool", "/Users/bob", pathService)).toBe(
+      pathService.join("/Users/bob", ".local", "bin", "tool"),
+    );
+    expect(expandSyncHomePath("~/.local/../../etc/passwd", "/Users/bob", pathService)).toBeNull();
+    expect(
+      sanitizeIncomingMcpTransport(
+        { type: "stdio", command: "~/.local/../bin/tool", args: [], env: [] },
+        "/Users/bob",
+        pathService,
+      ),
+    ).toBeNull();
+    expect(
+      sanitizeIncomingMcpTransport(
+        { type: "http", url: "http://sub.localhost:9000/mcp", headers: [] },
+        "/Users/bob",
+        pathService,
+      ),
+    ).toBeNull();
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "receiver expands ~/ against receiver home, falls back to ~/.local/bin for bare commands, and honors managed locks",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const receiverHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-peer-mcp-home-" });
+        const localBinDir = path.join(receiverHome, ".local", "bin");
+        yield* fs.makeDirectory(localBinDir, { recursive: true });
+        const homeTool = path.join(localBinDir, "search-mcp");
+        const bareTool = path.join(localBinDir, "bare-mcp");
+        yield* fs.writeFileString(homeTool, "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(homeTool, 0o755);
+        yield* fs.writeFileString(bareTool, "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(bareTool, 0o755);
+
+        const settingsLayer = ServerSettings.layerTest({});
+        const receiverCtx = yield* PeerMcpSync.layerReceiver.pipe(
+          Layer.provideMerge(settingsLayer),
+          Layer.provide(Layer.succeed(HostProcess.HomeDirectory, receiverHome)),
+          Layer.provide(Layer.succeed(HostProcess.Environment, { PATH: "/nonexistent" })),
+          Layer.build,
+        );
+        const receiver = Context.get(receiverCtx, PeerMcpSync.PeerMcpSyncReceiver);
+        const settings = Context.get(receiverCtx, ServerSettings.ServerSettingsService);
+
+        const homeName = McpServerName.make("home-search");
+        const bareName = McpServerName.make("bare-search");
+        const missingName = McpServerName.make("missing-search");
+        const res = yield* receiver.apply(fakePeerCaller(), {
+          servers: [
+            {
+              name: homeName,
+              transport: {
+                type: "stdio",
+                command: "~/.local/bin/search-mcp",
+                args: ["serve", "--data", "~/.cache/search"],
+                env: [],
+              },
+            },
+            {
+              name: bareName,
+              transport: {
+                type: "stdio",
+                command: "bare-mcp",
+                args: ["serve"],
+                env: [],
+              },
+            },
+            {
+              name: missingName,
+              transport: {
+                type: "stdio",
+                command: "~/.local/bin/does-not-exist",
+                args: [],
+                env: [],
+              },
+            },
+          ],
+        });
+
+        expect(res.applied).toEqual([homeName, bareName]);
+        expect(res.skipped).toEqual([missingName]);
+        const stored = yield* settings.getSettings;
+        expect(stored.mcpServers[homeName]).toEqual({
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: homeTool,
+            args: ["serve", "--data", path.join(receiverHome, ".cache", "search")],
+            env: [],
+          },
+        });
+        expect(stored.mcpServers[bareName]).toEqual({
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: bareTool,
+            args: ["serve"],
+            env: [],
+          },
+        });
+
+        const lockedPolicy: ManagedPolicySummary = {
+          organization: "Example Corp",
+          lockedSettings: ["mcpServers"],
+        };
+        const lockedCtx = yield* PeerMcpSync.layerReceiver.pipe(
+          Layer.provideMerge(ServerSettings.layerTest({}, lockedPolicy)),
+          Layer.provide(Layer.succeed(HostProcess.HomeDirectory, receiverHome)),
+          Layer.build,
+        );
+        const lockedReceiver = Context.get(lockedCtx, PeerMcpSync.PeerMcpSyncReceiver);
+        const lockedSettings = Context.get(lockedCtx, ServerSettings.ServerSettingsService);
+        const lockedRes = yield* lockedReceiver.apply(fakePeerCaller(), {
+          servers: [
+            {
+              name: homeName,
+              transport: { type: "http", url: "https://mcp.example.com/v1", headers: [] },
+            },
+          ],
+        });
+        expect(lockedRes).toEqual({ applied: [], skipped: [homeName] });
+        expect((yield* lockedSettings.getSettings).mcpServers[homeName]).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "syncs portable MCP servers to a full-access peer, skips missing binaries until installed, and respects deletions",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const hostHome = yield* HostProcess.HomeDirectory;
+        const binDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-peer-mcp-sync-" });
+        const presentBin = path.join(binDir, "present-mcp");
+        const laterBin = path.join(binDir, "later-mcp");
+        yield* fs.writeFileString(presentBin, "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(presentBin, 0o755);
+
+        const peer = yield* serveSpoke();
+        const existingName = McpServerName.make("existing-server");
+        const presentName = McpServerName.make("present-server");
+        const laterName = McpServerName.make("later-server");
+        const remoteName = McpServerName.make("remote-http");
+        const secretName = McpServerName.make("secret-server");
+
+        yield* peer.settings.updateSettings({
+          mcpServers: {
+            [existingName]: {
+              enabled: false,
+              transport: { type: "http", url: "https://local.example.com/mcp", headers: [] },
+            },
+          },
+        });
+
+        const hubSettingsLayer = ServerSettings.layerTest({
+          mcpServers: {
+            [existingName]: {
+              enabled: true,
+              transport: { type: "http", url: "https://hub.example.com/mcp", headers: [] },
+            },
+            [presentName]: {
+              enabled: true,
+              transport: {
+                type: "stdio",
+                command: presentBin,
+                args: ["serve"],
+                env: [
+                  {
+                    name: "CACHE_DIR",
+                    value: path.join(hostHome, ".cache", "mcp"),
+                    sensitive: false,
+                  },
+                ],
+              },
+            },
+            [laterName]: {
+              enabled: true,
+              transport: {
+                type: "stdio",
+                command: laterBin,
+                args: ["serve"],
+                env: [],
+              },
+            },
+            [remoteName]: {
+              enabled: true,
+              transport: {
+                type: "http",
+                url: "https://mcp.example.com/v1",
+                headers: [],
+              },
+            },
+            [secretName]: {
+              enabled: true,
+              transport: {
+                type: "http",
+                url: "https://secret.example.com/v1",
+                headers: [{ name: "Authorization", value: "Bearer top-secret", sensitive: true }],
+              },
+            },
+          },
+          eagerMcpServers: [presentName],
+        });
+
+        const linking = yield* Layer.build(
+          layerLinkingEnvironment(hub, undefined, undefined, hubSettingsLayer),
+        );
+        const links = Context.get(linking, PeerLinks.PeerLinks);
+        const syncCtx = yield* PeerMcpSync.layer.pipe(
+          Layer.provide(Layer.succeedContext(linking)),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.build,
+        );
+        const sync = Context.get(syncCtx, PeerMcpSync.PeerMcpSync);
+
+        yield* linkTo(links, peer, "full-access");
+        yield* sync.syncNow;
+
+        const firstSettings = yield* peer.settings.getSettings;
+        expect(firstSettings.mcpServers[existingName]).toEqual({
+          enabled: false,
+          transport: { type: "http", url: "https://local.example.com/mcp", headers: [] },
+        });
+        expect(firstSettings.mcpServers[presentName]).toEqual({
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: presentBin,
+            args: ["serve"],
+            env: [
+              { name: "CACHE_DIR", value: path.join(hostHome, ".cache", "mcp"), sensitive: false },
+            ],
+          },
+        });
+        expect(firstSettings.eagerMcpServers).toContain(presentName);
+        expect(firstSettings.mcpServers[remoteName]).toEqual({
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1",
+            headers: [],
+          },
+        });
+        expect(firstSettings.mcpServers[laterName]).toBeUndefined();
+        expect(firstSettings.autoProvisionedMcpServerNames).not.toContain(laterName);
+        expect(firstSettings.mcpServers[secretName]).toBeUndefined();
+
+        yield* fs.writeFileString(laterBin, "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(laterBin, 0o755);
+        yield* sync.syncNow;
+        expect((yield* peer.settings.getSettings).mcpServers[laterName]).toEqual({
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: laterBin,
+            args: ["serve"],
+            env: [],
+          },
+        });
+
+        yield* peer.settings.updateSettings({ mcpServers: { [remoteName]: null } });
+        yield* sync.syncNow;
+        expect((yield* peer.settings.getSettings).mcpServers[remoteName]).toBeUndefined();
+
+        const resolved = yield* links.resolve(spoke.environmentId);
+        const browserStatus = yield* HttpClient.execute(
+          HttpClientRequest.post(`${peer.url}/api/peer-link/mcp-sync`).pipe(
+            HttpClientRequest.setHeaders({
+              authorization: `Bearer ${resolved.token}`,
+              origin: "https://evil.example",
+            }),
+            HttpClientRequest.setBody(
+              HttpBody.text(JSON.stringify({ servers: [] }), "application/json"),
+            ),
+          ),
+        ).pipe(
+          Effect.map((response) => response.status),
+          Effect.provide(FetchHttpClient.layer),
+        );
+        expect(browserStatus).toBe(403);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("automatically pushes newly added MCP servers on debounced settings changes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const peer = yield* serveSpoke();
+      const addedName = McpServerName.make("added-live");
+      const hubSettingsLayer = ServerSettings.layerTest({});
+      const linking = yield* Layer.build(
+        layerLinkingEnvironment(hub, undefined, undefined, hubSettingsLayer),
+      );
+      const links = Context.get(linking, PeerLinks.PeerLinks);
+      const hubSettings = Context.get(linking, ServerSettings.ServerSettingsService);
+
+      const syncedDeferred = yield* Deferred.make<void>();
+      const observedHttpLayer = Layer.effect(
+        HttpClient.HttpClient,
+        Effect.map(HttpClient.HttpClient, (client) =>
+          client.pipe(
+            HttpClient.tap((response) =>
+              response.request.url.includes("/api/peer-link/mcp-sync") && response.status === 200
+                ? Deferred.succeed(syncedDeferred, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+            ),
+          ),
+        ),
+      ).pipe(Layer.provide(FetchHttpClient.layer));
+
+      yield* linkTo(links, peer, "full-access");
+      yield* PeerMcpSync.makeLayer({
+        pendingRetryInterval: "1 hour",
+        periodicSyncInterval: "6 hours",
+      }).pipe(
+        Layer.provide(Layer.succeedContext(linking)),
+        Layer.provide(observedHttpLayer),
+        Layer.build,
+      );
+
+      yield* hubSettings.updateSettings({
+        mcpServers: {
+          [addedName]: {
+            enabled: true,
+            transport: { type: "http", url: "https://live.example.com/mcp", headers: [] },
+          },
+        },
+      });
+      yield* TestClock.adjust("2 seconds");
+      yield* Deferred.await(syncedDeferred);
+
+      expect((yield* peer.settings.getSettings).mcpServers[addedName]).toEqual({
+        enabled: true,
+        transport: { type: "http", url: "https://live.example.com/mcp", headers: [] },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("does not sync MCP servers over non-full-access links", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const autoDescriptor = descriptorOf("environment-auto-spoke", "Auto Spoke", {
+        linkMcpSync: true,
+      });
+      const autoPeer = yield* serveSpoke(autoDescriptor);
+      const remoteName = McpServerName.make("remote-http");
+
+      const hubSettingsLayer = ServerSettings.layerTest({
+        mcpServers: {
+          [remoteName]: {
+            enabled: true,
+            transport: { type: "http", url: "https://mcp.example.com/v1", headers: [] },
+          },
+        },
+      });
+      const linking = yield* Layer.build(
+        layerLinkingEnvironment(hub, undefined, undefined, hubSettingsLayer),
+      );
+      const links = Context.get(linking, PeerLinks.PeerLinks);
+      const syncCtx = yield* PeerMcpSync.layer.pipe(
+        Layer.provide(Layer.succeedContext(linking)),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.build,
+      );
+      const sync = Context.get(syncCtx, PeerMcpSync.PeerMcpSync);
+
+      yield* linkTo(links, autoPeer, "auto");
+      yield* sync.syncNow;
+
+      expect((yield* autoPeer.settings.getSettings).mcpServers[remoteName]).toBeUndefined();
+
+      const resolvedAuto = yield* links.resolve(autoDescriptor.environmentId);
+      const directStatus = yield* HttpClient.execute(
+        HttpClientRequest.post(`${autoPeer.url}/api/peer-link/mcp-sync`).pipe(
+          HttpClientRequest.setHeaders({ authorization: `Bearer ${resolvedAuto.token}` }),
+          HttpClientRequest.setBody(
+            HttpBody.text(JSON.stringify({ servers: [] }), "application/json"),
+          ),
+        ),
+      ).pipe(
+        Effect.map((response) => response.status),
+        Effect.provide(FetchHttpClient.layer),
+      );
+      expect(directStatus).toBe(403);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("skips older peers that do not advertise linkMcpSync", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const legacyPeer = yield* serveSpoke(oldSpoke);
+      const remoteName = McpServerName.make("remote-http");
+
+      const hubSettingsLayer = ServerSettings.layerTest({
+        mcpServers: {
+          [remoteName]: {
+            enabled: true,
+            transport: { type: "http", url: "https://mcp.example.com/v1", headers: [] },
+          },
+        },
+      });
+      const linking = yield* Layer.build(
+        layerLinkingEnvironment(hub, undefined, undefined, hubSettingsLayer),
+      );
+      const links = Context.get(linking, PeerLinks.PeerLinks);
+      const syncCtx = yield* PeerMcpSync.layer.pipe(
+        Layer.provide(Layer.succeedContext(linking)),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.build,
+      );
+      const sync = Context.get(syncCtx, PeerMcpSync.PeerMcpSync);
+
+      yield* linkTo(links, legacyPeer, "full-access");
+      yield* sync.syncNow;
+
+      expect((yield* legacyPeer.settings.getSettings).mcpServers[remoteName]).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("records renewed peer-link expiry from t3-link-expires-at header during MCP sync", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const peer = yield* serveSpoke();
+      const remoteName = McpServerName.make("remote-http");
+      const hubSettingsLayer = ServerSettings.layerTest({
+        mcpServers: {
+          [remoteName]: {
+            enabled: true,
+            transport: { type: "http", url: "https://mcp.example.com/v1", headers: [] },
+          },
+        },
+      });
+      const linking = yield* Layer.build(
+        layerLinkingEnvironment(hub, undefined, undefined, hubSettingsLayer),
+      );
+      const links = Context.get(linking, PeerLinks.PeerLinks);
+      const syncCtx = yield* PeerMcpSync.makeLayer({
+        pendingRetryInterval: "1 hour",
+        periodicSyncInterval: "6 hours",
+      }).pipe(
+        Layer.provide(Layer.succeedContext(linking)),
+        Layer.provide(FetchHttpClient.layer),
+        Layer.build,
+      );
+      const sync = Context.get(syncCtx, PeerMcpSync.PeerMcpSync);
+
+      yield* linkTo(links, peer, "full-access");
+      const initialExpiry = Option.getOrThrow(yield* links.get(spoke.environmentId)).expiresAt;
+
+      const resolved = yield* links.resolve(spoke.environmentId);
+      const directHeader = yield* HttpClient.execute(
+        HttpClientRequest.post(`${peer.url}/api/peer-link/mcp-sync`).pipe(
+          HttpClientRequest.setHeaders({ authorization: `Bearer ${resolved.token}` }),
+          HttpClientRequest.setBody(
+            HttpBody.text(JSON.stringify({ servers: [] }), "application/json"),
+          ),
+        ),
+      ).pipe(
+        Effect.map((response) => response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
+        Effect.provide(FetchHttpClient.layer),
+      );
+      expect(directHeader).toBeDefined();
+
+      yield* TestClock.adjust("2 days");
+      yield* sync.syncNow;
+
+      const updatedExpiry = Option.getOrThrow(yield* links.get(spoke.environmentId)).expiresAt;
+      expect(DateTime.isGreaterThan(updatedExpiry, initialExpiry)).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("retries unreachable peers automatically on the pending retry schedule", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const peer = yield* serveSpoke();
+      const remoteName = McpServerName.make("remote-http");
+      const hubSettingsLayer = ServerSettings.layerTest({
+        mcpServers: {
+          [remoteName]: {
+            enabled: true,
+            transport: { type: "http", url: "https://mcp.example.com/v1", headers: [] },
+          },
+        },
+      });
+      const linking = yield* Layer.build(
+        layerLinkingEnvironment(hub, undefined, undefined, hubSettingsLayer),
+      );
+      const realLinks = Context.get(linking, PeerLinks.PeerLinks);
+      const offline = yield* Ref.make(true);
+      const wrappedLinks = PeerLinks.PeerLinks.of({
+        ...realLinks,
+        resolve: (environmentId) =>
+          Ref.get(offline).pipe(
+            Effect.flatMap((isOffline) =>
+              isOffline
+                ? Effect.fail(
+                    new PeerLinkError({
+                      reason: "unreachable",
+                      message: "Peer is asleep.",
+                    }),
+                  )
+                : realLinks.resolve(environmentId),
+            ),
+          ),
+      });
+
+      const syncedDeferred = yield* Deferred.make<void>();
+      const observedHttpLayer = Layer.effect(
+        HttpClient.HttpClient,
+        Effect.map(HttpClient.HttpClient, (client) =>
+          client.pipe(
+            HttpClient.tap((response) =>
+              response.request.url.includes("/api/peer-link/mcp-sync") && response.status === 200
+                ? Deferred.succeed(syncedDeferred, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+            ),
+          ),
+        ),
+      ).pipe(Layer.provide(FetchHttpClient.layer));
+
+      yield* linkTo(realLinks, peer, "full-access");
+
+      const syncCtx = yield* PeerMcpSync.makeLayer({
+        pendingRetryInterval: "10 seconds",
+        periodicSyncInterval: "6 hours",
+      }).pipe(
+        Layer.provide(Layer.succeed(PeerLinks.PeerLinks, wrappedLinks)),
+        Layer.provide(Layer.succeedContext(linking)),
+        Layer.provide(observedHttpLayer),
+        Layer.build,
+      );
+      const sync = Context.get(syncCtx, PeerMcpSync.PeerMcpSync);
+
+      yield* sync.syncNow;
+      expect((yield* peer.settings.getSettings).mcpServers[remoteName]).toBeUndefined();
+
+      yield* Ref.set(offline, false);
+      yield* TestClock.adjust("10 seconds");
+      yield* Deferred.await(syncedDeferred);
+
+      expect((yield* peer.settings.getSettings).mcpServers[remoteName]).toEqual({
+        enabled: true,
+        transport: { type: "http", url: "https://mcp.example.com/v1", headers: [] },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
