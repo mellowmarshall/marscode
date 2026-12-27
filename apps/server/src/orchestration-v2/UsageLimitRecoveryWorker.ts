@@ -16,6 +16,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AntigravityPoolRouter from "../provider/AntigravityPoolRouter.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -45,6 +46,7 @@ const makeSweep = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const poolRouterOpt = yield* Effect.serviceOption(AntigravityPoolRouter.AntigravityPoolRouter);
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const limitSourcesOpt = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
   const due = DueHint.make();
   const attemptedPoolHandoffs = new Set<string>();
   const exhaustedPoolBackoffUntil = new Map<string, number>();
@@ -201,7 +203,7 @@ const makeSweep = Effect.gen(function* () {
           turnItems,
         });
         const members = antigravityPoolMembers(providers, preferences, thread.projectId);
-        if (tried.size >= members.length) {
+        if (members.every((member) => tried.has(member.instanceId))) {
           rememberAttemptedHandoff(attemptKey);
           continue;
         }
@@ -214,12 +216,16 @@ const makeSweep = Effect.gen(function* () {
         if (targetInstanceId === null || targetInstanceId === thread.providerInstanceId) {
           const expiresAtMs = failedAtMs + MAX_ANTIGRAVITY_POOL_HANDOFF_AGE_MS;
           const nextCooldownMs = yield* poolRouterOpt.value.nextCooldownExpiryMs;
+          const usageLimitSources = Option.isSome(limitSourcesOpt)
+            ? yield* limitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
+            : [];
           const poolHealth = antigravityPoolHealthForModel({
             providers,
             now: nowMs,
             model: thread.modelSelection.model,
             settings: preferences,
             projectId: thread.projectId,
+            usageLimitSources,
           });
           const earliestResetMs = poolHealth.earliestResetAt
             ? Date.parse(poolHealth.earliestResetAt)

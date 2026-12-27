@@ -296,6 +296,30 @@ describe("Orchestrator and ThreadManagement Antigravity pooling", () => {
           const afterSwitch = yield* orchestrator.getThreadProjection(threadId);
           assert.strictEqual(afterSwitch.thread.providerInstanceId, AG2_ID);
 
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+            eventSink
+              .latestSequence()
+              .pipe(
+                Effect.flatMap((afterSequence) =>
+                  orchestrator
+                    .streamDomainEventsFrom(afterSequence)
+                    .pipe(
+                      Stream.filter(predicate),
+                      Stream.take(1),
+                      Stream.runDrain,
+                      Effect.forkScoped,
+                    ),
+                ),
+              );
+
+          const firstAgyRunning = yield* watch(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.threadId === threadId &&
+              event.payload.status === "running",
+          );
           yield* threads.dispatch({
             type: "message.dispatch",
             commandId: CommandId.make("cmd-send-canonical-agy"),
@@ -308,10 +332,65 @@ describe("Orchestrator and ThreadManagement Antigravity pooling", () => {
             createdBy: "user",
             creationSource: "web",
           });
+          yield* worker.drain();
+          yield* Fiber.join(firstAgyRunning);
 
           const afterDispatch = yield* orchestrator.getThreadProjection(threadId);
           assert.strictEqual(afterDispatch.thread.providerInstanceId, AG2_ID);
+          assert.isNotNull(afterDispatch.thread.activeProviderThreadId);
           assert.strictEqual(afterDispatch.runs.at(-1)?.providerInstanceId, AG2_ID);
+
+          const firstTurn = turns.find((candidate) => candidate.turn.threadId === threadId)!;
+          const firstProviderTurn = afterDispatch.providerTurns[0]!;
+          const firstCompleted = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === threadId &&
+              event.payload.status === "completed",
+          );
+          const now = yield* DateTime.now;
+          yield* Effect.forEach(
+            [
+              {
+                type: "provider_turn.updated",
+                driver: AGY_DRIVER,
+                providerTurn: { ...firstProviderTurn, status: "completed", completedAt: now },
+              },
+              {
+                type: "turn.terminal",
+                driver: AGY_DRIVER,
+                providerThreadId: firstProviderTurn.providerThreadId,
+                providerTurnId: firstProviderTurn.id,
+                runOrdinal: firstTurn.turn.runOrdinal,
+                status: "completed",
+                failure: null,
+                threadDisposition: "reusable",
+              },
+            ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+            (event) => Queue.offer(firstTurn.events, event),
+            { discard: true },
+          );
+          yield* Fiber.join(firstCompleted);
+          yield* worker.drain();
+
+          const handoffsBeforeFollowUp = (yield* orchestrator.getThreadProjection(threadId))
+            .contextHandoffs.length;
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-followup-canonical-agy"),
+            messageId: MessageId.make("msg-followup-canonical-agy"),
+            threadId,
+            modelSelection: { instanceId: AG1_ID, model: NEON },
+            text: "Follow up on started pooled thread",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const afterFollowUp = yield* orchestrator.getThreadProjection(threadId);
+          assert.strictEqual(afterFollowUp.thread.providerInstanceId, AG2_ID);
+          assert.strictEqual(afterFollowUp.runs.at(-1)?.providerInstanceId, AG2_ID);
+          assert.strictEqual(afterFollowUp.contextHandoffs.length, handoffsBeforeFollowUp);
         }).pipe(Effect.provide(layerTest));
       }),
   );

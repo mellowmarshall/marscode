@@ -9390,7 +9390,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             projection.thread.projectId,
             initialSelection.model,
           ));
-        if (!keepActiveAntigravitySession) {
+        if (keepActiveAntigravitySession) {
+          const providers = Option.isSome(providerRegistryOpt)
+            ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+            : [];
+          if (
+            command.modelSelection !== undefined &&
+            isAntigravityInstanceId(providers, command.modelSelection.instanceId) &&
+            command.modelSelection.instanceId !== activeProviderThread.providerInstanceId
+          ) {
+            command = {
+              ...command,
+              modelSelection: {
+                ...command.modelSelection,
+                instanceId: activeProviderThread.providerInstanceId,
+              },
+            };
+          }
+        } else {
           const routed = yield* routeAntigravitySelection(
             initialSelection,
             projection.thread.projectId,
@@ -21812,26 +21829,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
   if (Option.isSome(antigravityPoolRouterOpt)) {
     const poolRouter = antigravityPoolRouterOpt.value;
-    yield* Stream.merge(
-      eventSink.stream({
+    yield* eventSink
+      .stream({
         afterSequence: terminalEventsAfterSequence,
-        eventType: "run.created",
-      }),
-      eventSink.stream({
-        afterSequence: terminalEventsAfterSequence,
-        eventType: "run.updated",
-      }),
-    ).pipe(
-      Stream.runForEach(({ event }) => {
-        if (event.type !== "run.created" && event.type !== "run.updated") return Effect.void;
-        const run = event.payload;
-        return isLiveRun(run)
-          ? poolRouter.recordRunStarted(run.providerInstanceId, run.id)
-          : poolRouter.recordRunEnded(run.providerInstanceId, run.id);
-      }),
-      withoutParentSpan,
-      Effect.forkScoped,
-    );
+        reactor: "lifecycle",
+      })
+      .pipe(
+        Stream.runForEach(({ event }) => {
+          if (event.type !== "run.created" && event.type !== "run.updated") return Effect.void;
+          const run = event.payload;
+          return Effect.gen(function* () {
+            const providers = Option.isSome(providerRegistryOpt)
+              ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+              : [];
+            if (!isAntigravityInstanceId(providers, run.providerInstanceId)) return;
+            if (isLiveRun(run)) {
+              yield* poolRouter.recordRunStarted(run.providerInstanceId, run.id);
+            } else {
+              yield* poolRouter.recordRunEnded(run.providerInstanceId, run.id);
+            }
+          });
+        }),
+        withoutParentSpan,
+        Effect.forkScoped,
+      );
   }
 
   // Acceptance clears a result's delivery before the provider reads it, so only the pending item
