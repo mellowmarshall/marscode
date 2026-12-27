@@ -263,5 +263,18 @@ describe("ship-queue init", () => {
     expect(good.out).toContain("  [OK]   scripts/ship/ship-steps.sh executable and syntax valid\n");
     expect(good.out).toMatch(/doctor summary: \d+ passed, 0 failed, \d+ warning\(s\)\n$/);
     expect(good.code).toBe(0);
+
+    // Dangling symlink at .ship-queue.conf: init --force refuses to write through it, and --doctor reports [FAIL] without crashing.
+    const symlinkRepo = sb.seed("sample-owner/symlink-repo");
+    NodeFS.symlinkSync(
+      NodePath.join(sb.tmp, "missing-target"),
+      NodePath.join(symlinkRepo, ".ship-queue.conf"),
+    );
+    const refusedForce = await init(sb, ["--force", "--worktree-root", lanes, symlinkRepo]);
+    expect(refusedForce.code).toBe(1);
+    expect(refusedForce.err).toContain("refusing to write through symlink");
+    const badDoc = await init(sb, ["--doctor", symlinkRepo]);
+    expect(badDoc.code).toBe(1);
+    expect(badDoc.out).toContain("  [FAIL] .ship-queue.conf is not a regular file\n");
   });
 });

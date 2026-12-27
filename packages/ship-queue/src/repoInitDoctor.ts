@@ -241,7 +241,20 @@ export async function runInitDoctor(
   }
 
   const confMatch = resolveShipConfInDir(wt);
-  const conf = confMatch.exists ? NodeFS.readFileSync(confMatch.path, "utf8") : null;
+  let conf: string | null = null;
+  let confError: string | null = null;
+  if (confMatch.exists) {
+    try {
+      const st = NodeFS.lstatSync(confMatch.path);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        confError = `${confMatch.file} is not a regular file`;
+      } else {
+        conf = NodeFS.readFileSync(confMatch.path, "utf8");
+      }
+    } catch (err) {
+      confError = `${confMatch.file} is not readable (${err instanceof Error ? err.message : String(err)})`;
+    }
+  }
   const base = input.baseRef || confValue(conf, "base_ref") || "origin/main";
   const baseBranch = base.includes("/") ? base.slice(base.indexOf("/") + 1) : base;
   if ((await git(run, wt, ["rev-parse", "--verify", base])).exitCode === 0) {
@@ -272,7 +285,9 @@ export async function runInitDoctor(
   if (playbook) t.pass(`playbook CLI available (${playbook})`);
   else t.info("playbook CLI not found on PATH (playbook checks will run if installed later)");
 
-  if (conf !== null) {
+  if (confError !== null) {
+    t.failed(confError);
+  } else if (conf !== null) {
     const missing = REQUIRED_KEYS.filter(
       (k) => !conf.split("\n").some((l) => l.startsWith(`${k}=`)),
     );
