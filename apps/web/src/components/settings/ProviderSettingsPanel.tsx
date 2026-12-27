@@ -817,7 +817,7 @@ export function EnvironmentProviderSettings({
 
       <SettingsSection title={gt`Advanced`}>
         <SettingsRow
-          title={gt`Pool Antigravity accounts`}
+          {...searchableSetting("antigravity-account-pooling")}
           settingKeys={["antigravityAccountPoolingEnabled"]}
           description={gt`Show one Antigravity provider across model pickers and review settings, automatically route across signed-in Antigravity accounts by reset timer and load, and hand off active threads on quota limits.`}
           control={

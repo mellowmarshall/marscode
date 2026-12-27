@@ -74,6 +74,17 @@ export function CombinedPoolView({
   if (!primary) return null;
 
   const combinedPrimary = buildCombinedPoolBar(primary, now, showUsed);
+  const accountColorIndex = new Map<string, number>();
+  for (const member of primary.members) {
+    if (!accountColorIndex.has(member.account.key)) {
+      accountColorIndex.set(member.account.key, accountColorIndex.size);
+    }
+  }
+  for (const account of pool.accounts) {
+    if (!accountColorIndex.has(account.key)) {
+      accountColorIndex.set(account.key, accountColorIndex.size);
+    }
+  }
   const primaryDisplayed = usageLimitDisplayPercent(combinedPrimary.remainingPercent, showUsed);
   const primaryLabel = shortWindowLabel(pool.driver, primary);
   const primaryReset = combinedPrimary.earliestResetWindow
@@ -148,6 +159,7 @@ export function CombinedPoolView({
           resetLabel={primaryReset}
           dividerPositions={combinedPrimary.dividerPositions}
           segments={combinedPrimary.segments}
+          accountColorIndex={accountColorIndex}
           ariaLabel={
             showUsed
               ? gt`${{ label: primaryLabel }} combined: ${{ used: primaryDisplayed }}% used`
@@ -176,6 +188,7 @@ export function CombinedPoolView({
                   resetLabel={subReset}
                   dividerPositions={subCombined.dividerPositions}
                   segments={subCombined.segments}
+                  accountColorIndex={accountColorIndex}
                   ariaLabel={
                     showUsed
                       ? gt`${{ label: subLabel }} combined: ${{ used: subDisplayed }}% used`
@@ -191,16 +204,14 @@ export function CombinedPoolView({
 
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pt-0.5 text-2xs text-muted-foreground">
           {primary.members.map((member, index) => {
-            const segmentIndex = combinedPrimary.segments.findIndex(
-              (segment) => segment.accountKey === member.account.key,
-            );
+            const colorIndex = accountColorIndex.get(member.account.key) ?? index;
             return (
               <span key={member.account.key} className="inline-flex min-w-0 items-center gap-1.5">
                 <span
                   aria-hidden
                   className="size-2 shrink-0 rounded-full"
                   style={{
-                    backgroundColor: poolSegmentColor(segmentIndex >= 0 ? segmentIndex : index),
+                    backgroundColor: poolSegmentColor(colorIndex),
                   }}
                 />
                 <AccountIdentityLabel

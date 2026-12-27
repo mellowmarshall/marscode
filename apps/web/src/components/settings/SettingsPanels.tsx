@@ -629,6 +629,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.enableProviderUpdateChecks !== DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks
       ? [gt`Provider update checks`]
       : []),
+    ...(settings.antigravityAccountPoolingEnabled !==
+    DEFAULT_UNIFIED_SETTINGS.antigravityAccountPoolingEnabled
+      ? [gt`Pool Antigravity accounts`]
+      : []),
     ...(settings.continueThreadsAfterServerUpdate !==
     DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate
       ? [gt`Continue threads after restarts`]
@@ -770,6 +774,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
+      antigravityAccountPoolingEnabled: DEFAULT_UNIFIED_SETTINGS.antigravityAccountPoolingEnabled,
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
       keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
@@ -2680,6 +2685,8 @@ export function MaintenanceSettingsPanel() {
                 onClick={() =>
                   updateSettings({
                     enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
+                    antigravityAccountPoolingEnabled:
+                      DEFAULT_UNIFIED_SETTINGS.antigravityAccountPoolingEnabled,
                   })
                 }
               />

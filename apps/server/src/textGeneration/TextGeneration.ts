@@ -88,9 +88,11 @@ export const make = Effect.gen(function* () {
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
+    options?: { readonly disableFallback?: boolean | undefined },
   ) {
+    const disableFallback = options?.disableFallback === true;
     let selection =
-      operation !== "generatePlaybookChallenge" && Option.isSome(antigravityPoolRouterOpt)
+      !disableFallback && Option.isSome(antigravityPoolRouterOpt)
         ? yield* antigravityPoolRouterOpt.value.routeModelSelection({
             modelSelection: initialSelection,
             projectId,
@@ -132,7 +134,16 @@ export const make = Effect.gen(function* () {
             ?.supportsTextGeneration === false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
-    if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
+    const quotaExhausted = Boolean(exhaustedUsageWindow(selected, now, selection.model));
+    if (unusable || quotaExhausted) {
+      if (disableFallback) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: quotaExhausted
+            ? `Provider instance '${selection.instanceId}' usage limit is exhausted.`
+            : `Provider instance '${selection.instanceId}' is unavailable for ${operation}.`,
+        });
+      }
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -246,6 +257,7 @@ export const make = Effect.gen(function* () {
           input.projectId,
           (service, modelSelection) =>
             service.generatePlaybookChallenge({ ...input, modelSelection }),
+          { disableFallback: input.disableFallback },
         );
       },
     ),

@@ -296,4 +296,88 @@ describe("antigravityPool", () => {
     expect(health.bestRemainingPct).toBe(70);
     expect(health.allExhausted).toBe(false);
   });
+
+  it("ignores hidden 3p-* windows when model is omitted and respects overageAllowed", () => {
+    const ag1 = agyProvider("antigravity", [
+      windowEntry("gemini-5h", 25, hoursFromNow(3)),
+      windowEntry("3p-5h", 100, hoursFromNow(1)),
+      windowEntry("gemini-carbon-5h", 100, hoursFromNow(1)),
+    ]);
+    const ag2 = agyProvider("antigravity_2", [
+      { ...windowEntry("gemini-5h", 100, hoursFromNow(2)), overageAllowed: true },
+    ]);
+
+    const untargetedHealth = antigravityPoolHealthForModel({
+      providers: [ag1],
+      now: NOW,
+    });
+    expect(untargetedHealth.allExhausted).toBe(false);
+    expect(untargetedHealth.bestRemainingPct).toBe(75);
+    expect(untargetedHealth.eligibleMembers.map((p) => p.instanceId)).toEqual(["antigravity"]);
+
+    const ranked = rankAntigravityPoolAccounts({
+      providers: [ag1, ag2],
+      now: NOW,
+    });
+    expect(ranked.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity",
+      "antigravity_2",
+    ]);
+  });
+
+  it("preserves pooled Antigravity fallback model and options when non-Antigravity default exhausts and primary Antigravity is exhausted", () => {
+    const codex: ServerProvider = {
+      ...agyProvider("antigravity", []),
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      models: [modelEntry("gpt-6.3-astra", { isDefault: true })],
+      usageLimits: {
+        checkedAt: CHECKED_AT,
+        windows: [windowEntry("primary", 100, hoursFromNow(2))],
+      },
+    };
+    const ag1Exhausted = agyProvider("antigravity", [
+      windowEntry("gemini-5h", 100, hoursFromNow(2)),
+    ]);
+    const ag2Healthy = agyProvider("antigravity_2", [
+      windowEntry("gemini-5h", 20, hoursFromNow(3)),
+    ]);
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      antigravityAccountPoolingEnabled: true,
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          config: {},
+        },
+        [ProviderInstanceId.make("antigravity")]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          config: {},
+        },
+        [ProviderInstanceId.make("antigravity_2")]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          config: {},
+        },
+      },
+    };
+    const fallbackSelection = {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "gemini-4-carbon",
+      options: [{ id: "thought_level", value: "high" }],
+    };
+
+    const result = resolveNewThreadModelSelection({
+      defaultSelection: { instanceId: codex.instanceId, model: "gpt-6.3-astra" },
+      fallbackSelection,
+      providers: [codex, ag1Exhausted, ag2Healthy],
+      settings,
+      now: NOW,
+    });
+
+    expect(result.selection).toEqual(fallbackSelection);
+    expect(result.fallback?.provider.instanceId).toBe("codex");
+  });
 });

@@ -81,3 +81,56 @@ export function tryResolvePooledAntigravityNewThread(input: {
       ? { selection: null, fallback: null }
       : unchanged;
 }
+
+export function tryResolvePooledAntigravityFallback(input: {
+  readonly fallbackSelection: ModelSelection;
+  readonly excludedSelection: ModelSelection | null;
+  readonly providers: readonly ServerProvider[];
+  readonly now: number;
+  readonly settings: ServerSettings | undefined;
+  readonly projectId: ProjectId | null | undefined;
+  readonly sources: UsageLimitSourceSnapshots;
+}): ModelSelection | null | undefined {
+  if (
+    !isAntigravityAccountPoolingEnabled(input.settings) ||
+    !isAntigravityInstanceId(input.providers, input.fallbackSelection.instanceId)
+  ) {
+    return undefined;
+  }
+  if (
+    input.excludedSelection !== null &&
+    isAntigravityInstanceId(input.providers, input.excludedSelection.instanceId)
+  ) {
+    const excludedModel = input.excludedSelection.model;
+    const sameModel =
+      input.fallbackSelection.model === excludedModel ||
+      input.providers.some(
+        (provider) =>
+          provider.driver === "antigravity" &&
+          provider.models.some(
+            (entry) =>
+              (entry.slug === input.fallbackSelection.model ||
+                Boolean(entry.aliases?.includes(input.fallbackSelection.model))) &&
+              (entry.slug === excludedModel || Boolean(entry.aliases?.includes(excludedModel))),
+          ),
+      );
+    if (sameModel) return null;
+  }
+  const poolHealth = antigravityPoolHealthForModel({
+    providers: input.providers,
+    now: input.now,
+    model: input.fallbackSelection.model,
+    settings: input.settings,
+    projectId: input.projectId,
+    usageLimitSources: input.sources,
+  });
+  if (poolHealth.eligibleMembers.length === 0) return null;
+  const canonicalId = antigravityPoolCanonicalInstanceId(
+    input.providers,
+    input.settings,
+    input.projectId,
+  );
+  return input.fallbackSelection.instanceId === canonicalId
+    ? input.fallbackSelection
+    : { ...input.fallbackSelection, instanceId: canonicalId };
+}

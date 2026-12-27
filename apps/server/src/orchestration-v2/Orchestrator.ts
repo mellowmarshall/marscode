@@ -280,7 +280,11 @@ import {
 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { isAntigravityInstanceId } from "@t3tools/shared/antigravityPool";
+import {
+  antigravityPoolMembers,
+  isAntigravityAccountPoolingEnabled,
+  isAntigravityInstanceId,
+} from "@t3tools/shared/antigravityPool";
 import * as AntigravityPoolRouter from "../provider/AntigravityPoolRouter.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { isAntigravityPoolHandoffCommandId } from "./antigravityPoolHandoff.ts";
@@ -1159,7 +1163,8 @@ function mayStartSubagentFollowup(
   return (
     command.createdBy === "user" ||
     command.creationSource === "mcp" ||
-    command.usageLimitContinuationOfRunId !== undefined
+    command.usageLimitContinuationOfRunId !== undefined ||
+    isAntigravityPoolHandoffCommandId(command.commandId)
   );
 }
 
@@ -2197,15 +2202,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const routeAntigravitySelection = (
     selection: ModelSelection,
     projectId: ProjectId | null | undefined,
-    routingKey: string,
+    routingKey: string | undefined,
+    options?: { readonly recordAssignment?: boolean | undefined },
   ) =>
     Option.isSome(antigravityPoolRouterOpt)
       ? antigravityPoolRouterOpt.value.routeModelSelection({
           modelSelection: selection,
           projectId,
           routingKey,
+          recordAssignment: options?.recordAssignment,
         })
       : Effect.succeed(selection);
+  const isUsablePooledAntigravityInstance = Effect.fn(
+    "Orchestrator.isUsablePooledAntigravityInstance",
+  )(function* (
+    instanceId: ProviderInstanceId,
+    projectId: ProjectId | null | undefined,
+    model?: string | null | undefined,
+  ) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (!isAntigravityAccountPoolingEnabled(settings)) return false;
+    const providers = Option.isSome(providerRegistryOpt)
+      ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+      : [];
+    if (!isAntigravityInstanceId(providers, instanceId)) return false;
+    const members = antigravityPoolMembers(providers, settings ?? undefined, projectId);
+    const member = members.find((candidate) => candidate.instanceId === instanceId);
+    if (!member) return false;
+    if (
+      !member.installed ||
+      member.status === "error" ||
+      member.status === "disabled" ||
+      member.auth.status === "unauthenticated" ||
+      member.availability === "unavailable"
+    ) {
+      return false;
+    }
+    if (
+      model &&
+      member.models.length > 0 &&
+      !member.models.some(
+        (entry) => entry.slug === model || Boolean(entry.aliases?.includes(model)),
+      )
+    ) {
+      return false;
+    }
+    return true;
+  });
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -6244,6 +6287,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "thread.archive" ||
       command.type === "thread.settle" ||
       workspaceSessionsDetach;
+    if (
+      (command.type === "thread.model-selection.set" || command.type === "provider.switch") &&
+      Option.isSome(antigravityPoolRouterOpt)
+    ) {
+      const keepActiveAntigravityInstance =
+        thread.activeProviderThreadId !== null &&
+        (yield* isUsablePooledAntigravityInstance(
+          thread.providerInstanceId,
+          thread.projectId,
+          command.modelSelection.model,
+        ));
+      if (keepActiveAntigravityInstance) {
+        const providers = Option.isSome(providerRegistryOpt)
+          ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        if (
+          isAntigravityInstanceId(providers, command.modelSelection.instanceId) &&
+          command.modelSelection.instanceId !== thread.providerInstanceId
+        ) {
+          command = {
+            ...command,
+            modelSelection: {
+              ...command.modelSelection,
+              instanceId: thread.providerInstanceId,
+            },
+          };
+        }
+      } else {
+        const routed = yield* routeAntigravitySelection(
+          command.modelSelection,
+          thread.projectId,
+          command.commandId,
+          { recordAssignment: false },
+        );
+        if (routed.instanceId !== command.modelSelection.instanceId) {
+          command = { ...command, modelSelection: routed };
+        }
+      }
+    }
     const providerContext = needsProviderState
       ? yield* projectionStore
           .getThreadProviderContext(
@@ -9297,17 +9379,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (routed.instanceId !== initialSelection.instanceId) {
           command = { ...command, modelSelection: routed };
         }
-      } else if (command.modelSelection !== undefined) {
-        const providers = Option.isSome(providerRegistryOpt)
-          ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
-          : [];
-        if (!isAntigravityInstanceId(providers, projection.thread.providerInstanceId)) {
+      } else {
+        const activeProviderThread = projection.providerThreads.find(
+          (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+        );
+        const keepActiveAntigravitySession =
+          activeProviderThread !== undefined &&
+          (yield* isUsablePooledAntigravityInstance(
+            activeProviderThread.providerInstanceId,
+            projection.thread.projectId,
+            initialSelection.model,
+          ));
+        if (!keepActiveAntigravitySession) {
           const routed = yield* routeAntigravitySelection(
-            command.modelSelection,
+            initialSelection,
             projection.thread.projectId,
             command.commandId,
           );
-          if (routed.instanceId !== command.modelSelection.instanceId) {
+          if (routed.instanceId !== initialSelection.instanceId) {
             command = { ...command, modelSelection: routed };
           }
         }
@@ -12649,6 +12738,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.notification === undefined &&
         command.createdBy !== "user" &&
         command.usageLimitContinuationOfRunId === undefined &&
+        !isAntigravityPoolHandoffCommandId(command.commandId) &&
         command.senderThreadId === child.id)
     )
       return;
@@ -19903,6 +19993,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 command.modelSelection,
                 command.projectId,
                 command.commandId,
+                { recordAssignment: command.initialMessage !== undefined },
               )
             : command.modelSelection;
         const routedCommand =
@@ -21719,6 +21810,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     withoutParentSpan,
     Effect.forkScoped,
   );
+  if (Option.isSome(antigravityPoolRouterOpt)) {
+    const poolRouter = antigravityPoolRouterOpt.value;
+    yield* Stream.merge(
+      eventSink.stream({
+        afterSequence: terminalEventsAfterSequence,
+        eventType: "run.created",
+      }),
+      eventSink.stream({
+        afterSequence: terminalEventsAfterSequence,
+        eventType: "run.updated",
+      }),
+    ).pipe(
+      Stream.runForEach(({ event }) => {
+        if (event.type !== "run.created" && event.type !== "run.updated") return Effect.void;
+        const run = event.payload;
+        return isLiveRun(run)
+          ? poolRouter.recordRunStarted(run.providerInstanceId, run.id)
+          : poolRouter.recordRunEnded(run.providerInstanceId, run.id);
+      }),
+      withoutParentSpan,
+      Effect.forkScoped,
+    );
+  }
 
   // Acceptance clears a result's delivery before the provider reads it, so only the pending item
   // records that the parent still needs it.

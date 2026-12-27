@@ -1580,6 +1580,13 @@ const SETTINGS_SEARCH_ITEMS = [
     textGeneratorsOnly: true,
   },
   {
+    id: "antigravity-account-pooling",
+    title: msg("Pool Antigravity accounts"),
+    to: "/settings/providers",
+    searchTerms: [msg("antigravity pool accounts routing reset timer load balance quota handoff")],
+    providerSettingsOnly: true,
+  },
+  {
     id: "provider-auto-update",
     title: msg("Automatically update provider CLIs"),
     to: "/settings/providers",

@@ -487,7 +487,10 @@ describe("settings mutation authorization", () => {
           },
         },
       });
-      expect(handled).toBe(2);
+      yield* client[WS_METHODS.serverUpdateSettings]({
+        patch: { antigravityAccountPoolingEnabled: true },
+      });
+      expect(handled).toBe(3);
       expect(
         yield* client[WS_METHODS.serverUpdateSettings]({
           patch: { removeProjectMcpServer: { projectId: ProjectId.make("project"), name: "docs" } },
@@ -505,7 +508,7 @@ describe("settings mutation authorization", () => {
           patch: { secretProviders: { [SecretProviderId.make("personal")]: null } },
         }).pipe(Effect.flip),
       ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
-      expect(handled).toBe(2);
+      expect(handled).toBe(3);
     }),
   );
 
@@ -530,6 +533,11 @@ describe("settings mutation authorization", () => {
         expect(
           yield* client[WS_METHODS.serverUpdateSettings]({
             patch: { autoUpdateProviders: true },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: { antigravityAccountPoolingEnabled: true },
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
         expect(

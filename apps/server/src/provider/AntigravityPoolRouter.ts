@@ -25,6 +25,7 @@ const MAX_ROUTING_CACHE_ENTRIES = 256;
 const DEFAULT_QUOTA_COOLDOWN_MS = 15 * 60_000;
 const MAX_QUOTA_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
 const MAX_COOLDOWN_ENTRIES = 64;
+const MAX_ACTIVE_RUN_ENTRIES = 512;
 
 export interface SelectAntigravityPoolAccountInput {
   readonly model?: string | null | undefined;
@@ -50,13 +51,18 @@ export interface AntigravityPoolRouterShape {
     readonly routingKey?: string | undefined;
     readonly excludeInstanceIds?: ReadonlySet<string> | undefined;
     readonly recordAssignment?: boolean | undefined;
+    readonly requireAdvertisedModel?: boolean | undefined;
   }) => Effect.Effect<ModelSelection>;
   readonly recordQuotaFailure: (input: {
     readonly instanceId: ProviderInstanceId;
     readonly resetAt?: string | null | undefined;
   }) => Effect.Effect<void>;
-  readonly recordRunStarted: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
-  readonly recordRunEnded: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+  readonly nextCooldownExpiryMs: Effect.Effect<number | null>;
+  readonly recordRunStarted: (
+    instanceId: ProviderInstanceId,
+    runId?: string,
+  ) => Effect.Effect<void>;
+  readonly recordRunEnded: (instanceId: ProviderInstanceId, runId?: string) => Effect.Effect<void>;
 }
 
 export class AntigravityPoolRouter extends Context.Service<
@@ -75,6 +81,7 @@ const make = Effect.gen(function* () {
   const limitSourcesOpt = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
 
   const activeRunsByInstance = new Map<string, number>();
+  const activeRunInstanceById = new Map<string, ProviderInstanceId>();
   const recentAssignmentsByInstance = new Map<string, number[]>();
   const lastAssignedAtByInstance = new Map<string, number>();
   const cooldownUntilByInstance = new Map<string, number>();
@@ -235,6 +242,7 @@ const make = Effect.gen(function* () {
       routingKey: input.routingKey,
       excludeInstanceIds: input.excludeInstanceIds,
       recordAssignment: input.recordAssignment,
+      requireAdvertisedModel: input.requireAdvertisedModel,
     });
     if (chosen === null || chosen === input.modelSelection.instanceId) {
       return input.modelSelection;
@@ -262,16 +270,57 @@ const make = Effect.gen(function* () {
     cooldownUntilByInstance.set(input.instanceId, Math.max(previous, until));
   });
 
-  const recordRunStarted: AntigravityPoolRouterShape["recordRunStarted"] = (instanceId) =>
+  const nextCooldownExpiryMs: AntigravityPoolRouterShape["nextCooldownExpiryMs"] = Effect.gen(
+    function* () {
+      const now = yield* Clock.currentTimeMillis;
+      pruneState(now);
+      let earliest = Number.POSITIVE_INFINITY;
+      for (const until of cooldownUntilByInstance.values()) {
+        if (until > now && until < earliest) earliest = until;
+      }
+      return Number.isFinite(earliest) ? earliest : null;
+    },
+  );
+
+  const incrementActiveCount = (instanceId: string) => {
+    activeRunsByInstance.set(instanceId, (activeRunsByInstance.get(instanceId) ?? 0) + 1);
+  };
+
+  const decrementActiveCount = (instanceId: string) => {
+    const next = (activeRunsByInstance.get(instanceId) ?? 0) - 1;
+    if (next <= 0) activeRunsByInstance.delete(instanceId);
+    else activeRunsByInstance.set(instanceId, next);
+  };
+
+  const recordRunStarted: AntigravityPoolRouterShape["recordRunStarted"] = (instanceId, runId) =>
     Effect.sync(() => {
-      activeRunsByInstance.set(instanceId, (activeRunsByInstance.get(instanceId) ?? 0) + 1);
+      if (runId !== undefined) {
+        const previous = activeRunInstanceById.get(runId);
+        if (previous === instanceId) return;
+        if (previous !== undefined) {
+          decrementActiveCount(previous);
+        } else if (activeRunInstanceById.size >= MAX_ACTIVE_RUN_ENTRIES) {
+          const oldest = activeRunInstanceById.entries().next().value;
+          if (oldest !== undefined) {
+            activeRunInstanceById.delete(oldest[0]);
+            decrementActiveCount(oldest[1]);
+          }
+        }
+        activeRunInstanceById.set(runId, instanceId);
+      }
+      incrementActiveCount(instanceId);
     });
 
-  const recordRunEnded: AntigravityPoolRouterShape["recordRunEnded"] = (instanceId) =>
+  const recordRunEnded: AntigravityPoolRouterShape["recordRunEnded"] = (instanceId, runId) =>
     Effect.sync(() => {
-      const next = (activeRunsByInstance.get(instanceId) ?? 0) - 1;
-      if (next <= 0) activeRunsByInstance.delete(instanceId);
-      else activeRunsByInstance.set(instanceId, next);
+      if (runId !== undefined) {
+        const recorded = activeRunInstanceById.get(runId);
+        if (recorded === undefined) return;
+        activeRunInstanceById.delete(runId);
+        decrementActiveCount(recorded);
+        return;
+      }
+      decrementActiveCount(instanceId);
     });
 
   return AntigravityPoolRouter.of({
@@ -280,6 +329,7 @@ const make = Effect.gen(function* () {
     selectAccount,
     routeModelSelection,
     recordQuotaFailure,
+    nextCooldownExpiryMs,
     recordRunStarted,
     recordRunEnded,
   });

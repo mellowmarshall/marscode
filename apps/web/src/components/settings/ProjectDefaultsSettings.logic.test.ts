@@ -87,4 +87,44 @@ describe("resolveDefaultModelSettingsPresentation", () => {
       providerNote: "This provider is not available on this environment.",
     });
   });
+
+  it("keeps saved Antigravity default healthy when primary Antigravity is disabled or unavailable while antigravity_2 is healthy and pooling is enabled", () => {
+    const agy1Id = ProviderInstanceId.make("antigravity");
+    const agy2Id = ProviderInstanceId.make("antigravity_2");
+    const savedAgy = createModelSelection(agy1Id, "gemini-4-neon");
+    const providers = [
+      provider({
+        instanceId: "antigravity",
+        driver: "antigravity",
+        enabled: false,
+        availability: "unavailable",
+        models: [],
+      }),
+      provider({
+        instanceId: "antigravity_2",
+        driver: "antigravity",
+        enabled: true,
+        models: ["gemini-4-neon"],
+      }),
+    ];
+    const settings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      antigravityAccountPoolingEnabled: true,
+      defaultModelSelection: savedAgy,
+      providerInstances: {
+        [agy1Id]: { driver: ProviderDriverKind.make("antigravity"), enabled: false },
+        [agy2Id]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+      },
+    };
+    const result = resolveDefaultModelSettingsPresentation({
+      entries: providerInstanceEntriesFor(providers, settings, null),
+      providers,
+      settings,
+      projectId: null,
+    });
+    expect(result).toEqual({
+      selection: createModelSelection(agy2Id, "gemini-4-neon"),
+      providerNote: null,
+    });
+  });
 });

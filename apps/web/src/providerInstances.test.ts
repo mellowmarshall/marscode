@@ -1,6 +1,12 @@
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
+
+import {
+  getTextGenerationModelOptionsByInstance,
+  resolveAppModelSelectionForInstance,
+} from "./modelSelection";
 import {
   applyProviderInstanceSettings,
   deriveProviderInstanceEntries,
@@ -452,5 +458,51 @@ describe("providerInstanceEntriesFor Antigravity pooling", () => {
     expect(agyEntries).toHaveLength(1);
     expect(agyEntries[0]?.instanceId).toBe("antigravity_2");
     expect(agyEntries[0]?.displayName).toBe("Antigravity");
+  });
+
+  it("resolves pooled models for composer and text-generation pickers when primary Antigravity is errored or disabled", () => {
+    const providers = [
+      {
+        ...agy("antigravity", {
+          enabled: false,
+          status: "error",
+          models: [],
+        }),
+        auth: { status: "unauthenticated" as const },
+      },
+      agy("antigravity_2", {
+        models: [model("gemini-4-neon", false, true), model("gemini-4-carbon")],
+      }),
+    ];
+    const settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      antigravityAccountPoolingEnabled: true,
+      providerInstances: {
+        [ProviderInstanceId.make("antigravity")]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: false,
+          config: {},
+        },
+        [ProviderInstanceId.make("antigravity_2")]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          config: {},
+        },
+      },
+    };
+
+    expect(
+      resolveAppModelSelectionForInstance(
+        ProviderInstanceId.make("antigravity"),
+        settings,
+        providers,
+        "gemini-4-neon",
+      ),
+    ).toBe("gemini-4-neon");
+    expect(
+      getTextGenerationModelOptionsByInstance(settings, providers)
+        .get(ProviderInstanceId.make("antigravity"))
+        ?.map((entry) => entry.slug),
+    ).toEqual(["gemini-4-neon", "gemini-4-carbon"]);
   });
 });

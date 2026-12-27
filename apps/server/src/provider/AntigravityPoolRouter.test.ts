@@ -197,6 +197,57 @@ describe("AntigravityPoolRouter", () => {
         ),
       ),
   );
+
+  it.effect(
+    "tracks active runs by runId past the 2-minute recent window and clears load when runs end",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(START_MS);
+        const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+        const ag1 = ProviderInstanceId.make("antigravity");
+        yield* router.recordRunStarted(ag1, "run-long-1");
+        yield* router.recordRunStarted(ag1, "run-long-1");
+        yield* TestClock.adjust("5 minutes");
+        const rankedBusy = yield* router.rankAccounts({ model: "gemini-4-neon" });
+        assert.strictEqual(rankedBusy[0]?.provider.instanceId, "antigravity_2");
+        assert.strictEqual(
+          rankedBusy.find((entry) => entry.provider.instanceId === "antigravity")?.activeLoad,
+          1,
+        );
+        yield* router.recordRunEnded(ag1, "run-long-1");
+        yield* router.recordRunEnded(ag1, "run-long-1");
+        const rankedIdle = yield* router.rankAccounts({ model: "gemini-4-neon" });
+        assert.strictEqual(
+          rankedIdle.find((entry) => entry.provider.instanceId === "antigravity")?.activeLoad,
+          0,
+        );
+      }).pipe(
+        Effect.provide(
+          AntigravityPoolRouter.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                ServerSettings.layerTest({
+                  antigravityAccountPoolingEnabled: true,
+                  providerInstances: {
+                    [ProviderInstanceId.make("antigravity")]: {
+                      driver: ProviderDriverKind.make("antigravity"),
+                      enabled: true,
+                      config: {},
+                    },
+                    [ProviderInstanceId.make("antigravity_2")]: {
+                      driver: ProviderDriverKind.make("antigravity"),
+                      enabled: true,
+                      config: {},
+                    },
+                  },
+                }),
+                makeRegistryLayer([makeAgy("antigravity", 20, 2), makeAgy("antigravity_2", 20, 2)]),
+              ),
+            ),
+          ),
+        ),
+      ),
+  );
 });
 
 describe("antigravityPoolHandoff", () => {
@@ -302,6 +353,36 @@ describe("antigravityPoolHandoff", () => {
       nowMs: START_MS,
     });
     assert.isTrue(eligible);
+
+    const disarmed = isEligibleAntigravityPoolHandoffCandidate({
+      candidate: {
+        id: threadId,
+        providerInstanceId: ProviderInstanceId.make("antigravity_2"),
+        status: "failed",
+        lastErrorClass: "usage_limit",
+        usageLimitResetAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 3_600_000)),
+        latestRunId: run2.id,
+        latestRunCompletedAt: DateTime.makeUnsafe(START_MS - 10_000),
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        pendingRuntimeRequest: null,
+        limitRecovery: null,
+        snoozedUntil: null,
+      },
+      thread: {
+        ...thread,
+        limitRecovery: {
+          runId: run2.id,
+          resetAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 3_600_000)),
+          autoResume: false,
+        },
+      },
+      hasPendingRuntimeRequest: false,
+      providers: [makeAgy("antigravity", 100, 1), makeAgy("antigravity_2", 100, 1)],
+      nowMs: START_MS,
+    });
+    assert.isFalse(disarmed);
 
     const cmd = buildAntigravityPoolHandoffCommand({
       thread,

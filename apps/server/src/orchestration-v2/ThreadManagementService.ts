@@ -47,6 +47,12 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import {
+  antigravityPoolMembers,
+  isAntigravityAccountPoolingEnabled,
+  isAntigravityInstanceId,
+} from "@t3tools/shared/antigravityPool";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import type {
   ActiveThreadListEntry,
   ProjectionRecordField,
@@ -818,6 +824,7 @@ const make = Effect.gen(function* () {
   const agentScope = yield* AgentScope;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
@@ -830,14 +837,62 @@ const make = Effect.gen(function* () {
             ? Effect.void
             : serverSettings.getSettings.pipe(
                 Effect.orDie,
-                Effect.flatMap((current) =>
-                  resolveProjectProviderInstanceEnabled(current, input.projectId, input.instanceId)
-                    ? Effect.void
-                    : new ThreadManagementProviderInstanceDisabledError({
+                Effect.flatMap((current) => {
+                  if (
+                    resolveProjectProviderInstanceEnabled(
+                      current,
+                      input.projectId,
+                      input.instanceId,
+                    )
+                  ) {
+                    return Effect.void;
+                  }
+                  if (!isAntigravityAccountPoolingEnabled(current)) {
+                    return new ThreadManagementProviderInstanceDisabledError({
+                      projectId: input.projectId,
+                      instanceId: input.instanceId,
+                    });
+                  }
+                  return Effect.gen(function* () {
+                    const providers = Option.isSome(providerRegistryOpt)
+                      ? yield* providerRegistryOpt.value.getProviders.pipe(
+                          Effect.orElseSucceed(() => []),
+                        )
+                      : [];
+                    const isAgy =
+                      isAntigravityInstanceId(providers, input.instanceId) ||
+                      current.providerInstances[input.instanceId]?.driver === "antigravity";
+                    if (!isAgy) {
+                      return yield* new ThreadManagementProviderInstanceDisabledError({
                         projectId: input.projectId,
                         instanceId: input.instanceId,
-                      }),
-                ),
+                      });
+                    }
+                    const hasEnabledMember =
+                      providers.length > 0
+                        ? antigravityPoolMembers(providers, current, input.projectId).length > 0
+                        : resolveProjectProviderInstanceEnabled(
+                            current,
+                            input.projectId,
+                            ProviderInstanceId.make("antigravity"),
+                          ) ||
+                          Object.entries(current.providerInstances).some(
+                            ([id, config]) =>
+                              config.driver === "antigravity" &&
+                              resolveProjectProviderInstanceEnabled(
+                                current,
+                                input.projectId,
+                                id as ProviderInstanceId,
+                              ),
+                          );
+                    if (!hasEnabledMember) {
+                      return yield* new ThreadManagementProviderInstanceDisabledError({
+                        projectId: input.projectId,
+                        instanceId: input.instanceId,
+                      });
+                    }
+                  });
+                }),
               ),
         ),
       );

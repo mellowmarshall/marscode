@@ -624,8 +624,17 @@ function knownOptions(
   return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
 }
 
-const selectsModel = (selection: ModelSelection, provider: ServerProvider, model: string) =>
-  selection.instanceId === provider.instanceId &&
+const selectsModel = (
+  selection: ModelSelection,
+  provider: ServerProvider,
+  model: string,
+  pooledAntigravity = false,
+  providers: readonly ServerProvider[] = [provider],
+) =>
+  (selection.instanceId === provider.instanceId ||
+    (pooledAntigravity &&
+      provider.driver === "antigravity" &&
+      isAntigravityInstanceId(providers, selection.instanceId))) &&
   (advertisedModel(provider, selection.model)?.slug ?? selection.model) ===
     (advertisedModel(provider, model)?.slug ?? model);
 
@@ -637,9 +646,12 @@ export function savedModelOptions(
   settings: Pick<ServerSettingsValues, "defaultModelSelection" | "fallbackModelSelection">,
   provider: ServerProvider,
   model: string,
+  pooledAntigravity = false,
+  providers: readonly ServerProvider[] = [provider],
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
   const saved = [settings.defaultModelSelection, settings.fallbackModelSelection].find(
-    (selection) => selection !== null && selectsModel(selection, provider, model),
+    (selection) =>
+      selection !== null && selectsModel(selection, provider, model, pooledAntigravity, providers),
   );
   const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
   return withoutAgentModePicks(
@@ -2233,6 +2245,7 @@ const make = Effect.gen(function* () {
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly routingKey?: string | undefined;
+    readonly recordAssignment?: boolean | undefined;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -2243,30 +2256,63 @@ const make = Effect.gen(function* () {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
-    let instanceId = requestedInstanceId;
-
-    if (
+    const poolingEnabled =
       input.skipProjectEnablementFilter !== true &&
       Option.isSome(antigravityPoolRouterOpt) &&
-      (yield* antigravityPoolRouterOpt.value.isPoolingEnabled)
-    ) {
-      const targetsAntigravity =
-        requestedDriver === "antigravity" ||
-        (requestedInstanceId !== undefined &&
-          isAntigravityInstanceId(input.providers, requestedInstanceId)) ||
-        (requestedInstanceId === undefined &&
-          requestedDriver === undefined &&
-          isAntigravityInstanceId(input.providers, input.parent.thread.modelSelection.instanceId));
-      if (targetsAntigravity) {
-        const routed = yield* antigravityPoolRouterOpt.value.selectAccount({
-          model: input.target?.model,
+      (yield* antigravityPoolRouterOpt.value.isPoolingEnabled);
+    const parentIsAntigravity = isAntigravityInstanceId(
+      input.providers,
+      input.parent.thread.modelSelection.instanceId,
+    );
+    const targetsAntigravity =
+      requestedDriver === "antigravity" ||
+      (requestedInstanceId !== undefined &&
+        isAntigravityInstanceId(input.providers, requestedInstanceId)) ||
+      (requestedInstanceId === undefined && requestedDriver === undefined && parentIsAntigravity);
+    const inheritingPooledAntigravity = poolingEnabled && targetsAntigravity && parentIsAntigravity;
+    let instanceId = requestedInstanceId;
+
+    if (poolingEnabled && targetsAntigravity && Option.isSome(antigravityPoolRouterOpt)) {
+      const antigravityProviders = input.providers.filter(
+        (candidate) => candidate.driver === "antigravity",
+      );
+      const nonCapableIds = new Set(
+        antigravityProviders
+          .filter((candidate) => !orchestrationCapableInstanceIds.has(candidate.instanceId))
+          .map((candidate) => candidate.instanceId as string),
+      );
+      const rawRequestedModel = input.target?.model;
+      const baseRequestedModel =
+        rawRequestedModel === undefined
+          ? undefined
+          : (antigravityProviders
+              .map((candidate) => antigravitySuffixedModel(candidate, rawRequestedModel)?.model)
+              .find((model): model is string => model !== undefined) ?? rawRequestedModel);
+      const routingModel =
+        baseRequestedModel ??
+        (inheritingPooledAntigravity ? input.parent.thread.modelSelection.model : undefined);
+      const requireAdvertised =
+        input.skipAdvertisedModelCheck !== true && routingModel !== undefined;
+      let routed = yield* antigravityPoolRouterOpt.value.selectAccount({
+        model: routingModel,
+        projectId: input.parent.thread.projectId,
+        routingKey: input.routingKey,
+        recordAssignment: input.recordAssignment,
+        excludeInstanceIds: nonCapableIds.size > 0 ? nonCapableIds : undefined,
+        requireAdvertisedModel: requireAdvertised,
+      });
+      if (routed === null && requireAdvertised) {
+        routed = yield* antigravityPoolRouterOpt.value.selectAccount({
+          model: routingModel,
           projectId: input.parent.thread.projectId,
           routingKey: input.routingKey,
+          recordAssignment: input.recordAssignment,
+          excludeInstanceIds: nonCapableIds.size > 0 ? nonCapableIds : undefined,
           requireAdvertisedModel: false,
         });
-        if (routed !== null && orchestrationCapableInstanceIds.has(routed)) {
-          instanceId = routed;
-        }
+      }
+      if (routed !== null && orchestrationCapableInstanceIds.has(routed)) {
+        instanceId = routed;
       }
     }
 
@@ -2343,10 +2389,19 @@ const make = Effect.gen(function* () {
     const requestedModel = input.target?.model;
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
+    const inheritsParentInstance =
+      instanceId === inheritedSelection.instanceId ||
+      (inheritingPooledAntigravity && provider.driver === "antigravity");
+    const inheritsParentModel =
+      instanceId === inheritedSelection.instanceId ||
+      (inheritingPooledAntigravity &&
+        provider.driver === "antigravity" &&
+        (provider.models.length === 0 ||
+          advertisedModel(provider, inheritedSelection.model) !== undefined));
     const model =
       antigravityTarget?.model ??
       requestedModel ??
-      (instanceId === inheritedSelection.instanceId
+      (inheritsParentModel
         ? inheritedSelection.model
         : input.skipProjectEnablementFilter === true
           ? // A retry only replays its accepted command, so it resolves as before preferences.
@@ -2386,15 +2441,12 @@ const make = Effect.gen(function* () {
         callerRuntimeMode: input.parent.thread.runtimeMode,
         picked: requestedOptions,
         descriptors: descriptors ?? [],
-        held:
-          instanceId === input.parent.thread.modelSelection.instanceId
-            ? input.parent.thread.modelSelection.options
-            : undefined,
+        held: inheritsParentInstance ? input.parent.thread.modelSelection.options : undefined,
       });
     }
 
     let options: ReadonlyArray<ProviderOptionSelection> | undefined;
-    if (selectsModel(inheritedSelection, provider, model)) {
+    if (selectsModel(inheritedSelection, provider, model, poolingEnabled, input.providers)) {
       options = knownOptions(
         withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
         descriptors,
@@ -2407,6 +2459,8 @@ const make = Effect.gen(function* () {
         resolveProjectSettings(settings, input.parent.thread.projectId).settings,
         provider,
         model,
+        poolingEnabled,
+        input.providers,
       );
     }
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
@@ -4273,6 +4327,8 @@ const make = Effect.gen(function* () {
                     parent,
                     target: request.target,
                     providers,
+                    routingKey: commandId,
+                    recordAssignment: request.prompt !== undefined,
                     cwd,
                   });
               const runtimeMode = yield* resolveRuntimeMode(

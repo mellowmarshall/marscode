@@ -156,6 +156,9 @@ function buildExecutionSteps(
     readonly providerInstances?: ServerSettings["providerInstances"] | undefined;
     readonly hasAntigravityRunner: boolean;
     readonly antigravityPoolOrder?: ReadonlyArray<ProviderInstanceId> | undefined;
+    readonly antigravityPoolOrderByModel?:
+      | ReadonlyMap<string, ReadonlyArray<ProviderInstanceId>>
+      | undefined;
   },
 ): ReadonlyArray<ExecutionStep> {
   const steps: ExecutionStep[] = [];
@@ -167,9 +170,11 @@ function buildExecutionSteps(
     if (driver === "antigravity") {
       if (!options.hasAntigravityRunner) continue;
       const targets =
-        options.antigravityPoolOrder && options.antigravityPoolOrder.length > 0
-          ? options.antigravityPoolOrder
-          : [ProviderInstanceId.make(candidate.provider)];
+        options.antigravityPoolOrderByModel !== undefined
+          ? (options.antigravityPoolOrderByModel.get(candidate.model) ?? [])
+          : options.antigravityPoolOrder !== undefined
+            ? options.antigravityPoolOrder
+            : [ProviderInstanceId.make(candidate.provider)];
       for (const instanceId of targets) {
         const key = `${instanceId}:${candidate.model}:${candidate.effort}`;
         if (seenAntigravity.has(key)) continue;
@@ -198,6 +203,9 @@ export function makeChallengeModel(
     readonly providerInstances?: ServerSettings["providerInstances"] | undefined;
     readonly runAntigravityCandidate?: AntigravityChallengeRunner | undefined;
     readonly antigravityPoolOrder?: ReadonlyArray<ProviderInstanceId> | undefined;
+    readonly antigravityPoolOrderByModel?:
+      | ReadonlyMap<string, ReadonlyArray<ProviderInstanceId>>
+      | undefined;
     readonly onAntigravityQuotaError?: ((instanceId: ProviderInstanceId) => void) | undefined;
   } = {},
 ): ChallengeModel | null {
@@ -205,6 +213,7 @@ export function makeChallengeModel(
     providerInstances: options.providerInstances,
     hasAntigravityRunner: options.runAntigravityCandidate !== undefined,
     antigravityPoolOrder: options.antigravityPoolOrder,
+    antigravityPoolOrderByModel: options.antigravityPoolOrderByModel,
   });
   if (steps.length === 0) return null;
   if (steps.every((step) => step.kind === "cli")) {
@@ -291,12 +300,27 @@ export const prepareServerChallenge = Effect.fn("PlaybookChallengeService.prepar
     limitSources,
     antigravityPoolingEnabled,
   });
-  const antigravityPoolOrder =
-    antigravityPoolingEnabled && Option.isSome(poolRouterOpt)
-      ? (yield* poolRouterOpt.value.rankAccounts({ requireAdvertisedModel: false })).map(
-          (entry) => entry.provider.instanceId,
-        )
-      : undefined;
+  let antigravityPoolOrderByModel:
+    | ReadonlyMap<string, ReadonlyArray<ProviderInstanceId>>
+    | undefined;
+  if (antigravityPoolingEnabled && Option.isSome(poolRouterOpt)) {
+    const byModel = new Map<string, ReadonlyArray<ProviderInstanceId>>();
+    for (const candidate of plan.candidates) {
+      if (!candidate.available) continue;
+      const entry = providerInstances?.[candidate.provider as ProviderInstanceId];
+      const driver = entry ? asCliDriver(entry.driver) : providerDriver(candidate.provider);
+      if (driver !== "antigravity" || byModel.has(candidate.model)) continue;
+      const ranked = yield* poolRouterOpt.value.rankAccounts({
+        model: candidate.model,
+        requireAdvertisedModel: true,
+      });
+      byModel.set(
+        candidate.model,
+        ranked.map((rankedAccount) => rankedAccount.provider.instanceId),
+      );
+    }
+    antigravityPoolOrderByModel = byModel;
+  }
   const services = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(services);
   const runPromise = Effect.runPromiseWith(services);
@@ -317,6 +341,7 @@ export const prepareServerChallenge = Effect.fn("PlaybookChallengeService.prepar
             ],
           },
           timeoutMs,
+          disableFallback: true,
         });
         const fiber = runFork(effect);
         const onAbort = () => {
@@ -345,7 +370,7 @@ export const prepareServerChallenge = Effect.fn("PlaybookChallengeService.prepar
       model: makeChallengeModel(plan, config.challenge_timeout_s, {
         providerInstances,
         runAntigravityCandidate,
-        antigravityPoolOrder,
+        antigravityPoolOrderByModel,
         onAntigravityQuotaError,
       }),
       now,

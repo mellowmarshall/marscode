@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import {
+  antigravityPoolHealthForModel,
   antigravityPoolMembers,
   isAntigravityAccountPoolingEnabled,
   isAntigravityInstanceId,
@@ -21,6 +22,7 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 import {
   ANTIGRAVITY_POOL_HANDOFF_COMMAND_PREFIX,
+  MAX_ANTIGRAVITY_POOL_HANDOFF_AGE_MS,
   buildAntigravityPoolHandoffCommand,
   collectExhaustedAntigravityChainInstances,
   isEligibleAntigravityPoolHandoffCandidate,
@@ -45,8 +47,11 @@ const makeSweep = Effect.gen(function* () {
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const due = DueHint.make();
   const attemptedPoolHandoffs = new Set<string>();
+  const exhaustedPoolBackoffUntil = new Map<string, number>();
   const MAX_ATTEMPTED_POOL_HANDOFFS = 256;
+  const EXHAUSTED_POOL_FALLBACK_BACKOFF_MS = 60_000;
   const rememberAttemptedHandoff = (key: string) => {
+    exhaustedPoolBackoffUntil.delete(key);
     if (
       attemptedPoolHandoffs.size >= MAX_ATTEMPTED_POOL_HANDOFFS &&
       !attemptedPoolHandoffs.has(key)
@@ -56,12 +61,28 @@ const makeSweep = Effect.gen(function* () {
     }
     attemptedPoolHandoffs.add(key);
   };
+  const rememberPoolBackoff = (key: string, untilMs: number) => {
+    if (
+      exhaustedPoolBackoffUntil.size >= MAX_ATTEMPTED_POOL_HANDOFFS &&
+      !exhaustedPoolBackoffUntil.has(key)
+    ) {
+      const oldest = exhaustedPoolBackoffUntil.keys().next().value;
+      if (oldest !== undefined) exhaustedPoolBackoffUntil.delete(oldest);
+    }
+    exhaustedPoolBackoffUntil.set(key, untilMs);
+  };
   yield* forkParked(
     Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,
     ),
   );
-  yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
+  yield* forkParked(
+    Stream.runForEach(settings.streamChanges, () =>
+      Effect.sync(() => {
+        exhaustedPoolBackoffUntil.clear();
+      }).pipe(Effect.andThen(due.invalidate)),
+    ),
+  );
   return Effect.fn("UsageLimitRecoveryWorker.sweep", { attributes: routineSpan })(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
@@ -69,6 +90,12 @@ const makeSweep = Effect.gen(function* () {
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
     let acted = false;
+    let earliestPoolRetryWakeMs: number | null = null;
+    const notePoolRetryWake = (ms: number) => {
+      if (ms > nowMs && (earliestPoolRetryWakeMs === null || ms < earliestPoolRetryWakeMs)) {
+        earliestPoolRetryWakeMs = ms;
+      }
+    };
     const handedOffThreadIds = new Set<string>();
 
     if (
@@ -90,6 +117,21 @@ const makeSweep = Effect.gen(function* () {
         if (!isAntigravityInstanceId(providers, candidate.providerInstanceId)) continue;
         const attemptKey = `${candidate.id}:${candidate.latestRunId}`;
         if (attemptedPoolHandoffs.has(attemptKey)) continue;
+        const backoffUntil = exhaustedPoolBackoffUntil.get(attemptKey);
+        if (backoffUntil !== undefined && backoffUntil > nowMs) {
+          notePoolRetryWake(backoffUntil);
+          continue;
+        }
+        const failedAtMs = DateTime.toEpochMillis(
+          candidate.latestRunCompletedAt ?? candidate.latestRunRequestedAt ?? candidate.updatedAt,
+        );
+        if (
+          !Number.isFinite(failedAtMs) ||
+          nowMs - failedAtMs > MAX_ANTIGRAVITY_POOL_HANDOFF_AGE_MS
+        ) {
+          rememberAttemptedHandoff(attemptKey);
+          continue;
+        }
         const records = yield* projections
           .getThreadRecords(candidate.id, ["runs", "turnItems", "runtimeRequests"], {
             turnItemTypes: ["error"],
@@ -111,16 +153,42 @@ const makeSweep = Effect.gen(function* () {
           continue;
         }
         if (thread.lineage.relationshipToParent === "subagent" && thread.lineage.parentThreadId) {
-          const parentOpt = yield* projections
-            .getThread(thread.lineage.parentThreadId)
+          const parentRecordsOpt = yield* projections
+            .getThreadRecords(thread.lineage.parentThreadId, ["subagents"], {
+              subagentChildThreadIds: [thread.id],
+            })
             .pipe(Effect.option);
-          if (
-            Option.isSome(parentOpt) &&
-            (parentOpt.value.archivedAt !== null ||
-              parentOpt.value.deletedAt !== null ||
-              parentOpt.value.settledOverride === "settled")
-          ) {
-            continue;
+          if (Option.isSome(parentRecordsOpt)) {
+            const { thread: parentThread, subagents } = parentRecordsOpt.value;
+            if (
+              parentThread.archivedAt !== null ||
+              parentThread.deletedAt !== null ||
+              parentThread.settledOverride === "settled"
+            ) {
+              rememberAttemptedHandoff(attemptKey);
+              continue;
+            }
+            const failedRun = runs.find((run) => run.id === candidate.latestRunId);
+            const matchingTask =
+              (failedRun?.delegatedTaskId !== undefined
+                ? subagents.find((task) => task.id === failedRun.delegatedTaskId)
+                : undefined) ??
+              [...subagents]
+                .filter((task) => task.childThreadId === thread.id)
+                .sort(
+                  (left, right) =>
+                    DateTime.toEpochMillis(right.updatedAt) -
+                    DateTime.toEpochMillis(left.updatedAt),
+                )[0];
+            if (
+              matchingTask !== undefined &&
+              (matchingTask.status === "cancelled" ||
+                matchingTask.cancelledRunId !== undefined ||
+                matchingTask.completionDelivery?.state === "disposed")
+            ) {
+              rememberAttemptedHandoff(attemptKey);
+              continue;
+            }
           }
         }
         yield* poolRouterOpt.value.recordQuotaFailure({
@@ -133,14 +201,47 @@ const makeSweep = Effect.gen(function* () {
           turnItems,
         });
         const members = antigravityPoolMembers(providers, preferences, thread.projectId);
-        if (tried.size >= members.length) continue;
+        if (tried.size >= members.length) {
+          rememberAttemptedHandoff(attemptKey);
+          continue;
+        }
         const targetInstanceId = yield* poolRouterOpt.value.selectAccount({
           model: thread.modelSelection.model,
           projectId: thread.projectId,
           excludeInstanceIds: tried,
           routingKey: `${ANTIGRAVITY_POOL_HANDOFF_COMMAND_PREFIX}${thread.id}:${candidate.latestRunId}`,
         });
-        if (targetInstanceId === null || targetInstanceId === thread.providerInstanceId) continue;
+        if (targetInstanceId === null || targetInstanceId === thread.providerInstanceId) {
+          const expiresAtMs = failedAtMs + MAX_ANTIGRAVITY_POOL_HANDOFF_AGE_MS;
+          const nextCooldownMs = yield* poolRouterOpt.value.nextCooldownExpiryMs;
+          const poolHealth = antigravityPoolHealthForModel({
+            providers,
+            now: nowMs,
+            model: thread.modelSelection.model,
+            settings: preferences,
+            projectId: thread.projectId,
+          });
+          const earliestResetMs = poolHealth.earliestResetAt
+            ? Date.parse(poolHealth.earliestResetAt)
+            : Number.NaN;
+          const retryCandidates = [
+            nextCooldownMs !== null && nextCooldownMs > nowMs ? nextCooldownMs : null,
+            Number.isFinite(earliestResetMs) && earliestResetMs > nowMs ? earliestResetMs : null,
+          ].filter((value): value is number => value !== null);
+          const nextRetryMs = Math.min(
+            expiresAtMs,
+            retryCandidates.length > 0
+              ? Math.min(...retryCandidates)
+              : nowMs + EXHAUSTED_POOL_FALLBACK_BACKOFF_MS,
+          );
+          if (nextRetryMs > nowMs && nextRetryMs < expiresAtMs) {
+            rememberPoolBackoff(attemptKey, nextRetryMs);
+            notePoolRetryWake(nextRetryMs);
+          } else {
+            rememberAttemptedHandoff(attemptKey);
+          }
+          continue;
+        }
         rememberAttemptedHandoff(attemptKey);
         const handoffCommand = buildAntigravityPoolHandoffCommand({
           thread,
@@ -201,7 +302,11 @@ const makeSweep = Effect.gen(function* () {
     // A sweep that acted, or failed to, re-checks on the next tick.
     if (acted) return;
     const wakeAt = yield* projections.getLimitRecoveryWakeAt(now);
-    yield* due.record(readVersion, wakeAt ?? Infinity, nowMs);
+    const nextWake =
+      earliestPoolRetryWakeMs !== null
+        ? Math.min(wakeAt ?? Infinity, earliestPoolRetryWakeMs)
+        : (wakeAt ?? Infinity);
+    yield* due.record(readVersion, nextWake, nowMs);
   });
 });
 

@@ -13,6 +13,7 @@ import {
   textGeneratorForSelection,
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";
+import { isAntigravityInstanceId } from "@t3tools/shared/antigravityPool";
 import * as Equal from "effect/Equal";
 import { useGT } from "gt-react";
 
@@ -23,9 +24,8 @@ import {
   resolveAppModelSelectionState,
 } from "../../modelSelection";
 import {
-  applyProviderInstanceSettings,
-  deriveProviderInstanceEntries,
   isProviderInstancePickerReady,
+  providerInstanceEntriesFor,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import {
@@ -68,18 +68,20 @@ function lacksModel(
     key === "reviewGuideModelSelection"
       ? providers.filter(isProviderCheckoutInvestigationCapable)
       : providers;
-  const entry = applyProviderInstanceSettings(
-    deriveProviderInstanceEntries(eligibleProviders),
-    settings,
-    projectId,
-  ).find((option) => option.instanceId === instanceId);
+  const scopedEntries = providerInstanceEntriesFor(eligibleProviders, settings, projectId);
+  const pooledAntigravity =
+    settings.antigravityAccountPoolingEnabled === true &&
+    (source.driver === "antigravity" || isAntigravityInstanceId(eligibleProviders, instanceId));
+  const entry = pooledAntigravity
+    ? scopedEntries.find((option) => option.driverKind === "antigravity")
+    : scopedEntries.find((option) => option.instanceId === instanceId);
   const optionsForInstance = textGeneration
     ? getTextGenerationModelOptionsByInstance
     : getCustomModelOptionsByInstance;
   const options = optionsForInstance(
     mergeEnvironmentSettings(settings, clientSettings),
     eligibleProviders,
-  ).get(instanceId);
+  ).get(entry?.instanceId ?? instanceId);
   return (
     !entry?.enabled ||
     !entry.isAvailable ||

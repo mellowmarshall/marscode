@@ -75,6 +75,7 @@ export function SemanticMainBar({
   resetLabel,
   dividerPositions = [],
   segments,
+  accountColorIndex,
   ariaLabel,
   selected = false,
   onClick,
@@ -85,6 +86,7 @@ export function SemanticMainBar({
   readonly resetLabel: string | null;
   readonly dividerPositions?: readonly number[];
   readonly segments?: readonly CombinedPoolBarSegment[] | undefined;
+  readonly accountColorIndex?: ReadonlyMap<string, number> | undefined;
   readonly ariaLabel: string;
   readonly selected?: boolean;
   readonly onClick?: () => void;
@@ -119,9 +121,9 @@ export function SemanticMainBar({
           {stackedSegments ? (
             <div className="absolute inset-y-0 left-0 flex h-full w-full items-stretch">
               {visibleStackedSegments.map((segment) => {
-                const colorIndex = stackedSegments.findIndex(
-                  (entry) => entry.accountKey === segment.accountKey,
-                );
+                const colorIndex =
+                  accountColorIndex?.get(segment.accountKey) ??
+                  stackedSegments.findIndex((entry) => entry.accountKey === segment.accountKey);
                 return (
                   <span
                     key={segment.accountKey}
@@ -191,6 +193,7 @@ export function SemanticSubBar({
   resetLabel,
   dividerPositions = [],
   segments,
+  accountColorIndex,
   ariaLabel,
   selected = false,
   onClick,
@@ -202,6 +205,7 @@ export function SemanticSubBar({
   readonly resetLabel: string | null;
   readonly dividerPositions?: readonly number[];
   readonly segments?: readonly CombinedPoolBarSegment[] | undefined;
+  readonly accountColorIndex?: ReadonlyMap<string, number> | undefined;
   readonly ariaLabel: string;
   readonly selected?: boolean;
   readonly onClick?: () => void;
@@ -233,9 +237,9 @@ export function SemanticSubBar({
           {stackedSegments ? (
             <span className="absolute inset-y-0 left-0 flex h-full w-full items-stretch">
               {visibleStackedSegments.map((segment) => {
-                const colorIndex = stackedSegments.findIndex(
-                  (entry) => entry.accountKey === segment.accountKey,
-                );
+                const colorIndex =
+                  accountColorIndex?.get(segment.accountKey) ??
+                  stackedSegments.findIndex((entry) => entry.accountKey === segment.accountKey);
                 return (
                   <span
                     key={segment.accountKey}

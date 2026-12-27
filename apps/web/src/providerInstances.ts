@@ -13,6 +13,7 @@ import type {
   ServerProviderState,
 } from "@t3tools/contracts/server";
 import { resolveReportedProviderEnabled, type ServerSettings } from "@t3tools/contracts/settings";
+import { isAntigravityInstanceId } from "@t3tools/shared/antigravityPool";
 import {
   isProviderSnapshotHealthy,
   isProviderSnapshotPickerReady,
@@ -266,10 +267,17 @@ export function pooledAntigravityModelsFor(
 ): ReadonlyArray<ServerProviderModel> | null {
   if (settings.antigravityAccountPoolingEnabled !== true) return null;
   const members = entries.filter((entry) => entry.driverKind === "antigravity" && entry.enabled);
-  if (members.length <= 1) return null;
+  if (members.length === 0) return null;
+  const healthy = members.filter(
+    (entry) =>
+      isProviderInstanceHealthy(entry) ||
+      isProviderInstancePickerReady(entry) ||
+      (entry.isAvailable && entry.status !== "error"),
+  );
+  const ordered = [...healthy, ...members.filter((entry) => !healthy.includes(entry))];
   const merged: ServerProviderModel[] = [];
   const seen = new Set<string>();
-  for (const member of members) {
+  for (const member of ordered) {
     for (const model of member.models) {
       if (seen.has(model.slug)) continue;
       seen.add(model.slug);
@@ -277,6 +285,28 @@ export function pooledAntigravityModelsFor(
     }
   }
   return merged;
+}
+
+export function resolveEffectiveProviderInstanceEntry(
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+  settings: Partial<Pick<ServerSettings, "antigravityAccountPoolingEnabled">>,
+  instanceId: ProviderInstanceId,
+): ProviderInstanceEntry | undefined {
+  const direct = entries.find((candidate) => candidate.instanceId === instanceId);
+  if (settings.antigravityAccountPoolingEnabled !== true) return direct;
+  const isAntigravity =
+    direct?.driverKind === "antigravity" ||
+    (direct === undefined &&
+      isAntigravityInstanceId(
+        entries.map((entry) => entry.snapshot),
+        instanceId,
+      ));
+  if (!isAntigravity) return direct;
+  const pooled = collapseAntigravityPoolEntries(entries, settings, undefined).find(
+    (candidate) => candidate.driverKind === "antigravity",
+  );
+  if (!pooled) return direct;
+  return direct ? { ...pooled, instanceId: direct.instanceId } : pooled;
 }
 
 /** Picker order: each driver's default instance first, then its custom instances. */
@@ -308,18 +338,21 @@ function getProviderInstanceEntry(
   return deriveProviderInstanceEntries(providers).find((entry) => entry.instanceId === instanceId);
 }
 
-export function getDefaultProviderInstanceModel(
-  providers: ReadonlyArray<ServerProvider>,
-  instanceId: ProviderInstanceId,
-): string | undefined {
-  const entry = getProviderInstanceEntry(providers, instanceId);
-  if (!entry) return undefined;
+function defaultModelForEntry(entry: ProviderInstanceEntry): string | undefined {
   return (
     entry.models.find((model) => model.isDefault && !model.isCustom)?.slug ??
     entry.models.find((model) => !model.isCustom)?.slug ??
     entry.models[0]?.slug ??
     DEFAULT_MODEL_BY_PROVIDER[entry.driverKind]
   );
+}
+
+export function getDefaultProviderInstanceModel(
+  providers: ReadonlyArray<ServerProvider>,
+  instanceId: ProviderInstanceId,
+): string | undefined {
+  const entry = getProviderInstanceEntry(providers, instanceId);
+  return entry ? defaultModelForEntry(entry) : undefined;
 }
 
 const isSelectableProviderInstanceEntry = (entry: ProviderInstanceEntry): boolean =>
@@ -344,19 +377,49 @@ export function resolveSelectableProviderInstanceEntry(
 export function resolveSelectableProviderInstance(
   providers: ReadonlyArray<ServerProvider>,
   instanceId: ProviderInstanceId | undefined,
+  settings?: Partial<Pick<ServerSettings, "antigravityAccountPoolingEnabled">>,
 ): ProviderInstanceId | undefined {
-  const entries = deriveProviderInstanceEntries(providers);
+  const rawEntries = deriveProviderInstanceEntries(providers);
+  const entries = settings
+    ? collapseAntigravityPoolEntries(rawEntries, settings, undefined)
+    : rawEntries;
+  if (
+    settings?.antigravityAccountPoolingEnabled === true &&
+    instanceId !== undefined &&
+    isAntigravityInstanceId(providers, instanceId)
+  ) {
+    const pooled = entries.find((entry) => entry.driverKind === "antigravity");
+    if (pooled && isSelectableProviderInstanceEntry(pooled)) {
+      return pooled.instanceId;
+    }
+  }
   return resolveSelectableProviderInstanceEntry(entries, instanceId)?.instanceId;
 }
 
 export function resolveDefaultProviderModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   selection: ModelSelection | null | undefined,
+  settings?: Partial<Pick<ServerSettings, "antigravityAccountPoolingEnabled">>,
 ): ModelSelection | null {
-  const instanceId = resolveSelectableProviderInstance(providers, selection?.instanceId);
+  const instanceId = resolveSelectableProviderInstance(providers, selection?.instanceId, settings);
   if (instanceId === undefined) return null;
   if (selection?.instanceId === instanceId) return selection;
-  const model = getDefaultProviderInstanceModel(providers, instanceId);
+  if (
+    settings?.antigravityAccountPoolingEnabled === true &&
+    selection &&
+    isAntigravityInstanceId(providers, selection.instanceId) &&
+    isAntigravityInstanceId(providers, instanceId)
+  ) {
+    return { ...selection, instanceId };
+  }
+  const entry = settings
+    ? resolveEffectiveProviderInstanceEntry(
+        deriveProviderInstanceEntries(providers),
+        settings,
+        instanceId,
+      )
+    : getProviderInstanceEntry(providers, instanceId);
+  const model = entry ? defaultModelForEntry(entry) : undefined;
   return model ? { instanceId, model } : null;
 }
 
@@ -372,6 +435,6 @@ export function resolveProjectDefaultProviderModelSelection(
       entries.filter((candidate) => candidate.driverKind === entries[0]?.driverKind),
       undefined,
     ) ?? resolveSelectableProviderInstanceEntry(entries, undefined);
-  const model = entry ? getDefaultProviderInstanceModel(providers, entry.instanceId) : undefined;
+  const model = entry ? defaultModelForEntry(entry) : undefined;
   return entry && model ? { instanceId: entry.instanceId, model } : null;
 }

@@ -286,4 +286,52 @@ printf '%s\\n' '${JSON.stringify({ type: "result", structured_output: REPLY })}'
       fallbackUsed: true,
     });
   });
+
+  it("uses per-model pool ordering and skips Antigravity when all pooled accounts are exhausted instead of retrying primary", async () => {
+    const dir = makeTempDir("t3-pb-empty-pool-");
+    const binDir = NodePath.join(dir, "bin");
+    NodeFS.mkdirSync(binDir, { recursive: true });
+    writeExecutable(
+      binDir,
+      "claude",
+      `#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\\n' '${JSON.stringify({ type: "result", structured_output: REPLY })}'
+`,
+    );
+    const agyThenClaude = {
+      ...DEFAULT_DEVTOOLS_HOST_CONFIG,
+      playbook_challenge: {
+        default: { provider: "antigravity", model: "gemini-4-neon", effort: "high" as const },
+        fallbacks: [
+          { provider: "antigravity", model: "gemini-4-carbon", effort: "medium" as const },
+          { provider: "claudeAgent", model: "claude-opus-5-5", effort: "high" as const },
+        ],
+        min_remaining_pct: 10,
+      },
+    };
+    const plan = resolveReviewRolePlan("playbook_challenge", agyThenClaude, {
+      availability: { antigravity: true, claudeAgent: true },
+    });
+    const attempted: Array<{ instanceId: string; model: string }> = [];
+    const model = makeChallengeModel(plan, 60, {
+      env: { PATH: `${binDir}:${process.env.PATH ?? ""}`, HOME: dir },
+      antigravityPoolOrderByModel: new Map([
+        ["gemini-4-neon", []],
+        ["gemini-4-carbon", [ProviderInstanceId.make("antigravity_2")]],
+      ]),
+      runAntigravityCandidate: async ({ instanceId, model: modelSlug }) => {
+        attempted.push({ instanceId, model: modelSlug });
+        throw new Error("HTTP 429 quota exhausted");
+      },
+    });
+    expect(model).not.toBeNull();
+    const answer = await model!({ cwd: dir, prompt: "judge it" });
+    expect(attempted).toEqual([{ instanceId: "antigravity_2", model: "gemini-4-carbon" }]);
+    expect(answer).toEqual({
+      reply: REPLY,
+      reviewer: { model: "claude-opus-5-5", provider: "claudeAgent", effort: "high" },
+      fallbackUsed: true,
+    });
+  });
 });

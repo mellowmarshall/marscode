@@ -193,6 +193,26 @@ function newestMatchingAccount(
   );
 }
 
+function defaultAntigravityModelForMetrics(provider: ServerProvider): string {
+  return (
+    provider.models.find(
+      (entry) => entry.isDefault && !entry.isCustom && /^gemini/i.test(entry.slug),
+    )?.slug ??
+    provider.models.find((entry) => /^gemini/i.test(entry.slug))?.slug ??
+    "gemini-4-neon"
+  );
+}
+
+function isThirdPartyAntigravityWindow(
+  window: Pick<ServerProviderUsageLimits["windows"][number], "id" | "label">,
+): boolean {
+  const id = window.id.toLowerCase();
+  if (id.startsWith("3p-") || id.startsWith("claude-") || id.startsWith("gpt-")) {
+    return true;
+  }
+  return /\bclaude\s*[+&]\s*gpt\b/i.test(window.label);
+}
+
 function metricsFromLimits(
   limits: ServerProviderUsageLimits | undefined,
   provider: ServerProvider,
@@ -200,24 +220,40 @@ function metricsFromLimits(
   now: number,
 ): Omit<AntigravityAccountMetrics, "provider"> | null {
   if (!limits || limits.unavailable || limits.windows.length === 0) return null;
-  const active = applicableUsageLimitsWindows(
+  const explicitModel = model?.trim() ? model.trim() : null;
+  const effectiveModel = explicitModel ?? defaultAntigravityModelForMetrics(provider);
+  let active = applicableUsageLimitsWindows(
     limits,
     provider.driver,
     now,
-    model ?? null,
+    effectiveModel,
     provider.models,
   );
+  let exhaustedWindow = exhaustedUsageLimitsWindow(
+    limits,
+    provider.driver,
+    now,
+    effectiveModel,
+    provider.models,
+  );
+  if (active.length === 0 && explicitModel === null) {
+    active = applicableUsageLimitsWindows(
+      limits,
+      provider.driver,
+      now,
+      null,
+      provider.models,
+    ).filter((window) => !isThirdPartyAntigravityWindow(window));
+    exhaustedWindow = active.find(
+      (window) => window.overageAllowed !== true && (window.usedPercent ?? 0) >= 100,
+    );
+  }
   if (active.length === 0) return null;
-  const exhaustedWindow = exhaustedUsageLimitsWindow(
-    limits,
-    provider.driver,
-    now,
-    model ?? null,
-    provider.models,
-  );
+  const hardActive = active.filter((window) => window.overageAllowed !== true);
+  const pctWindows = hardActive.length > 0 ? hardActive : active;
   let minRemainingPct = Number.POSITIVE_INFINITY;
   let soonestResetMs = Number.POSITIVE_INFINITY;
-  for (const window of active) {
+  for (const window of pctWindows) {
     const rem = remainingPercent(window);
     if (rem < minRemainingPct) minRemainingPct = rem;
     if (window.resetsAt) {
@@ -228,7 +264,7 @@ function metricsFromLimits(
     }
   }
   return {
-    exhausted: exhaustedWindow !== undefined || minRemainingPct <= 0,
+    exhausted: exhaustedWindow !== undefined,
     exhaustedResetAt: exhaustedWindow?.resetsAt ?? null,
     minRemainingPct: Number.isFinite(minRemainingPct) ? minRemainingPct : null,
     soonestResetMs,

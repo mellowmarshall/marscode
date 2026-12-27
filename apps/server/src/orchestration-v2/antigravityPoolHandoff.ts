@@ -13,7 +13,7 @@ import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const ANTIGRAVITY_POOL_HANDOFF_COMMAND_PREFIX = "agy-pool-handoff:";
-const MAX_ANTIGRAVITY_POOL_HANDOFF_AGE_MS = 15 * 60_000;
+export const MAX_ANTIGRAVITY_POOL_HANDOFF_AGE_MS = 15 * 60_000;
 
 export function isAntigravityPoolHandoffCommandId(commandId: string): boolean {
   return commandId.startsWith(ANTIGRAVITY_POOL_HANDOFF_COMMAND_PREFIX);
@@ -33,6 +33,12 @@ export function isEligibleAntigravityPoolHandoffCandidate(input: {
   if (thread.settledOverride === "settled") return false;
   if (thread.handoff?.state === "departed") return false;
   if (hasPendingRuntimeRequest) return false;
+  if (
+    thread.limitRecovery?.runId === candidate.latestRunId &&
+    thread.limitRecovery.autoResume === false
+  ) {
+    return false;
+  }
   if (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) {
     return false;
   }
