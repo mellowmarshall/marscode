@@ -233,6 +233,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   linkPairingForLink: Schema.optionalKey(Schema.Boolean),
   linkProviderSync: Schema.optionalKey(Schema.Boolean),
   linkMcpSync: Schema.optionalKey(Schema.Boolean),
+  linkAgentConfigSync: Schema.optionalKey(Schema.Boolean),
   /** Serves ship-queue CLI forwarding (`/api/peer-link/ship-queue/*`) to a full-access peer link. */
   linkShipQueue: Schema.optionalKey(Schema.Boolean),
   /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */

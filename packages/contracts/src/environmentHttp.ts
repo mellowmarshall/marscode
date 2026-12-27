@@ -102,6 +102,8 @@ import {
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
 import {
+  PeerLinkAgentConfigSyncRequest,
+  PeerLinkAgentConfigSyncResponse,
   PeerLinkClientPairingCredential,
   PeerLinkClientPairingRequest,
   PeerLinkMcpSyncRequest,
@@ -1214,6 +1216,18 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
       headers: OptionalBearerHeaders,
       payload: PeerLinkMcpSyncRequest,
       success: PeerLinkMcpSyncResponse,
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("agentConfigSync", "/api/peer-link/agent-config-sync", {
+      headers: OptionalBearerHeaders,
+      payload: PeerLinkAgentConfigSyncRequest,
+      success: PeerLinkAgentConfigSyncResponse,
       error: [
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,
