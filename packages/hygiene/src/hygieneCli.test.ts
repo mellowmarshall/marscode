@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { runHygieneCli } from "./cli.ts";
@@ -257,7 +258,9 @@ describe("evidence", () => {
 describe("repo .githooks/pre-commit", () => {
   const repoRoot = NodePath.resolve(import.meta.dirname, "../../..");
   const hookSource = NodePath.join(repoRoot, ".githooks", "pre-commit");
-  const hygienePkg = NodePath.join(repoRoot, "packages", "hygiene");
+  const hygieneCliUrl = NodeURL.pathToFileURL(
+    NodePath.join(repoRoot, "packages", "hygiene", "src", "cli.ts"),
+  ).href;
 
   function setupHookFixture(): {
     readonly hookPath: string;
@@ -268,8 +271,17 @@ describe("repo .githooks/pre-commit", () => {
     NodeFS.mkdirSync(NodePath.dirname(hookPath), { recursive: true });
     NodeFS.copyFileSync(hookSource, hookPath);
     NodeFS.chmodSync(hookPath, 0o755);
-    NodeFS.mkdirSync(NodePath.join(repo, "packages"), { recursive: true });
-    NodeFS.symlinkSync(hygienePkg, NodePath.join(repo, "packages", "hygiene"));
+
+    const hygieneSrc = NodePath.join(repo, "packages", "hygiene", "src");
+    NodeFS.mkdirSync(hygieneSrc, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(repo, "packages", "hygiene", "package.json"),
+      '{"type":"module"}\n',
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(hygieneSrc, "bin.ts"),
+      `import { runHygieneCli } from ${JSON.stringify(hygieneCliUrl)};\nprocess.exitCode = runHygieneCli(process.argv.slice(2), { allowDenylistEnvOverride: true });\n`,
+    );
 
     const fakeBin = NodePath.join(NodePath.dirname(repo), "fake-bin");
     const vpLog = NodePath.join(NodePath.dirname(repo), "vp.log");
@@ -277,7 +289,7 @@ describe("repo .githooks/pre-commit", () => {
     const fakeVp = NodePath.join(fakeBin, "vp");
     NodeFS.writeFileSync(
       fakeVp,
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${vpLog}"\nexit "\${FAKE_VP_EXIT:-0}"\n`,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "$VP_LOG"\nexit "\${FAKE_VP_EXIT:-0}"\n`,
       { mode: 0o755 },
     );
 
@@ -288,14 +300,17 @@ describe("repo .githooks/pre-commit", () => {
         env: {
           ...process.env,
           HOME: NodePath.dirname(repo),
+          XDG_CONFIG_HOME: NodePath.dirname(repo),
+          MARSCODE_HYGIENE_DENYLIST: denyFile,
           PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          VP_LOG: vpLog,
           FAKE_VP_EXIT: String(vpExit),
         },
       });
     return { hookPath, vpLog, runHook };
   }
 
-  it("skips vp staged without node_modules/vite-plus while still enforcing hygiene staged", () => {
+  it("skips vp staged without a valid node_modules/vite-plus directory while still enforcing hygiene staged", () => {
     const { vpLog, runHook } = setupHookFixture();
 
     write("clean.txt", "hello\n");
@@ -305,17 +320,41 @@ describe("repo .githooks/pre-commit", () => {
     expect(clean.stderr).toContain("skipping vp staged");
     expect(NodeFS.existsSync(vpLog)).toBe(false);
 
-    write("dirty.txt", "worktree /data/Dev/widget-lab\n");
+    // A dangling pnpm symlink must also skip vp staged cleanly.
+    NodeFS.mkdirSync(NodePath.join(repo, "node_modules"), { recursive: true });
+    NodeFS.symlinkSync(
+      ".pnpm/vite-plus-missing/node_modules/vite-plus",
+      NodePath.join(repo, "node_modules", "vite-plus"),
+    );
+    const dangling = runHook();
+    expect(dangling.status).toBe(0);
+    expect(dangling.stderr).toContain("skipping vp staged");
+    expect(NodeFS.existsSync(vpLog)).toBe(false);
+
+    write("dirty.txt", "worktree /data/Dev/widget-lab\nhost widget-box-7\n");
     git(["add", "dirty.txt"]);
     const dirty = runHook();
     expect(dirty.status).toBe(1);
     expect(dirty.stdout).toContain("data-layout dirty.txt:1");
+    expect(dirty.stdout).toContain("host-names dirty.txt:2");
     expect(NodeFS.existsSync(vpLog)).toBe(false);
   });
 
-  it("runs vp staged when node_modules/vite-plus is present and propagates failures", () => {
+  it("runs vp staged through a pnpm symlink and aborts immediately on vp failure", () => {
     const { vpLog, runHook } = setupHookFixture();
-    NodeFS.mkdirSync(NodePath.join(repo, "node_modules", "vite-plus"), { recursive: true });
+    const target = NodePath.join(
+      repo,
+      "node_modules",
+      ".pnpm",
+      "vite-plus@1.0.0",
+      "node_modules",
+      "vite-plus",
+    );
+    NodeFS.mkdirSync(target, { recursive: true });
+    NodeFS.symlinkSync(
+      ".pnpm/vite-plus@1.0.0/node_modules/vite-plus",
+      NodePath.join(repo, "node_modules", "vite-plus"),
+    );
 
     write("clean.txt", "hello\n");
     git(["add", "clean.txt"]);
@@ -323,7 +362,11 @@ describe("repo .githooks/pre-commit", () => {
     expect(ok.status).toBe(0);
     expect(NodeFS.readFileSync(vpLog, "utf8").trim()).toBe("staged");
 
-    const fail = runHook(1);
-    expect(fail.status).toBe(1);
+    // Stage a hygiene violation too so exit 42 with empty stdout proves set -e stopped before hygiene.
+    write("dirty.txt", "host widget-box-7\n");
+    git(["add", "dirty.txt"]);
+    const fail = runHook(42);
+    expect(fail.status).toBe(42);
+    expect(fail.stdout).toBe("");
   });
 });
