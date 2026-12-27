@@ -594,6 +594,64 @@ describe("gitGuard and pushGuard against real git repos", () => {
     );
     expect(decideGit(["rebase", "origin/main"], {}, worktreeDir, config).verdict).toBe("allow");
 
+    // Delete-only leased non-base branch push may set core.hooksPath=/dev/null; every variant must fail closed.
+    const sha = "a".repeat(40);
+    expect(
+      decideGit(
+        [
+          "-c",
+          "core.hooksPath=/dev/null",
+          "push",
+          "-q",
+          `--force-with-lease=refs/heads/feat/done:${sha}`,
+          "origin",
+          ":refs/heads/feat/done",
+        ],
+        {},
+        primaryDir,
+        config,
+      ).verdict,
+    ).toBe("allow");
+    for (const denied of [
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "push",
+        `--force-with-lease=refs/heads/main:${sha}`,
+        "origin",
+        ":refs/heads/main",
+      ],
+      ["-c", "core.hooksPath=/dev/null", "push", "origin", ":refs/heads/feat/done"],
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "push",
+        `--force-with-lease=refs/heads/feat/done:notasha`,
+        "origin",
+        ":refs/heads/feat/done",
+      ],
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "push",
+        `--force-with-lease=refs/heads/feat/done:${sha}`,
+        "origin",
+        "HEAD:refs/heads/feat/done",
+      ],
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "url.https://evil.example/.insteadOf=https://github.com/",
+        "push",
+        `--force-with-lease=refs/heads/feat/done:${sha}`,
+        "origin",
+        ":refs/heads/feat/done",
+      ],
+    ]) {
+      expect(decideGit(denied, {}, primaryDir, config).verdict, denied.join(" ")).toBe("deny");
+    }
+
     // Real git-shim.sh must route `git config -- core.hooksPath` and `git -c ... fetch` to git-check.
     const shimSrc = NodeFS.readFileSync(
       NodePath.join(import.meta.dirname, "..", "shims", "git-shim.sh"),

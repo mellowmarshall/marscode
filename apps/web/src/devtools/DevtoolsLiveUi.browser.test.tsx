@@ -293,6 +293,8 @@ describe("Devtools live browser UI", () => {
     await expect.element(page.getByText(/run only on local host/)).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Run reaper" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Cargo dry-run" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Preview sweep" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Sweep now" })).toBeDisabled();
     await expect.element(page.getByRole("button", { name: "Save rules" })).toBeDisabled();
 
     await page.getByRole("button", { name: "Agent cleanup review" }).click();
@@ -304,6 +306,107 @@ describe("Devtools live browser UI", () => {
         body: { host: "mac-studio", isLocalHost: false },
       }),
     );
+  });
+
+  it("previews and runs ship-queue worktree sweep inside FleetReaperTab", async () => {
+    resetDefaultFetch();
+    const baseImpl = fetchSpy.getMockImplementation()!;
+    fetchSpy.mockImplementation(
+      (envId: string, subPath: string, options?: Record<string, unknown>) => {
+        if (subPath === "/reaper/worktree-sweep-dry-run") {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              exitCode: 0,
+              data: {
+                dry_run: true,
+                ok: true,
+                error: null,
+                swept: 1,
+                archived: 0,
+                kept: 1,
+                truncated: false,
+                ran_at: "2026-12-27T10:00:00.000Z",
+                items: [
+                  {
+                    action: "would_sweep",
+                    repo: "owner/repo",
+                    branch: "feat/old-merged",
+                    pr: "#42",
+                    state: "MERGED",
+                    worktree: "/data/Dev/repo/feat-old-merged",
+                  },
+                  {
+                    action: "kept",
+                    repo: "owner/repo",
+                    branch: "feat/dirty",
+                    pr: "none",
+                    reason: "uncommitted",
+                    files: 3,
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (subPath === "/reaper/worktree-sweep") {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            data: {
+              ok: true,
+              exitCode: 0,
+              data: {
+                dry_run: false,
+                ok: true,
+                error: null,
+                swept: 1,
+                archived: 0,
+                kept: 1,
+                truncated: false,
+                ran_at: "2026-12-27T10:01:00.000Z",
+                items: [
+                  {
+                    action: "swept",
+                    repo: "owner/repo",
+                    branch: "feat/old-merged",
+                    pr: "#42",
+                    remote: "deleted",
+                  },
+                ],
+              },
+            },
+          });
+        }
+        return baseImpl(envId, subPath, options);
+      },
+    );
+    const feedback = vi.fn();
+    await using _screen = await render(
+      <FleetReaperTab
+        environmentId={EnvironmentId.make("local-host")}
+        localHostName="host-a"
+        mergedWorktreesCount={1}
+        onFeedback={feedback}
+      />,
+    );
+
+    const panel = page.getByRole("region", { name: "Ship-queue worktree sweep" });
+    await panel.getByRole("button", { name: "Preview sweep" }).click();
+    await expect.element(panel.getByText("Would sweep")).toBeVisible();
+    await expect.element(panel.getByText("feat/old-merged")).toBeVisible();
+    await expect.element(panel.getByText("uncommitted (3)")).toBeVisible();
+
+    await panel.getByRole("button", { name: "Sweep now" }).click();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "local-host",
+      "/reaper/worktree-sweep",
+      expect.objectContaining({ method: "POST", body: {} }),
+    );
+    await expect.element(panel.getByText("Swept", { exact: true })).toBeVisible();
+    await expect.element(panel.getByText("remote: deleted")).toBeVisible();
   });
 
   it("surfaces /reaper/proposals fetch errors and non-empty sweeps_refused or aborted_reason on reaper run and cargo dry-run", async () => {

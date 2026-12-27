@@ -140,7 +140,8 @@ export function requiredScopesForJsonRoute(
       subPath === "/review-threads/verify" ||
       subPath === "/stats/cerno" ||
       subPath === "/reaper/policy" ||
-      subPath === "/reaper/proposals")
+      subPath === "/reaper/proposals" ||
+      subPath === "/reaper/worktree-sweep-dry-run")
   ) {
     return {
       scopes: [AuthDiagnosticsReadScope],

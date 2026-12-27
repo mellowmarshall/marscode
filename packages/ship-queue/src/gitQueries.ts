@@ -25,6 +25,21 @@ export function git(
   });
 }
 
+export function gitPlain(
+  run: ProcessRunner,
+  cwd: string,
+  args: ReadonlyArray<string>,
+  timeoutMs?: number,
+): Promise<ProcessResult> {
+  return run({
+    command: "git",
+    args: [...args],
+    cwd,
+    env: GIT_ENV,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
+}
+
 export async function gitOut(
   run: ProcessRunner,
   cwd: string,

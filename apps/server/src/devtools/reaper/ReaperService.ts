@@ -39,7 +39,13 @@ import type {
   ReaperHostScan,
   ReaperRunSummary,
   ReaperStatus,
+  ReaperWorktreeSweepResult,
 } from "./ReaperTypes.ts";
+import {
+  emptyWorktreeSweepSummary,
+  readLastWorktreeSweep,
+  runReaperWorktreeSweep,
+} from "./ReaperWorktreeSweep.ts";
 
 const HOUR_MS = 3_600_000;
 const SCAN_INTERVAL_MS = 15 * 60_000;
@@ -54,6 +60,7 @@ export class ReaperService extends Context.Service<
     /** Read-only: what the next pass would protect, signal and remove. */
     readonly status: Effect.Effect<ReaperStatus>;
     readonly cargo: (dryRun: boolean) => Effect.Effect<ReaperCargoResult>;
+    readonly worktreeSweep: (dryRun: boolean) => Effect.Effect<ReaperWorktreeSweepResult>;
     /** One pass now; `cargoOnly` runs just the Cargo step without its daily gate. */
     readonly run: (options: {
       readonly cargoOnly: boolean;
@@ -92,6 +99,7 @@ const make = Effect.gen(function* () {
   const stampDir = NodePath.join(config.stateDir, "reaper");
   const cargoStamp = NodePath.join(stampDir, "cargo-last-run");
   const runStamp = NodePath.join(stampDir, "last-run");
+  const worktreeSweepStamp = NodePath.join(stampDir, "worktree-sweep-last.json");
   const latest = yield* Ref.make<ReaperHostScan | null>(null);
   const lastScanAt = yield* Ref.make(0);
   const lastPressureCargoAttemptAt = yield* Ref.make<number | null>(null);
@@ -196,6 +204,21 @@ const make = Effect.gen(function* () {
     return signalled.length;
   });
 
+  const worktreeSweep = Effect.fn("ReaperService.worktreeSweepStep")(function* (dryRun: boolean) {
+    const ctx = yield* context;
+    const result = yield* Effect.promise(() =>
+      runReaperWorktreeSweep({
+        env,
+        homeDir,
+        nowIso: ctx.iso,
+        dryRun,
+        stampPath: worktreeSweepStamp,
+      }),
+    );
+    if (!dryRun) invalidateStatusCache();
+    return result;
+  });
+
   const fullPass = Effect.gen(function* () {
     const orphans = yield* terminateOrphans;
     const ctx = yield* context;
@@ -255,6 +278,11 @@ const make = Effect.gen(function* () {
         }
       });
     }
+    const pluginSettings = yield* settingsService.getSettings.pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    const worktreeSweepResult =
+      pluginSettings?.plugins.shipQueue.enabled !== true ? null : yield* worktreeSweep(false);
     yield* Effect.promise(() => writeStamp(runStamp, ctx.iso));
     yield* refreshScan;
     return {
@@ -266,6 +294,7 @@ const make = Effect.gen(function* () {
       approved_removed: summary.swept.approved,
       docker: summary.docker,
       cargo: cargoResult,
+      worktree_sweep: worktreeSweepResult,
     } satisfies ReaperRunSummary;
   });
 
@@ -274,12 +303,13 @@ const make = Effect.gen(function* () {
     readonly historyRoots: ReadonlyArray<string>;
     readonly nowMs: number;
   }): Promise<ReaperStatus> => {
-    const [scan, orphans, tmpRoots, stamp, worktrees] = await Promise.all([
+    const [scan, orphans, tmpRoots, stamp, worktrees, worktreeSweepSummary] = await Promise.all([
       scanProcessPathsCached({ uid, platform }),
       findOrphans(platform),
       tmpCandidateRoots(platform, env),
       stampAge(cargoStamp, ctx.nowMs),
       NodeFSP.readdir(ctx.manifest.worktreesDir).catch(() => [] as string[]),
+      readLastWorktreeSweep(worktreeSweepStamp, ctx.nowMs),
     ]);
     const guard = new PathGuard([...(scan?.paths ?? []), ...ctx.historyRoots]);
     const livePaths = scan?.paths.size ?? 0;
@@ -300,6 +330,7 @@ const make = Effect.gen(function* () {
         skipped_active: tmp.skippedActive,
       },
       cargo_last_run: { stamp_path: cargoStamp, last_run: stamp.text, age_s: stamp.ageS },
+      worktree_sweep: worktreeSweepSummary,
     };
   };
 
@@ -357,6 +388,7 @@ const make = Effect.gen(function* () {
       skipped_active: 0,
     },
     cargo_last_run: { stamp_path: cargoStamp, last_run: null, age_s: null },
+    worktree_sweep: emptyWorktreeSweepSummary(),
   };
 
   const dueWork = Effect.gen(function* () {
@@ -406,6 +438,22 @@ const make = Effect.gen(function* () {
   const runCargo = Effect.fn("ReaperService.cargo")(function* (dryRun: boolean) {
     return supported ? yield* exclusive(cargo(dryRun)) : unsupportedCargo;
   });
+  const runWorktreeSweep = Effect.fn("ReaperService.worktreeSweep")(function* (dryRun: boolean) {
+    if (!supported) {
+      return {
+        dry_run: dryRun,
+        ok: false,
+        error: `the reaper does not run on ${platform}`,
+        swept: 0,
+        archived: 0,
+        kept: 0,
+        truncated: false,
+        items: [],
+        ran_at: DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis)),
+      } satisfies ReaperWorktreeSweepResult;
+    }
+    return yield* exclusive(worktreeSweep(dryRun));
+  });
   const run = Effect.fn("ReaperService.run")(function* (options: { readonly cargoOnly: boolean }) {
     if (!supported) return unsupportedCargo as ReaperRunSummary | ReaperCargoResult;
     return yield* exclusive<ReaperRunSummary | ReaperCargoResult>(
@@ -429,6 +477,7 @@ const make = Effect.gen(function* () {
   return ReaperService.of({
     status: supported ? status : Effect.succeed(unsupportedStatus),
     cargo: runCargo,
+    worktreeSweep: runWorktreeSweep,
     run,
     refreshScan,
     latestScan,

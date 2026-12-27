@@ -2,7 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { git, gitOut } from "./gitQueries.ts";
+import { git, gitOut, gitPlain } from "./gitQueries.ts";
 import type { ProcessRunner } from "./types.ts";
 
 export interface BranchWorktree {
@@ -14,8 +14,10 @@ export interface BranchWorktree {
 export async function branchWorktrees(
   run: ProcessRunner,
   primary: string,
-): Promise<Map<string, BranchWorktree>> {
-  const out = (await gitOut(run, primary, ["worktree", "list", "--porcelain"])) ?? "";
+): Promise<Map<string, BranchWorktree> | null> {
+  const res = await gitPlain(run, primary, ["worktree", "list", "--porcelain"]);
+  if (res.exitCode !== 0) return null;
+  const out = res.stdout.trim();
   const map = new Map<string, BranchWorktree>();
   let path = "";
   let branch = "";
@@ -53,7 +55,12 @@ export async function worktreeWork(run: ProcessRunner, wt: string): Promise<stri
   const lines = status.stdout.split("\n").filter(Boolean);
   const top = await gitOut(run, wt, ["rev-parse", "--path-format=absolute", "--show-toplevel"]);
   if (!top) return lines;
-  const list = (await gitOut(run, wt, ["worktree", "list", "--porcelain"])) ?? "";
+  const res = await gitPlain(run, wt, ["worktree", "list", "--porcelain"]);
+  if (res.exitCode !== 0) {
+    lines.push(`?? (git worktree list failed in ${wt})`);
+    return lines;
+  }
+  const list = res.stdout.trim();
   for (const line of list.split("\n")) {
     const prefix = `worktree ${top}/`;
     if (line.startsWith(prefix)) {
@@ -87,10 +94,19 @@ function realpathOrNull(p: string): string | null {
  * (one in node_modules) after it unlinked the worktree's pointer; only then does a recursive
  * delete finish the directory. A refusal that keeps `.git` (a locked worktree) leaves it intact.
  */
+function firstErrorLine(stderr: string, stdout: string, exitCode: number): string {
+  const line = `${stderr}\n${stdout}`
+    .split("\n")
+    .map((entry) => entry.trim())
+    .find(Boolean);
+  return line ? line.slice(0, 200) : `exit ${exitCode}`;
+}
+
 export async function removeCleanWorktree(
   run: ProcessRunner,
   primary: string,
   wt: string,
+  onError?: (detail: string) => void,
 ): Promise<boolean> {
   if (!primary || !wt) return false;
   try {
@@ -108,7 +124,7 @@ export async function removeCleanWorktree(
   } catch {
     return false;
   }
-  await git(run, main, ["worktree", "remove", want]);
+  const removed = await gitPlain(run, main, ["worktree", "remove", want]);
   const pointerGone = () => {
     try {
       NodeFS.lstatSync(pointer);
@@ -120,9 +136,20 @@ export async function removeCleanWorktree(
   if (NodeFS.existsSync(want) && pointerGone()) {
     NodeFS.rmSync(want, { recursive: true, force: true });
   }
-  if (NodeFS.existsSync(want)) return false;
-  await git(run, main, ["worktree", "prune"]);
+  if (NodeFS.existsSync(want)) {
+    if (removed.exitCode !== 0) {
+      onError?.(firstErrorLine(removed.stderr, removed.stdout, removed.exitCode));
+    }
+    return false;
+  }
+  await gitPlain(run, main, ["worktree", "prune"]);
   return true;
+}
+
+const GUARDED_CONFIG_KEY_RE = /^(core\.hookspath|include\.path|includeif\..*)$/i;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /** Deletes a branch only while it is still at `tip` (a commit since keeps it), with its config. */
@@ -131,9 +158,26 @@ export async function dropBranch(
   primary: string,
   branch: string,
   tip: string,
+  onError?: (detail: string) => void,
 ): Promise<boolean> {
-  const del = await git(run, primary, ["update-ref", "-d", `refs/heads/${branch}`, tip]);
-  if (del.exitCode !== 0) return false;
-  await git(run, primary, ["config", "--remove-section", `branch.${branch}`]);
+  const del = await gitPlain(run, primary, ["update-ref", "-d", `refs/heads/${branch}`, tip]);
+  if (del.exitCode !== 0) {
+    onError?.(firstErrorLine(del.stderr, del.stdout, del.exitCode));
+    return false;
+  }
+  const pattern = `^branch\\.${escapeRegExp(branch)}\\.[^.]+$`;
+  const keys =
+    (await gitOut(run, primary, ["config", "--local", "--name-only", "--get-regexp", pattern])) ??
+    "";
+  const uniqueKeys = new Set(
+    keys
+      .split("\n")
+      .map((entry) => entry.trim())
+      .filter(Boolean),
+  );
+  for (const key of uniqueKeys) {
+    if (GUARDED_CONFIG_KEY_RE.test(key)) continue;
+    await gitPlain(run, primary, ["config", "--local", "--unset-all", key]);
+  }
   return true;
 }

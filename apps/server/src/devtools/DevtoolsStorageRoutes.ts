@@ -42,8 +42,11 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
     const { method, subPath, url } = input;
 
     if (
-      (method === "GET" && (subPath === "/reaper/status" || subPath === "/reaper/cargo-dry-run")) ||
-      (method === "POST" && subPath === "/reaper/run")
+      (method === "GET" &&
+        (subPath === "/reaper/status" ||
+          subPath === "/reaper/cargo-dry-run" ||
+          subPath === "/reaper/worktree-sweep-dry-run")) ||
+      (method === "POST" && (subPath === "/reaper/run" || subPath === "/reaper/worktree-sweep"))
     ) {
       const reaper = yield* Effect.serviceOption(Reaper.ReaperService);
       if (Option.isNone(reaper)) {
@@ -57,6 +60,10 @@ export const handleStorageAndToolRoute = Effect.fn("DevtoolsStorageRoutes.handle
         data = yield* reaper.value.status;
       } else if (subPath === "/reaper/cargo-dry-run") {
         data = yield* reaper.value.cargo(true);
+      } else if (subPath === "/reaper/worktree-sweep-dry-run") {
+        data = yield* reaper.value.worktreeSweep(true);
+      } else if (subPath === "/reaper/worktree-sweep") {
+        data = yield* reaper.value.worktreeSweep(false);
       } else {
         const parsed = yield* readJsonBody;
         if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);

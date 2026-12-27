@@ -178,8 +178,33 @@ export function ReaperStatusCards({
               dash
             )}
           </ReaperMetricTile>
-          <ReaperMetricTile label={gt`Merged worktrees to sweep`}>
-            <span className={NUMERAL}>{mergedWorktreesCount}</span>
+          <ReaperMetricTile
+            label={
+              reaper?.worktree_sweep?.last_run
+                ? gt`Last worktree sweep`
+                : gt`Merged worktrees to sweep`
+            }
+          >
+            {reaper?.worktree_sweep?.last_run ? (
+              reaper.worktree_sweep.ok === false ? (
+                <span className="font-mono text-xs font-medium text-destructive-foreground">
+                  <T>Failed</T>
+                </span>
+              ) : (
+                <T>
+                  <span className={NUMERAL}>
+                    <Var>{reaper.worktree_sweep.swept + reaper.worktree_sweep.archived}</Var>
+                  </span>{" "}
+                  cleaned ·{" "}
+                  <span className={NUMERAL}>
+                    <Var>{reaper.worktree_sweep.kept}</Var>
+                  </span>{" "}
+                  kept
+                </T>
+              )
+            ) : (
+              <span className={NUMERAL}>{mergedWorktreesCount}</span>
+            )}
           </ReaperMetricTile>
           <ReaperMetricTile label={gt`Cargo reclaimable`}>
             {cargoDry ? (

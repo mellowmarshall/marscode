@@ -11,8 +11,8 @@ import { loadHostConfig } from "@t3tools/host-guards/host-config";
 
 import { branchVerdict, type BranchVerdict } from "./branchVerdict.ts";
 import type { SubcommandIo } from "./cliSubcommands.ts";
-import { git, gitOut, isAncestor, primaryOf } from "./gitQueries.ts";
-import { gitNet, originDefault } from "./originHead.ts";
+import { git, gitOut, gitPlain, isAncestor, primaryOf } from "./gitQueries.ts";
+import { gitNet, ORIGIN_GIT_TIMEOUT_MS, originDefault } from "./originHead.ts";
 import {
   OWNER_FATAL,
   branchPr,
@@ -43,9 +43,25 @@ import {
 export const SWEEP_USAGE = "usage: ship-queue sweep [--dry-run] [DIR]\n";
 
 /** Test seams: what the host guards exempt and where agent session records live. */
+export interface WorktreeSweepEntry {
+  readonly action: "would_sweep" | "would_archive" | "swept" | "archived" | "kept";
+  readonly repo: string;
+  readonly branch: string;
+  readonly pr: string;
+  readonly state?: string;
+  readonly worktree?: string;
+  readonly reason?: string;
+  readonly why?: string;
+  readonly ref?: string;
+  readonly remote?: string;
+  readonly files?: number;
+  readonly detail?: string;
+}
+
 export interface SweepOptions {
   readonly exemptRepos?: ReadonlySet<string> | undefined;
   readonly inUseSources?: InUseSources | undefined;
+  readonly onEntry?: ((entry: WorktreeSweepEntry) => void) | undefined;
 }
 
 type SweepDeps = Pick<ShipQueueDeps, "run" | "clock">;
@@ -58,7 +74,26 @@ interface CloneCtx {
   readonly dry: boolean;
   readonly cwds: ReadonlyArray<string>;
   readonly inFlight: ReadonlySet<string>;
-  readonly say: (line: string) => void;
+  readonly report: (entry: WorktreeSweepEntry, note?: string) => void;
+}
+
+function formatSweepLine(entry: WorktreeSweepEntry, note?: string): string {
+  const parts = [entry.action.toUpperCase(), `repo=${entry.repo}`];
+  if (entry.branch) parts.push(`branch=${entry.branch}`, `pr=${entry.pr}`);
+  if (entry.state) parts.push(`state=${entry.state}`);
+  if (entry.action === "kept") {
+    if (entry.worktree) parts.push(`worktree=${entry.worktree}`);
+  } else {
+    parts.push(`worktree=${entry.worktree || "none"}`);
+  }
+  if (entry.reason) parts.push(`reason=${entry.reason}`);
+  if (entry.files !== undefined) parts.push(`files=${entry.files}`);
+  if (entry.why) parts.push(`why=${entry.why}`);
+  if (entry.ref) parts.push(`ref=${entry.ref}`);
+  if (entry.remote) parts.push(`remote=${entry.remote}`);
+  if (entry.detail) parts.push(`detail=${JSON.stringify(entry.detail)}`);
+  if (note) parts.push(note);
+  return parts.join(" ");
 }
 
 function realpathOr(p: string): string {
@@ -107,7 +142,7 @@ async function fetchBranchPrs(
 }
 
 async function sweepClone(ctx: CloneCtx, clone: ShippingPrimary): Promise<void> {
-  const { deps, say } = ctx;
+  const { deps } = ctx;
   const { run } = deps;
   const { primary, slug } = clone;
   // With no network and no write: a repo whose default branch (as last fetched) no longer declares
@@ -120,15 +155,26 @@ async function sweepClone(ctx: CloneCtx, clone: ShippingPrimary): Promise<void> 
     "refs/remotes/origin/HEAD",
   ]);
   if (!head) {
-    say(
-      `KEPT repo=${slug} reason=no_origin_head (run: git -C ${primary} remote set-head origin -a)`,
+    ctx.report(
+      { action: "kept", repo: slug, branch: "", pr: "none", reason: "no_origin_head" },
+      `(run: git -C ${primary} remote set-head origin -a)`,
     );
     return;
   }
   const base = head.replace(/^origin\//, "");
   const where = await branchWorktrees(run, primary);
+  if (where === null) {
+    ctx.report({
+      action: "kept",
+      repo: slug,
+      branch: "",
+      pr: "none",
+      reason: "worktree_list_failed",
+    });
+    return;
+  }
   if (!ctx.dry) {
-    await gitNet(run, primary, ["fetch", "-q", "--prune", "origin"]);
+    await gitPlain(run, primary, ["fetch", "-q", "--prune", "origin"], ORIGIN_GIT_TIMEOUT_MS);
     // Read at the sha just fetched: a repo whose default branch no longer declares its ship is left alone.
     const def = await originDefault(run, primary);
     if (!def || !(await declNamesRepo(run, primary, def.sha))) return;
@@ -182,76 +228,177 @@ async function sweepClone(ctx: CloneCtx, clone: ShippingPrimary): Promise<void> 
         verdict = await verdictOf();
         // Held but fresh: a lane may have reused the name since the merge.
         if (verdict === "fresh") {
-          say(`KEPT repo=${slug} branch=${br} pr=${prn} state=${state} reason=moved_recently`);
+          ctx.report({
+            action: "kept",
+            repo: slug,
+            branch: br,
+            pr: prn,
+            state,
+            reason: "moved_recently",
+          });
           continue;
         }
         if (verdict === "live") {
-          say(`KEPT repo=${slug} branch=${br} pr=${prn} state=${state} reason=commits_not_in_pr`);
+          ctx.report({
+            action: "kept",
+            repo: slug,
+            branch: br,
+            pr: prn,
+            state,
+            reason: "commits_not_in_pr",
+          });
           continue;
         }
       }
     } else {
       continue;
     }
-    const tag = `repo=${slug} branch=${br} pr=${prn}`;
     if (wt) {
       // The deployed source build can be idle while its launcher still needs it.
       if (installedCurrent(wt)) {
-        say(`KEPT ${tag} worktree=${wt} reason=installed_current`);
+        ctx.report({
+          action: "kept",
+          repo: slug,
+          branch: br,
+          pr: prn,
+          worktree: wt,
+          reason: "installed_current",
+        });
         continue;
       }
       // A directory that is gone holds nothing: the removal below reports it.
       const files = NodeFS.existsSync(wt) ? (await worktreeWork(run, wt)).length : 0;
       if (files > 0) {
-        say(`KEPT ${tag} state=${state} worktree=${wt} reason=uncommitted files=${files}`);
+        ctx.report({
+          action: "kept",
+          repo: slug,
+          branch: br,
+          pr: prn,
+          state,
+          worktree: wt,
+          reason: "uncommitted",
+          files,
+        });
         continue;
       }
       if (entry?.locked) {
-        say(`KEPT ${tag} worktree=${wt} reason=locked`);
+        ctx.report({
+          action: "kept",
+          repo: slug,
+          branch: br,
+          pr: prn,
+          worktree: wt,
+          reason: "locked",
+        });
         continue;
       }
       if (inUse(wt, ctx.cwds)) {
-        say(`KEPT ${tag} worktree=${wt} reason=in_use`);
+        ctx.report({
+          action: "kept",
+          repo: slug,
+          branch: br,
+          pr: prn,
+          worktree: wt,
+          reason: "in_use",
+        });
         continue;
       }
     }
     const archiving = verdict === "stale" || verdict === "copied";
     if (ctx.dry) {
-      say(
-        archiving
-          ? `WOULD_ARCHIVE ${tag} state=${state} worktree=${wt || "none"} why=${verdict}`
-          : `WOULD_SWEEP ${tag} state=${state} worktree=${wt || "none"}`,
-      );
+      ctx.report({
+        action: archiving ? "would_archive" : "would_sweep",
+        repo: slug,
+        branch: br,
+        pr: prn,
+        state,
+        ...(wt ? { worktree: wt } : {}),
+        ...(archiving ? { why: verdict } : {}),
+      });
       continue;
     }
     if (loadInFlightBranches(ctx.root).has(inFlightKey(primary, br))) continue;
-    if (wt && !(await removeCleanWorktree(run, primary, wt))) {
-      say(`KEPT ${tag} worktree=${wt} reason=worktree_remove_failed`);
+    let removeDetail = "";
+    if (wt && !(await removeCleanWorktree(run, primary, wt, (detail) => (removeDetail = detail)))) {
+      ctx.report({
+        action: "kept",
+        repo: slug,
+        branch: br,
+        pr: prn,
+        worktree: wt,
+        reason: "worktree_remove_failed",
+        ...(removeDetail ? { detail: removeDetail } : {}),
+      });
       continue;
     }
     if (archiving) {
       // Archived, never lost: the ref must not exist yet (an empty old value).
       const archive = `refs/archive/${localDate(deps.clock.now())}/${br}`;
-      if ((await git(run, primary, ["update-ref", archive, tip, ""])).exitCode !== 0) {
-        say(`KEPT ${tag} reason=archive_failed ref=${archive}`);
+      const archived = await gitPlain(run, primary, ["update-ref", archive, tip, ""]);
+      if (archived.exitCode !== 0) {
+        const detail = `${archived.stderr}\n${archived.stdout}`
+          .trim()
+          .split("\n")[0]
+          ?.slice(0, 200);
+        ctx.report({
+          action: "kept",
+          repo: slug,
+          branch: br,
+          pr: prn,
+          reason: "archive_failed",
+          ref: archive,
+          ...(detail ? { detail } : {}),
+        });
         continue;
       }
-      if (!(await dropBranch(run, primary, br, tip))) {
-        say(`KEPT ${tag} reason=branch_delete_failed`);
+      let dropDetail = "";
+      if (!(await dropBranch(run, primary, br, tip, (detail) => (dropDetail = detail)))) {
+        ctx.report({
+          action: "kept",
+          repo: slug,
+          branch: br,
+          pr: prn,
+          reason: "branch_delete_failed",
+          ...(dropDetail ? { detail: dropDetail } : {}),
+        });
         continue;
       }
-      say(`ARCHIVED ${tag} state=${state} worktree=${wt || "none"} why=${verdict} ref=${archive}`);
+      ctx.report({
+        action: "archived",
+        repo: slug,
+        branch: br,
+        pr: prn,
+        state,
+        ...(wt ? { worktree: wt } : {}),
+        why: verdict,
+        ref: archive,
+      });
       continue;
     }
-    if (!(await dropBranch(run, primary, br, tip))) {
-      say(`KEPT ${tag} reason=branch_delete_failed`);
+    let dropDetail = "";
+    if (!(await dropBranch(run, primary, br, tip, (detail) => (dropDetail = detail)))) {
+      ctx.report({
+        action: "kept",
+        repo: slug,
+        branch: br,
+        pr: prn,
+        reason: "branch_delete_failed",
+        ...(dropDetail ? { detail: dropDetail } : {}),
+      });
       continue;
     }
-    say(
-      `SWEPT ${tag} state=${state} worktree=${wt || "none"} remote=${await dropRemote(deps, primary, br, prHead)}`,
-    );
+    const remote = await dropRemote(deps, primary, br, prHead);
+    ctx.report({
+      action: "swept",
+      repo: slug,
+      branch: br,
+      pr: prn,
+      state,
+      ...(wt ? { worktree: wt } : {}),
+      remote,
+    });
   }
-  if (!ctx.dry) await git(run, primary, ["worktree", "prune"]);
+  if (!ctx.dry) await gitPlain(run, primary, ["worktree", "prune"]);
 }
 
 /**
@@ -329,14 +476,16 @@ export async function runSweepSubcommand(
   const cwds = await processCwds(deps.run, sources);
   if (cwds === null) return refuse("cannot read what the processes work in: nothing is swept");
   const logPath = NodePath.join(root, "sweep.log");
-  const say = (line: string) => {
+  const report = (entry: WorktreeSweepEntry, note?: string) => {
+    const line = formatSweepLine(entry, note);
     io.stdout(`${line}\n`);
     NodeFS.appendFileSync(logPath, `${deps.clock.now()} ${line}\n`);
+    options?.onEntry?.(entry);
   };
   const inFlight = loadInFlightBranches(root);
   for (const clone of primaries) {
     if (only && clone.primary !== only) continue;
-    await sweepClone({ deps, root, dry, cwds, inFlight, say }, clone);
+    await sweepClone({ deps, root, dry, cwds, inFlight, report }, clone);
   }
   return 0;
 }
