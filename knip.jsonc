@@ -144,6 +144,8 @@
     "apps/mobile-nitro": {
       // Nitro UI loads the bundler plugin by its path in app.json.
       "ignore": ["bundler/stripImportMetaEnv.ts"],
+      // Linked natively by nitro-ui-runtime for global fetch and networking bindings.
+      "ignoreDependencies": ["nitro-networking"],
     },
     "apps/mobile": {
       // Read the resolver and transformer without bundling WebViews or generating licenses.

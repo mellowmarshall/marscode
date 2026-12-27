@@ -1,5 +1,6 @@
 import { promptLinkSearchFromQuery } from "../features/prompt-links/prompt-link-model.ts";
 import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import { readHostedPairingRequest } from "@t3tools/shared/remote";
 
 import type { ServerSettingsPage, SettingsRoutes } from "../routes.ts";
 
@@ -151,8 +152,8 @@ export type SettingsLinkScreen =
       >;
     };
 
-/** Custom schemes (`t3nitro`, `t3nitro-dev`, `t3code`, `t3code-dev`, `t3code-preview`) and hosted universal links. */
-const APP_SCHEME = /^(?:t3nitro(?:-dev)?|t3code(?:-dev|-preview)?):\/*/i;
+/** Custom schemes (`t3nitro`, `t3nitro-dev`, `t3code`, `t3code-dev`, `t3code-preview`, `marscode`) and hosted universal links. */
+const APP_SCHEME = /^(?:t3nitro(?:-dev)?|t3code(?:-dev|-preview)?|marscode(?:-dev|-preview)?):\/*/i;
 const HOSTED_UNIVERSAL_LINK = /^https:\/\/app\.t3\.codes(?:\/|$|\?|#)/i;
 const IGNORED_LIFECYCLE_LINK =
   /:\/\/(?:expo-development-client|expo-sharing|incoming-share)(?:\/|$|\?|#)/i;
@@ -228,9 +229,11 @@ export function parseAppLink(href: string): AppLink | null {
   if (IGNORED_LIFECYCLE_LINK.test(routeOnly)) return null;
 
   let rest: string;
+  let isHostedUniversalLink = false;
   if (APP_SCHEME.test(trimmed)) {
     rest = trimmed.replace(APP_SCHEME, "");
   } else if (HOSTED_UNIVERSAL_LINK.test(trimmed)) {
+    isHostedUniversalLink = true;
     rest = trimmed.replace(/^https:\/\/app\.t3\.codes\/?/i, "");
   } else if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
     rest = trimmed.slice(1);
@@ -358,6 +361,24 @@ export function parseAppLink(href: string): AppLink | null {
       return segments.length === 1
         ? { kind: "settings", screen: { name: "ConnectOnboarding" } }
         : null;
+    case "pair": {
+      if (segments.length !== 1) return null;
+      const pairingUrl = query.get("pairingUrl")?.trim();
+      if (pairingUrl) {
+        return { kind: "settings", screen: { name: "AddEnvironment", pairingUrl } };
+      }
+      if (isHostedUniversalLink) {
+        try {
+          const parsed = new URL(trimmed);
+          if (readHostedPairingRequest(parsed) !== null) {
+            return { kind: "settings", screen: { name: "AddEnvironment", pairingUrl: trimmed } };
+          }
+        } catch {
+          return null;
+        }
+      }
+      return { kind: "settings", screen: { name: "AddEnvironment" } };
+    }
     case "connections":
     case "settings": {
       if (segments[0] === "connections") {

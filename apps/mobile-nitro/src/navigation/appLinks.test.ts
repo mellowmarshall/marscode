@@ -181,11 +181,60 @@ describe("parseAppLink", () => {
         `t3nitro://connections/new?pairingUrl=${encodeURIComponent(pairingUrl)}&autoConnect=1`,
       ),
     ).toEqual({ kind: "settings", screen: { name: "AddEnvironment", pairingUrl } });
+    expect(parseAppLink(`t3code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`)).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment", pairingUrl },
+    });
+    expect(parseAppLink(`marscode://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`)).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment", pairingUrl },
+    });
+    expect(parseAppLink(`t3nitro://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`)).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment", pairingUrl },
+    });
+    expect(parseAppLink(`T3CODE://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`)).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment", pairingUrl },
+    });
+    const hostedPairingUrl = "https://app.t3.codes/pair?host=https%3A%2F%2Fbox.example#token=abc";
+    expect(parseAppLink(hostedPairingUrl)).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment", pairingUrl: hostedPairingUrl },
+    });
+    const uppercaseHostedPairingUrl =
+      "HTTPS://APP.T3.CODES/pair?host=https%3A%2F%2Fbox.example#token=abc";
+    expect(parseAppLink(uppercaseHostedPairingUrl)).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment", pairingUrl: uppercaseHostedPairingUrl },
+    });
+    expect(parseAppLink("https://app.t3.codes/pair?host=https%3A%2F%2Fbox.example")).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment" },
+    });
+    expect(
+      parseAppLink(
+        "https://app.t3.codes.evil.example/pair?host=https%3A%2F%2Fbox.example#token=abc",
+      ),
+    ).toBeNull();
+    expect(parseAppLink("t3code://pair")).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment" },
+    });
+    expect(parseAppLink("t3code://pair/extra")).toBeNull();
   });
 
   it("ignores parameters in a URL fragment", () => {
     expect(parseAppLink("https://app.t3.codes/new#prompt=foo")).toEqual({ kind: "new-chat" });
     expect(parseAppLink("t3nitro://connections/new#pairingUrl=https://evil.example/pair")).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment" },
+    });
+    expect(parseAppLink("t3code://pair#pairingUrl=https://evil.example/pair")).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment" },
+    });
+    expect(parseAppLink("https://app.t3.codes/pair#host=https://evil.example&token=abc")).toEqual({
       kind: "settings",
       screen: { name: "AddEnvironment" },
     });
