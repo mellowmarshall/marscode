@@ -46,12 +46,23 @@ export interface ClassifiedPoolWindows {
   readonly secondary: readonly LimitPoolWindow[];
 }
 
+export interface CombinedPoolBarSegment {
+  readonly accountKey: string;
+  readonly label: string;
+  readonly widthPercent: number;
+  readonly remainingPercent: number;
+  readonly usedPercent: number;
+  readonly level: LimitHealthLevel;
+  readonly resetsAt: string | null;
+}
+
 export interface CombinedPoolBar {
   readonly remainingPercent: number;
   readonly level: LimitHealthLevel;
   readonly paceRemainingPercent: number | null;
   readonly burnoutMs: number | null;
   readonly dividerPositions: readonly number[];
+  readonly segments: readonly CombinedPoolBarSegment[];
   readonly earliestResetWindow: ServerProviderUsageWindow | null;
 }
 
@@ -268,6 +279,7 @@ export function buildCombinedPoolBar(
       paceRemainingPercent: null,
       burnoutMs: null,
       dividerPositions: [],
+      segments: [],
       earliestResetWindow: null,
     };
   }
@@ -327,6 +339,22 @@ export function buildCombinedPoolBar(
     }
   }
 
+  const segments: CombinedPoolBarSegment[] = members.map((member, index) => {
+    const memberRem = remainingPercent(member.window);
+    const memberDisplayed = usageLimitDisplayPercent(memberRem, showUsed);
+    const widthPercent = Number(((memberDisplayed * weights[index]!) / totalWeight).toFixed(2));
+    const memberHealth = windowHealth(member.window, now);
+    return {
+      accountKey: member.account.key,
+      label: member.account.displayName ?? member.account.email ?? member.account.key,
+      widthPercent,
+      remainingPercent: memberRem,
+      usedPercent: Math.round(Math.max(0, Math.min(100, member.window.usedPercent))),
+      level: memberHealth.level,
+      resetsAt: member.window.resetsAt ?? null,
+    };
+  });
+
   const earliestResetWindow =
     poolWindow.resets.find((entry) => entry.at > now)?.member.window ?? null;
 
@@ -336,6 +364,7 @@ export function buildCombinedPoolBar(
     paceRemainingPercent: health.paceRemainingPercent,
     burnoutMs: health.burnoutMs,
     dividerPositions,
+    segments,
     earliestResetWindow,
   };
 }

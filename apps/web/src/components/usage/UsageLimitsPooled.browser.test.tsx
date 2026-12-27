@@ -382,4 +382,115 @@ describe("UsageLimitsPooled", () => {
     await expect.element(screen.getByText("60%")).toBeVisible();
     await expect.element(screen.getByText("5-hour Model quota")).toBeVisible();
   });
+
+  it("defaults Antigravity to a multi-segment stacked usage bar when Antigravity account pooling is enabled", async () => {
+    using _storage = cleanStorage();
+    const resetsIn1h = "2026-10-25T17:00:00.000Z";
+    const resetsIn4h = "2026-10-25T20:00:00.000Z";
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            settings: { antigravityAccountPoolingEnabled: true },
+            providers: [
+              makeProvider({
+                instanceId: ProviderInstanceId.make("antigravity"),
+                driver: ProviderDriverKind.make("antigravity"),
+                displayName: "Agy 1",
+                auth: { status: "authenticated", email: "one@example.com" },
+                usageLimits: {
+                  checkedAt,
+                  windows: [
+                    {
+                      id: "gemini-weekly",
+                      kind: "weekly",
+                      label: "Gemini · Weekly",
+                      usedPercent: 40,
+                      resetsAt: resetsIn5d,
+                      windowDurationMins: 7 * 24 * 60,
+                    },
+                    {
+                      id: "gemini-5h",
+                      kind: "session",
+                      label: "Gemini · 5-hour",
+                      usedPercent: 20,
+                      resetsAt: resetsIn4h,
+                      windowDurationMins: 5 * 60,
+                    },
+                  ],
+                },
+              }),
+              makeProvider({
+                instanceId: ProviderInstanceId.make("antigravity_2"),
+                driver: ProviderDriverKind.make("antigravity"),
+                displayName: "Agy 2",
+                auth: { status: "authenticated", email: "two@example.com" },
+                usageLimits: {
+                  checkedAt,
+                  windows: [
+                    {
+                      id: "gemini-weekly",
+                      kind: "weekly",
+                      label: "Gemini · Weekly",
+                      usedPercent: 10,
+                      resetsAt: resetsIn5d,
+                      windowDurationMins: 7 * 24 * 60,
+                    },
+                    {
+                      id: "gemini-5h",
+                      kind: "session",
+                      label: "Gemini · 5-hour",
+                      usedPercent: 50,
+                      resetsAt: resetsIn1h,
+                      windowDurationMins: 5 * 60,
+                    },
+                  ],
+                },
+              }),
+              makeProvider({
+                instanceId: ProviderInstanceId.make("antigravity_3"),
+                driver: ProviderDriverKind.make("antigravity"),
+                displayName: "Agy 3",
+                auth: { status: "authenticated", email: "three@example.com" },
+                usageLimits: {
+                  checkedAt,
+                  windows: [
+                    {
+                      id: "gemini-weekly",
+                      kind: "weekly",
+                      label: "Gemini · Weekly",
+                      usedPercent: 10,
+                      resetsAt: resetsIn5d,
+                      windowDurationMins: 7 * 24 * 60,
+                    },
+                    {
+                      id: "gemini-5h",
+                      kind: "session",
+                      label: "Gemini · 5-hour",
+                      usedPercent: 0,
+                      windowDurationMins: 5 * 60,
+                    },
+                  ],
+                },
+              }),
+            ],
+          },
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByText("Combined pool")).toBeVisible();
+    await expect.element(screen.getByText("80%")).toBeVisible();
+    const segments = screen.container.querySelectorAll("[data-stacked-segment]");
+    expect(segments.length).toBeGreaterThanOrEqual(3);
+
+    await screen.getByRole("button", { name: "Stacked" }).click();
+    await expect.element(screen.getByText("60%")).toBeVisible();
+  });
 });

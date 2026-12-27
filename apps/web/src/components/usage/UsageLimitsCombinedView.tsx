@@ -17,6 +17,7 @@ import { cn } from "../../lib/utils";
 import {
   AccountIdentityLabel,
   healthTextClass,
+  poolSegmentColor,
   SemanticMainBar,
   SemanticSubBar,
 } from "./UsageLimitsBars";
@@ -146,6 +147,7 @@ export function CombinedPoolView({
           paceRemainingPercent={combinedPrimary.paceRemainingPercent}
           resetLabel={primaryReset}
           dividerPositions={combinedPrimary.dividerPositions}
+          segments={combinedPrimary.segments}
           ariaLabel={
             showUsed
               ? gt`${{ label: primaryLabel }} combined: ${{ used: primaryDisplayed }}% used`
@@ -173,6 +175,7 @@ export function CombinedPoolView({
                   paceRemainingPercent={subCombined.paceRemainingPercent}
                   resetLabel={subReset}
                   dividerPositions={subCombined.dividerPositions}
+                  segments={subCombined.segments}
                   ariaLabel={
                     showUsed
                       ? gt`${{ label: subLabel }} combined: ${{ used: subDisplayed }}% used`
@@ -187,18 +190,30 @@ export function CombinedPoolView({
         ) : null}
 
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pt-0.5 text-2xs text-muted-foreground">
-          {primary.members.map((member) => (
-            <span key={member.account.key} className="inline-flex min-w-0 items-center gap-1.5">
-              <AccountIdentityLabel
-                account={member.account}
-                customName={customNames[member.account.key]}
-                onRename={onRename}
-              />
-              <span className="font-mono text-2xs font-semibold text-foreground tabular-nums">
-                {usageLimitDisplayPercent(remainingPercent(member.window), showUsed)}%
+          {primary.members.map((member, index) => {
+            const segmentIndex = combinedPrimary.segments.findIndex(
+              (segment) => segment.accountKey === member.account.key,
+            );
+            return (
+              <span key={member.account.key} className="inline-flex min-w-0 items-center gap-1.5">
+                <span
+                  aria-hidden
+                  className="size-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: poolSegmentColor(segmentIndex >= 0 ? segmentIndex : index),
+                  }}
+                />
+                <AccountIdentityLabel
+                  account={member.account}
+                  customName={customNames[member.account.key]}
+                  onRename={onRename}
+                />
+                <span className="font-mono text-2xs font-semibold text-foreground tabular-nums">
+                  {usageLimitDisplayPercent(remainingPercent(member.window), showUsed)}%
+                </span>
               </span>
-            </span>
-          ))}
+            );
+          })}
         </div>
       </div>
 

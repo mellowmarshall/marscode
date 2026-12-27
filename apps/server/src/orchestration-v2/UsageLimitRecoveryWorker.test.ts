@@ -27,6 +27,9 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as AntigravityPoolRouter from "../provider/AntigravityPoolRouter.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { AntigravityProviderCapabilities } from "../provider/acp/AntigravityConfig.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
@@ -443,6 +446,312 @@ describe("limitRecoveryCommand arming", () => {
             ),
             resumed ? ["Review the change", "Continue where you left off."] : ["Review the change"],
           );
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
+    "routes a new pooled Antigravity thread to the soonest-resetting account, hands off mid-thread on usage_limit, and stops when all accounts exhaust",
+    () =>
+      Effect.gen(function* () {
+        const startMs = Date.parse("2026-07-01T09:00:00.000Z");
+        yield* TestClock.setTime(startMs);
+        const driver = ProviderDriverKind.make("antigravity");
+        const ag1Id = ProviderInstanceId.make("antigravity");
+        const ag2Id = ProviderInstanceId.make("antigravity_2");
+        const model = "gemini-4-neon";
+        const cwd = yield* checkpointWorkspace("agy-pool-handoff");
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const ag1Adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId: ag1Id,
+          driver,
+          model,
+          cwd,
+          capabilities: AntigravityProviderCapabilities,
+          turns,
+        });
+        const ag2Adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId: ag2Id,
+          driver,
+          model,
+          cwd,
+          capabilities: AntigravityProviderCapabilities,
+          turns,
+        });
+        const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(startMs));
+        const providerSnapshots = [
+          {
+            instanceId: ag1Id,
+            driver,
+            displayName: "Agy 1",
+            enabled: true,
+            installed: true,
+            version: "1.5.30",
+            status: "ready" as const,
+            auth: { status: "authenticated" as const },
+            checkedAt,
+            models: [
+              {
+                slug: model,
+                name: "Gemini 4 Neon",
+                isCustom: false,
+                isDefault: true,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session" as const,
+                  label: "Gemini · 5-hour",
+                  usedPercent: 20,
+                  resetsAt: DateTime.formatIso(DateTime.makeUnsafe(startMs + 4 * 60 * 60_000)),
+                  windowDurationMins: 300,
+                },
+              ],
+            },
+          },
+          {
+            instanceId: ag2Id,
+            driver,
+            displayName: "Agy 2",
+            enabled: true,
+            installed: true,
+            version: "1.5.30",
+            status: "ready" as const,
+            auth: { status: "authenticated" as const },
+            checkedAt,
+            models: [
+              {
+                slug: model,
+                name: "Gemini 4 Neon",
+                isCustom: false,
+                isDefault: true,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session" as const,
+                  label: "Gemini · 5-hour",
+                  usedPercent: 30,
+                  resetsAt: DateTime.formatIso(DateTime.makeUnsafe(startMs + 1 * 60 * 60_000)),
+                  windowDurationMins: 300,
+                },
+              ],
+            },
+          },
+        ];
+        const registryLayer = Layer.effect(
+          ProviderRegistry.ProviderRegistry,
+          Effect.map(ProviderRegistry.ProviderRegistry, (empty) =>
+            ProviderRegistry.ProviderRegistry.of({
+              ...empty,
+              getProviders: Effect.succeed(providerSnapshots),
+              refresh: () => Effect.succeed(providerSnapshots),
+            }),
+          ),
+        ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+        const poolSettings = {
+          antigravityAccountPoolingEnabled: true,
+          autoResumeLimitedThreads: false,
+          snoozeLimitedThreads: false,
+          providerInstances: {
+            [ag1Id]: { driver, enabled: true, config: {} },
+            [ag2Id]: { driver, enabled: true, config: {} },
+          },
+        };
+        const settingsLayer = ServerSettings.layerTest(poolSettings);
+        const poolRouterLayer = AntigravityPoolRouter.layer.pipe(
+          Layer.provide(Layer.merge(settingsLayer, registryLayer)),
+        );
+        const sweeps = new Map<string, Effect.Effect<void>>();
+        const base = ProviderReplayHarness.layerWithRegistry(
+          { name: "agy-pool-handoff" },
+          ProviderAdapterRegistry.layerFromAdapters([ag1Adapter, ag2Adapter]),
+          {
+            runEffectWorker: false,
+            settings: poolSettings,
+          },
+        ).pipe(Layer.provideMerge(Layer.mergeAll(registryLayer, poolRouterLayer, settingsLayer)));
+        const layerTest = UsageLimitRecoveryWorker.layer.pipe(
+          Layer.provide(
+            Layer.merge(
+              settingsLayer,
+              Layer.succeed(Scheduler.Scheduler, {
+                register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+                  Effect.gen(function* () {
+                    const context = yield* Effect.context<R>();
+                    sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+                  }),
+              }),
+            ),
+          ),
+          Layer.provideMerge(base),
+        );
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const threadId = ThreadId.make("thread:agy-pool-handoff");
+          const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+            eventSink
+              .latestSequence()
+              .pipe(
+                Effect.flatMap((afterSequence) =>
+                  orchestrator
+                    .streamDomainEventsFrom(afterSequence)
+                    .pipe(
+                      Stream.filter(predicate),
+                      Stream.take(1),
+                      Stream.runDrain,
+                      Effect.forkScoped,
+                    ),
+                ),
+              );
+
+          const firstRunning = yield* watch(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-pooled-agy"),
+            threadId,
+            projectId: ProjectId.make("project:agy-pool-handoff"),
+            title: "Pooled Agy",
+            modelSelection: { instanceId: ag1Id, model },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            initialMessage: {
+              messageId: MessageId.make("msg-1"),
+              text: "Implement the feature",
+              attachments: [],
+            },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(firstRunning);
+
+          const afterCreate = yield* orchestrator.getThreadProjection(threadId);
+          assert.strictEqual(afterCreate.thread.providerInstanceId, ag2Id);
+          assert.lengthOf(turns, 1);
+
+          const firstTurn = turns[0]!;
+          const firstProviderTurn = afterCreate.providerTurns[0]!;
+          const firstFailed = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.threadId === threadId &&
+              event.payload.status === "failed",
+          );
+          const now = yield* DateTime.now;
+          yield* Effect.forEach(
+            [
+              {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: { ...firstProviderTurn, status: "failed", completedAt: now },
+              },
+              {
+                type: "turn.terminal",
+                driver,
+                providerThreadId: firstProviderTurn.providerThreadId,
+                providerTurnId: firstProviderTurn.id,
+                runOrdinal: firstTurn.turn.runOrdinal,
+                failureItemOrdinal: 1,
+                status: "failed",
+                failure: {
+                  class: "usage_limit",
+                  message: "Antigravity quota reached.",
+                  code: null,
+                  retryable: null,
+                  resetAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+                },
+                threadDisposition: "reusable",
+              },
+            ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+            (event) => Queue.offer(firstTurn.events, event),
+            { discard: true },
+          );
+          yield* Fiber.join(firstFailed);
+          yield* worker.drain();
+
+          const secondRunning = yield* watch(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          );
+          const sweep = sweeps.get("usage-limit-recovery")!;
+          yield* sweep;
+          yield* worker.drain();
+          const afterSweep = yield* orchestrator.getThreadProjection(threadId);
+          assert.strictEqual(
+            afterSweep.thread.providerInstanceId,
+            ag1Id,
+            `expected handoff to ${ag1Id}, got ${afterSweep.thread.providerInstanceId}, runs=${JSON.stringify(afterSweep.runs.map((r) => ({ id: r.id, status: r.status, provider: r.providerInstanceId })))}`,
+          );
+          yield* Fiber.join(secondRunning);
+
+          const afterHandoff = yield* orchestrator.getThreadProjection(threadId);
+          assert.strictEqual(afterHandoff.thread.providerInstanceId, ag1Id);
+          assert.lengthOf(turns, 2);
+          assert.isAtLeast(afterHandoff.contextHandoffs.length, 1);
+
+          const secondTurn = turns[1]!;
+          const secondProviderTurn = afterHandoff.providerTurns.find(
+            (candidate) => candidate.id !== firstProviderTurn.id,
+          )!;
+          const secondFailed = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.threadId === threadId &&
+              event.payload.status === "failed",
+          );
+          yield* Effect.forEach(
+            [
+              {
+                type: "provider_turn.updated",
+                driver,
+                providerTurn: { ...secondProviderTurn, status: "failed", completedAt: now },
+              },
+              {
+                type: "turn.terminal",
+                driver,
+                providerThreadId: secondProviderTurn.providerThreadId,
+                providerTurnId: secondProviderTurn.id,
+                runOrdinal: secondTurn.turn.runOrdinal,
+                failureItemOrdinal: 1,
+                status: "failed",
+                failure: {
+                  class: "usage_limit",
+                  message: "Antigravity quota reached on second account.",
+                  code: null,
+                  retryable: null,
+                  resetAt: DateTime.formatIso(DateTime.add(now, { hours: 4 })),
+                },
+                threadDisposition: "reusable",
+              },
+            ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+            (event) => Queue.offer(secondTurn.events, event),
+            { discard: true },
+          );
+          yield* Fiber.join(secondFailed);
+          yield* worker.drain();
+
+          yield* sweep;
+          yield* worker.drain();
+          assert.lengthOf(turns, 2);
         }).pipe(Effect.provide(layerTest));
       }),
   );

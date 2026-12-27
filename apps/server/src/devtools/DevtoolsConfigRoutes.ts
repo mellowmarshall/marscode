@@ -10,7 +10,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as HostStateSync from "../peer/HostStateSync.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettingsService from "../serverSettings.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+import { isAntigravityAccountPoolingEnabled } from "@t3tools/shared/antigravityPool";
 import * as CernoStats from "./CernoStats.ts";
 import * as DevtoolsConfig from "./DevtoolsConfig.ts";
 import { prepareMergedHostConfig, type DevtoolsHostConfig } from "./DevtoolsConfigSchema.ts";
@@ -61,12 +63,18 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
     if (method === "GET" && subPath === "/config/fleet") {
       const providerRegOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
       const limitSourcesOpt = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+      const settingsOpt = yield* Effect.serviceOption(ServerSettingsService.ServerSettingsService);
       const providers = Option.isSome(providerRegOpt)
         ? yield* providerRegOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
         : [];
       const limitSources = Option.isSome(limitSourcesOpt)
         ? yield* limitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
         : [];
+      const antigravityPoolingEnabled = Option.isSome(settingsOpt)
+        ? isAntigravityAccountPoolingEnabled(
+            yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null)),
+          )
+        : false;
       const refresh = url.searchParams.get("refresh") === "1";
       const snapshot = yield* Effect.promise((signal) =>
         DevtoolsFleetConfigCache.getCachedFleetConfigSnapshot({
@@ -79,12 +87,12 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
         playbookChallenge: DevtoolsConfig.resolveReviewRolePlan(
           "playbook_challenge",
           snapshot.localConfig,
-          { providers, limitSources },
+          { providers, limitSources, antigravityPoolingEnabled },
         ),
         shipQueueReview: DevtoolsConfig.resolveReviewRolePlan(
           "ship_queue_review",
           snapshot.localConfig,
-          { providers, limitSources },
+          { providers, limitSources, antigravityPoolingEnabled },
         ),
       };
       return jsonResponse({
@@ -97,12 +105,18 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
     if (method === "GET" && (subPath === "/config" || subPath === "/config/resolved")) {
       const providerRegOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
       const limitSourcesOpt = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+      const settingsOpt = yield* Effect.serviceOption(ServerSettingsService.ServerSettingsService);
       const providers = Option.isSome(providerRegOpt)
         ? yield* providerRegOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
         : [];
       const limitSources = Option.isSome(limitSourcesOpt)
         ? yield* limitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
         : [];
+      const antigravityPoolingEnabled = Option.isSome(settingsOpt)
+        ? isAntigravityAccountPoolingEnabled(
+            yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null)),
+          )
+        : false;
       const hostParam = url.searchParams.get("host")?.trim() ?? "";
       let config = DevtoolsConfig.readDevtoolsHostConfig();
       broker.setRuntimeTimeouts({
@@ -148,10 +162,12 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
         playbookChallenge: DevtoolsConfig.resolveReviewRolePlan("playbook_challenge", config, {
           providers,
           limitSources,
+          antigravityPoolingEnabled,
         }),
         shipQueueReview: DevtoolsConfig.resolveReviewRolePlan("ship_queue_review", config, {
           providers,
           limitSources,
+          antigravityPoolingEnabled,
         }),
       };
       if (subPath === "/config/resolved") {
@@ -214,12 +230,18 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
 
       const providerRegOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
       const limitSourcesOpt = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+      const settingsOpt = yield* Effect.serviceOption(ServerSettingsService.ServerSettingsService);
       const providers = Option.isSome(providerRegOpt)
         ? yield* providerRegOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
         : [];
       const limitSources = Option.isSome(limitSourcesOpt)
         ? yield* limitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
         : [];
+      const antigravityPoolingEnabled = Option.isSome(settingsOpt)
+        ? isAntigravityAccountPoolingEnabled(
+            yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null)),
+          )
+        : false;
       return jsonResponse({
         ok: overallOk,
         configPath: DevtoolsConfig.defaultHostConfigPath(),
@@ -230,12 +252,12 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
           playbookChallenge: DevtoolsConfig.resolveReviewRolePlan(
             "playbook_challenge",
             resultingConfig,
-            { providers, limitSources },
+            { providers, limitSources, antigravityPoolingEnabled },
           ),
           shipQueueReview: DevtoolsConfig.resolveReviewRolePlan(
             "ship_queue_review",
             resultingConfig,
-            { providers, limitSources },
+            { providers, limitSources, antigravityPoolingEnabled },
           ),
         },
       });

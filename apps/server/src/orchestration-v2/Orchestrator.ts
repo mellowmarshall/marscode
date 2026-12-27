@@ -280,6 +280,10 @@ import {
 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { isAntigravityInstanceId } from "@t3tools/shared/antigravityPool";
+import * as AntigravityPoolRouter from "../provider/AntigravityPoolRouter.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { isAntigravityPoolHandoffCommandId } from "./antigravityPoolHandoff.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ServerApprovalDispatch from "./ServerApprovalDispatch.ts";
@@ -2186,6 +2190,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const antigravityPoolRouterOpt = yield* Effect.serviceOption(
+    AntigravityPoolRouter.AntigravityPoolRouter,
+  );
+  const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const routeAntigravitySelection = (
+    selection: ModelSelection,
+    projectId: ProjectId | null | undefined,
+    routingKey: string,
+  ) =>
+    Option.isSome(antigravityPoolRouterOpt)
+      ? antigravityPoolRouterOpt.value.routeModelSelection({
+          modelSelection: selection,
+          projectId,
+          routingKey,
+        })
+      : Effect.succeed(selection);
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -9258,6 +9278,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: projection.thread,
       });
       return;
+    }
+    if (
+      !isAntigravityPoolHandoffCommandId(command.commandId) &&
+      Option.isSome(antigravityPoolRouterOpt)
+    ) {
+      const hasStartedProviderSession =
+        projection.thread.activeProviderThreadId !== null ||
+        projection.providerThreads.length > 0 ||
+        projection.runs.length > 0;
+      const initialSelection = command.modelSelection ?? projection.thread.modelSelection;
+      if (!hasStartedProviderSession) {
+        const routed = yield* routeAntigravitySelection(
+          initialSelection,
+          projection.thread.projectId,
+          command.commandId,
+        );
+        if (routed.instanceId !== initialSelection.instanceId) {
+          command = { ...command, modelSelection: routed };
+        }
+      } else if (command.modelSelection !== undefined) {
+        const providers = Option.isSome(providerRegistryOpt)
+          ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        if (!isAntigravityInstanceId(providers, projection.thread.providerInstanceId)) {
+          const routed = yield* routeAntigravitySelection(
+            command.modelSelection,
+            projection.thread.projectId,
+            command.commandId,
+          );
+          if (routed.instanceId !== command.modelSelection.instanceId) {
+            command = { ...command, modelSelection: routed };
+          }
+        }
+      }
     }
     const destination = command.modelSelection ?? projection.thread.modelSelection;
     const queuedDestination =
@@ -19843,8 +19897,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const startsQueuedRun = yield* Ref.make(false);
     switch (command.type) {
       case "thread.create": {
-        yield* dispatchThreadCreate(command, events);
-        const initialMessage = threadCreateInitialMessage(command);
+        const routedSelection =
+          command.importedNativeThread === undefined
+            ? yield* routeAntigravitySelection(
+                command.modelSelection,
+                command.projectId,
+                command.commandId,
+              )
+            : command.modelSelection;
+        const routedCommand =
+          routedSelection === command.modelSelection
+            ? command
+            : { ...command, modelSelection: routedSelection };
+        yield* dispatchThreadCreate(routedCommand, events);
+        const initialMessage = threadCreateInitialMessage(routedCommand);
         if (initialMessage !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(
             withoutGuestAttribution(initialMessage),

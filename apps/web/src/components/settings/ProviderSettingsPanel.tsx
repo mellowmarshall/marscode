@@ -817,6 +817,21 @@ export function EnvironmentProviderSettings({
 
       <SettingsSection title={gt`Advanced`}>
         <SettingsRow
+          title={gt`Pool Antigravity accounts`}
+          settingKeys={["antigravityAccountPoolingEnabled"]}
+          description={gt`Show one Antigravity provider across model pickers and review settings, automatically route across signed-in Antigravity accounts by reset timer and load, and hand off active threads on quota limits.`}
+          control={
+            <Switch
+              checked={settings.antigravityAccountPoolingEnabled}
+              disabled={readOnly || !canManageProviders}
+              onCheckedChange={(checked) =>
+                updateSettings({ antigravityAccountPoolingEnabled: Boolean(checked) })
+              }
+              aria-label={gt`Pool Antigravity accounts`}
+            />
+          }
+        />
+        <SettingsRow
           {...searchableSetting("provider-auto-update")}
           settingKeys={["autoUpdateProviders"]}
           description={gt`Install newer provider CLIs when no agent is working. Needs provider update checks; pinned or manually installed CLIs are left alone.`}

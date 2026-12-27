@@ -16,6 +16,7 @@ import {
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
 
+import { tryResolvePooledAntigravityNewThread } from "./antigravityPoolNewThread.ts";
 import {
   applicableUsageLimitsWindows,
   exhaustedUsageLimitsWindow,
@@ -454,6 +455,19 @@ export function resolveNewThreadModelSelection(
     return candidate ? { selection: candidate, fallback: null } : unchanged;
   }
 
+  const pooledResult = tryResolvePooledAntigravityNewThread({
+    selection,
+    providers: input.providers,
+    now: input.now,
+    settings: input.settings,
+    projectId: input.projectId,
+    sources,
+    fallbackWhenUnavailable: input.fallbackWhenUnavailable,
+    nullWhenAllUnavailable: input.nullWhenAllUnavailable,
+    selectFallback: (poolProvider, excluded) =>
+      selectFallbackCandidate(input, poolProvider, excluded),
+  });
+  if (pooledResult !== null) return pooledResult;
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
   const projectEnabled =
     !provider ||

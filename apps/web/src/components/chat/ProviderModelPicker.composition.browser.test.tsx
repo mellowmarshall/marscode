@@ -7,7 +7,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { act, render } from "../../../test/render";
-import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { deriveProviderInstanceEntries, providerInstanceEntriesFor } from "../../providerInstances";
 import { PortalContainerContext } from "../ui/portal-container";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
@@ -138,4 +138,113 @@ it("locks background scroll on the owning pop-out window instead of the main win
   );
   expect(wheel(popout.document.body)).toBe(false);
   expect(popout.document.body.style.overflow).toBe("");
+});
+
+it("collapses multiple Antigravity accounts into one Antigravity rail entry when account pooling is enabled", async () => {
+  const ag1Id = ProviderInstanceId.make("antigravity");
+  const ag2Id = ProviderInstanceId.make("antigravity_2");
+  const ag3Id = ProviderInstanceId.make("antigravity_3");
+  const agyDriver = ProviderDriverKind.make("antigravity");
+  const entries = providerInstanceEntriesFor(
+    [
+      {
+        instanceId: ag1Id,
+        driver: agyDriver,
+        displayName: "Agy 1",
+        enabled: true,
+        installed: true,
+        version: "1.5.30",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+      {
+        instanceId: ag2Id,
+        driver: agyDriver,
+        displayName: "Agy 2",
+        enabled: true,
+        installed: true,
+        version: "1.5.30",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [
+          {
+            slug: "gemini-4-carbon",
+            name: "Gemini 4 Carbon",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+      {
+        instanceId: ag3Id,
+        driver: agyDriver,
+        displayName: "Agy 3",
+        enabled: true,
+        installed: true,
+        version: "1.5.30",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-01-01T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      },
+    ],
+    {
+      providerInstances: {
+        [ag1Id]: { driver: agyDriver, enabled: true, config: {} },
+        [ag2Id]: { driver: agyDriver, enabled: true, config: {} },
+        [ag3Id]: { driver: agyDriver, enabled: true, config: {} },
+      },
+      projectSettingsOverrides: {},
+      antigravityAccountPoolingEnabled: true,
+    },
+    null,
+  );
+  const picked: Array<readonly [string, string]> = [];
+  await using _screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={ag1Id}
+      model="gemini-4-neon"
+      lockedProvider={null}
+      instanceEntries={entries}
+      modelOptionsByInstance={
+        new Map([
+          [
+            ag1Id,
+            [
+              { slug: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { slug: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+            ],
+          ],
+        ])
+      }
+      triggerAriaLabel="Choose pooled model"
+      onInstanceModelChange={(nextInstance, nextModel) => picked.push([nextInstance, nextModel])}
+    />,
+  );
+
+  await page.getByRole("button", { name: "Choose pooled model" }).click();
+  await expect.element(page.getByRole("option", { name: /Gemini 4 Neon/ })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: /Gemini 4 Carbon/ })).toBeVisible();
+  expect(page.getByText("Agy 2").elements()).toHaveLength(0);
+  expect(page.getByText("Agy 3").elements()).toHaveLength(0);
+  await page.getByRole("option", { name: /Gemini 4 Carbon/ }).click();
+  expect(picked).toEqual([[ag1Id, "gemini-4-carbon"]]);
 });

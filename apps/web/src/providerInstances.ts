@@ -177,14 +177,106 @@ function applyProviderInstanceBranding(
 
 export function providerInstanceEntriesFor(
   providers: ReadonlyArray<ServerProvider>,
-  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
+  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> &
+    Partial<Pick<ServerSettings, "antigravityAccountPoolingEnabled">>,
   projectId: ProjectId | null,
+  options?: {
+    readonly pinnedInstanceId?: ProviderInstanceId | null | undefined;
+  },
 ): ReadonlyArray<ProviderInstanceEntry> {
   return Function.pipe(
     deriveProviderInstanceEntries(providers),
     (entries) => applyProviderInstanceSettings(entries, settings, projectId),
+    (entries) => collapseAntigravityPoolEntries(entries, settings, options?.pinnedInstanceId),
     sortProviderInstanceEntries,
   );
+}
+
+function collapseAntigravityPoolEntries(
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+  settings: Partial<Pick<ServerSettings, "antigravityAccountPoolingEnabled">>,
+  pinnedInstanceId: ProviderInstanceId | null | undefined,
+): ReadonlyArray<ProviderInstanceEntry> {
+  if (settings.antigravityAccountPoolingEnabled !== true) return entries;
+  const agyEntries = entries.filter((entry) => entry.driverKind === "antigravity");
+  if (agyEntries.length <= 1) return entries;
+
+  const enabledMembers = agyEntries.filter((entry) => entry.enabled);
+  const poolMembers = enabledMembers.length > 0 ? enabledMembers : agyEntries;
+  const pinnedMember =
+    pinnedInstanceId != null
+      ? poolMembers.find((entry) => entry.instanceId === pinnedInstanceId)
+      : undefined;
+  const canonicalMember =
+    pinnedMember ?? poolMembers.find((entry) => entry.isDefault) ?? poolMembers[0]!;
+  const healthyMember =
+    poolMembers.find(isProviderInstanceHealthy) ??
+    poolMembers.find(isProviderInstancePickerReady) ??
+    poolMembers.find((entry) => entry.enabled && entry.isAvailable && entry.status !== "error") ??
+    canonicalMember;
+
+  const mergedModels: ServerProviderModel[] = [];
+  const seenSlugs = new Set<string>();
+  const modelOrder = [healthyMember, ...poolMembers.filter((entry) => entry !== healthyMember)];
+  for (const member of modelOrder) {
+    for (const model of member.models) {
+      if (seenSlugs.has(model.slug)) continue;
+      seenSlugs.add(model.slug);
+      mergedModels.push(model);
+    }
+  }
+
+  const pooledEntry: ProviderInstanceEntry = {
+    ...canonicalMember,
+    displayName: "Antigravity",
+    accentColor: undefined,
+    isDefault: true,
+    enabled: poolMembers.some((entry) => entry.enabled),
+    installed: healthyMember.installed,
+    status: healthyMember.status,
+    isAvailable: healthyMember.isAvailable,
+    models: mergedModels,
+    snapshot: {
+      ...healthyMember.snapshot,
+      instanceId: canonicalMember.instanceId,
+      displayName: "Antigravity",
+      models: mergedModels,
+      enabled: poolMembers.some((entry) => entry.enabled),
+    },
+  };
+
+  const out: ProviderInstanceEntry[] = [];
+  let inserted = false;
+  for (const entry of entries) {
+    if (entry.driverKind === "antigravity") {
+      if (!inserted) {
+        out.push(pooledEntry);
+        inserted = true;
+      }
+      continue;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+export function pooledAntigravityModelsFor(
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+  settings: Partial<Pick<ServerSettings, "antigravityAccountPoolingEnabled">>,
+): ReadonlyArray<ServerProviderModel> | null {
+  if (settings.antigravityAccountPoolingEnabled !== true) return null;
+  const members = entries.filter((entry) => entry.driverKind === "antigravity" && entry.enabled);
+  if (members.length <= 1) return null;
+  const merged: ServerProviderModel[] = [];
+  const seen = new Set<string>();
+  for (const member of members) {
+    for (const model of member.models) {
+      if (seen.has(model.slug)) continue;
+      seen.add(model.slug);
+      merged.push(model);
+    }
+  }
+  return merged;
 }
 
 /** Picker order: each driver's default instance first, then its custom instances. */

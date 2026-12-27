@@ -112,7 +112,7 @@ const FALLBACK_PROVIDERS: ReadonlyArray<ProviderChoice> = [
   },
 ];
 
-const CLI_CHALLENGE_PROVIDERS = new Set(["codex", "claudeAgent", "antigravity", "grok"]);
+const CLI_CHALLENGE_DRIVERS = new Set(["codex", "claudeAgent", "antigravity", "grok"]);
 
 const EFFORT_OPTIONS: ReadonlyArray<{ readonly value: ReviewEffort; readonly label: string }> = [
   { value: "low", label: msg("Low") },
@@ -135,16 +135,28 @@ const TAB_LABELS: Record<DefaultFleetConsoleTab, string> = {
   exceptions: msg("Exceptions"),
 };
 
-function buildProviderChoices(
+export function buildProviderChoices(
   liveProviders: ReadonlyArray<ServerProvider>,
   cliOnly: boolean,
+  antigravityPoolingEnabled: boolean,
 ): ReadonlyArray<ProviderChoice> {
   const byId = new Map<string, ProviderChoice>();
+  const pooledAgyModels: Array<{ readonly id: string; readonly label: string }> = [];
+  let sawEnabledAgy = false;
   for (const p of liveProviders) {
     if (!p.enabled) continue;
-    if (cliOnly && !CLI_CHALLENGE_PROVIDERS.has(p.instanceId)) continue;
+    if (cliOnly && !CLI_CHALLENGE_DRIVERS.has(p.driver)) continue;
+    if (antigravityPoolingEnabled && p.driver === "antigravity") {
+      sawEnabledAgy = true;
+      for (const model of p.models) {
+        if (!pooledAgyModels.some((x) => x.id === model.slug)) {
+          pooledAgyModels.push({ id: model.slug, label: model.name || model.slug });
+        }
+      }
+      continue;
+    }
     const models: Array<{ readonly id: string; readonly label: string }> = [];
-    if (p.instanceId === "codex" && cliOnly) {
+    if (p.driver === "codex" && cliOnly) {
       models.push({ id: "auto:astra", label: m(msg("Latest Astra (auto)")) });
     }
     for (const model of p.models) {
@@ -160,8 +172,15 @@ function buildProviderChoices(
       });
     }
   }
+  if (antigravityPoolingEnabled && sawEnabledAgy && pooledAgyModels.length > 0) {
+    byId.set("antigravity", {
+      id: "antigravity",
+      label: "Antigravity",
+      models: pooledAgyModels,
+    });
+  }
   for (const fb of FALLBACK_PROVIDERS) {
-    if (cliOnly && !CLI_CHALLENGE_PROVIDERS.has(fb.id)) continue;
+    if (cliOnly && !CLI_CHALLENGE_DRIVERS.has(fb.id)) continue;
     if (!byId.has(fb.id)) {
       byId.set(fb.id, fb);
     }
@@ -293,7 +312,7 @@ function ModelSpecEditorRow({
   );
 }
 
-function RoleModelCard({
+export function RoleModelCard({
   title,
   description,
   roleConfig,
@@ -497,6 +516,12 @@ function DevtoolsSettingsPanelInner() {
         ? serverEnvironment.providersValueAtom(environmentId)
         : serverEnvironment.providersValueAtom("__none__" as EnvironmentId),
     ) ?? EMPTY_PROVIDERS;
+  const antigravityPoolingEnabled =
+    useAtomValue(
+      environmentId
+        ? serverEnvironment.configValueAtom(environmentId)
+        : serverEnvironment.configValueAtom("__none__" as EnvironmentId),
+    )?.settings.antigravityAccountPoolingEnabled === true;
 
   const fleetStore = useFleetConfigStore(environmentId);
   const fleetSnapshot = fleetStore.fleetSnapshot;
@@ -521,8 +546,8 @@ function DevtoolsSettingsPanelInner() {
   const [shipLinger, setShipLinger] = useCompletedShipLingerMinutes();
   const [defaultTab, setDefaultTab] = useDefaultFleetConsoleTab();
 
-  const challengeProviders = buildProviderChoices(liveProviders, true);
-  const reviewProviders = buildProviderChoices(liveProviders, false);
+  const challengeProviders = buildProviderChoices(liveProviders, true, antigravityPoolingEnabled);
+  const reviewProviders = buildProviderChoices(liveProviders, false, antigravityPoolingEnabled);
 
   const isDirty =
     payload !== null && draft !== null && JSON.stringify(payload.config) !== JSON.stringify(draft);

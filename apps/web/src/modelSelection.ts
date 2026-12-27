@@ -40,6 +40,7 @@ import {
   type ProviderInstanceEntry,
   deriveProviderInstanceEntries,
   NO_PROVIDER_MODEL_SELECTION,
+  pooledAntigravityModelsFor,
   resolveDefaultProviderModelSelection,
   resolveProjectDefaultProviderModelSelection,
 } from "./providerInstances";
@@ -371,12 +372,18 @@ export function getCustomModelOptionsByInstance(
   listOptions?: { readonly keepHiddenSelection?: boolean },
 ): ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>> {
   const out = new Map<ProviderInstanceId, ReadonlyArray<ModelEsque>>();
-  for (const entry of deriveProviderInstanceEntries(providers)) {
+  const derived = deriveProviderInstanceEntries(providers);
+  const pooledAgyModels = pooledAntigravityModelsFor(derived, settings);
+  for (const entry of derived) {
+    const effectiveEntry =
+      pooledAgyModels && entry.driverKind === "antigravity"
+        ? { ...entry, models: pooledAgyModels }
+        : entry;
     out.set(
       entry.instanceId,
       getAppModelOptionsForInstance(
         settings,
-        entry,
+        effectiveEntry,
         entry.instanceId === selectedInstanceId ? selectedModel : null,
         listOptions,
       ),

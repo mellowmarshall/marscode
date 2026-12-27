@@ -6,6 +6,7 @@ import {
   deriveProviderInstanceEntries,
   getDefaultProviderInstanceModel,
   isProviderInstancePickerReady,
+  providerInstanceEntriesFor,
   resolveDefaultProviderModelSelection,
   resolveProviderInstanceInitials,
   resolveSelectableProviderInstance,
@@ -375,5 +376,81 @@ describe("resolveProviderInstanceInitials", () => {
       "BO",
       "BA",
     ]);
+  });
+});
+
+describe("providerInstanceEntriesFor Antigravity pooling", () => {
+  const agy = (instanceId: string, overrides: Partial<Parameters<typeof provider>[0]> = {}) =>
+    provider({
+      provider: ProviderDriverKind.make("antigravity"),
+      instanceId,
+      displayName: instanceId,
+      models: [model("gemini-4-neon", false, true)],
+      ...overrides,
+    });
+
+  const poolInstances = {
+    [ProviderInstanceId.make("antigravity")]: {
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+      config: {},
+    },
+    [ProviderInstanceId.make("antigravity_2")]: {
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+      config: {},
+    },
+    [ProviderInstanceId.make("antigravity_3")]: {
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+      config: {},
+    },
+    [ProviderInstanceId.make("codex")]: {
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      config: {},
+    },
+  };
+
+  it("collapses multiple Antigravity accounts into one canonical entry when pooling is enabled", () => {
+    const entries = providerInstanceEntriesFor(
+      [
+        agy("antigravity", { status: "error", models: [] }),
+        agy("antigravity_2", { models: [model("gemini-4-neon", false, true)] }),
+        agy("antigravity_3", { models: [model("gemini-4-carbon")] }),
+        provider({ provider: ProviderDriverKind.make("codex"), instanceId: "codex" }),
+      ],
+      {
+        providerInstances: poolInstances,
+        projectSettingsOverrides: {},
+        antigravityAccountPoolingEnabled: true,
+      },
+      null,
+    );
+
+    const agyEntries = entries.filter((entry) => entry.driverKind === "antigravity");
+    expect(agyEntries).toHaveLength(1);
+    expect(agyEntries[0]?.instanceId).toBe("antigravity");
+    expect(agyEntries[0]?.displayName).toBe("Antigravity");
+    expect(agyEntries[0]?.status).toBe("ready");
+    expect(agyEntries[0]?.models.map((m) => m.slug)).toEqual(["gemini-4-neon", "gemini-4-carbon"]);
+  });
+
+  it("pins the collapsed Antigravity entry to the started thread's active account", () => {
+    const entries = providerInstanceEntriesFor(
+      [agy("antigravity"), agy("antigravity_2"), agy("antigravity_3")],
+      {
+        providerInstances: poolInstances,
+        projectSettingsOverrides: {},
+        antigravityAccountPoolingEnabled: true,
+      },
+      null,
+      { pinnedInstanceId: ProviderInstanceId.make("antigravity_2") },
+    );
+
+    const agyEntries = entries.filter((entry) => entry.driverKind === "antigravity");
+    expect(agyEntries).toHaveLength(1);
+    expect(agyEntries[0]?.instanceId).toBe("antigravity_2");
+    expect(agyEntries[0]?.displayName).toBe("Antigravity");
   });
 });

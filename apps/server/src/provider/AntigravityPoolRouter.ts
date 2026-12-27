@@ -1,0 +1,288 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  type AntigravityAccountLoadSnapshot,
+  type RankedAntigravityPoolAccount,
+  isAntigravityAccountPoolingEnabled,
+  isAntigravityInstanceId,
+  rankAntigravityPoolAccounts,
+} from "@t3tools/shared/antigravityPool";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+
+import * as ServerSettings from "../serverSettings.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+import * as ProviderRegistry from "./ProviderRegistry.ts";
+
+const RECENT_ASSIGNMENT_WINDOW_MS = 2 * 60_000;
+const MAX_RECENT_ASSIGNMENTS_PER_INSTANCE = 32;
+const ROUTING_CACHE_TTL_MS = 5 * 60_000;
+const MAX_ROUTING_CACHE_ENTRIES = 256;
+const DEFAULT_QUOTA_COOLDOWN_MS = 15 * 60_000;
+const MAX_QUOTA_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
+const MAX_COOLDOWN_ENTRIES = 64;
+
+export interface SelectAntigravityPoolAccountInput {
+  readonly model?: string | null | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly routingKey?: string | undefined;
+  readonly excludeInstanceIds?: ReadonlySet<string> | undefined;
+  readonly recordAssignment?: boolean | undefined;
+  readonly requireAdvertisedModel?: boolean | undefined;
+  readonly lowHeadroomPct?: number | undefined;
+}
+
+export interface AntigravityPoolRouterShape {
+  readonly isPoolingEnabled: Effect.Effect<boolean>;
+  readonly rankAccounts: (
+    input?: Omit<SelectAntigravityPoolAccountInput, "routingKey" | "recordAssignment">,
+  ) => Effect.Effect<ReadonlyArray<RankedAntigravityPoolAccount>>;
+  readonly selectAccount: (
+    input?: SelectAntigravityPoolAccountInput,
+  ) => Effect.Effect<ProviderInstanceId | null>;
+  readonly routeModelSelection: (input: {
+    readonly modelSelection: ModelSelection;
+    readonly projectId?: ProjectId | null | undefined;
+    readonly routingKey?: string | undefined;
+    readonly excludeInstanceIds?: ReadonlySet<string> | undefined;
+    readonly recordAssignment?: boolean | undefined;
+  }) => Effect.Effect<ModelSelection>;
+  readonly recordQuotaFailure: (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly resetAt?: string | null | undefined;
+  }) => Effect.Effect<void>;
+  readonly recordRunStarted: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+  readonly recordRunEnded: (instanceId: ProviderInstanceId) => Effect.Effect<void>;
+}
+
+export class AntigravityPoolRouter extends Context.Service<
+  AntigravityPoolRouter,
+  AntigravityPoolRouterShape
+>()("t3/provider/AntigravityPoolRouter") {}
+
+interface CachedRoute {
+  readonly instanceId: ProviderInstanceId;
+  readonly expiresAtMs: number;
+}
+
+const make = Effect.gen(function* () {
+  const settingsOpt = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const registryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const limitSourcesOpt = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+
+  const activeRunsByInstance = new Map<string, number>();
+  const recentAssignmentsByInstance = new Map<string, number[]>();
+  const lastAssignedAtByInstance = new Map<string, number>();
+  const cooldownUntilByInstance = new Map<string, number>();
+  const routingCache = new Map<string, CachedRoute>();
+
+  const pruneState = (now: number) => {
+    for (const [instanceId, timestamps] of recentAssignmentsByInstance) {
+      const kept = timestamps.filter((at) => now - at <= RECENT_ASSIGNMENT_WINDOW_MS);
+      if (kept.length === 0) recentAssignmentsByInstance.delete(instanceId);
+      else recentAssignmentsByInstance.set(instanceId, kept);
+    }
+    for (const [instanceId, until] of cooldownUntilByInstance) {
+      if (until <= now) cooldownUntilByInstance.delete(instanceId);
+    }
+    for (const [key, entry] of routingCache) {
+      if (entry.expiresAtMs <= now) routingCache.delete(key);
+    }
+  };
+
+  const buildLoadSnapshot = (now: number): Record<string, AntigravityAccountLoadSnapshot> => {
+    pruneState(now);
+    const ids = new Set<string>([
+      ...activeRunsByInstance.keys(),
+      ...recentAssignmentsByInstance.keys(),
+      ...lastAssignedAtByInstance.keys(),
+    ]);
+    const out: Record<string, AntigravityAccountLoadSnapshot> = {};
+    for (const id of ids) {
+      const active = activeRunsByInstance.get(id) ?? 0;
+      const recent = recentAssignmentsByInstance.get(id)?.length ?? 0;
+      out[id] = {
+        activeCount: Math.max(active, recent),
+        lastAssignedAtMs: lastAssignedAtByInstance.get(id) ?? 0,
+      };
+    }
+    return out;
+  };
+
+  const buildCooldownRecord = (now: number): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (const [id, until] of cooldownUntilByInstance) {
+      if (until > now) out[id] = until;
+    }
+    return out;
+  };
+
+  const loadSnapshot = Effect.gen(function* () {
+    const settings = Option.isSome(settingsOpt)
+      ? yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+      : undefined;
+    const providers = Option.isSome(registryOpt)
+      ? yield* registryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const limitSources = Option.isSome(limitSourcesOpt)
+      ? yield* limitSourcesOpt.value.current.pipe(Effect.orElseSucceed(() => []))
+      : [];
+    const now = yield* Clock.currentTimeMillis;
+    return { settings, providers, limitSources, now };
+  });
+
+  const isPoolingEnabled: AntigravityPoolRouterShape["isPoolingEnabled"] = Effect.gen(function* () {
+    if (Option.isNone(settingsOpt)) return false;
+    const settings = yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+    return isAntigravityAccountPoolingEnabled(settings);
+  });
+
+  const rankAccounts: AntigravityPoolRouterShape["rankAccounts"] = Effect.fn(
+    "AntigravityPoolRouter.rankAccounts",
+  )(function* (input = {}) {
+    const { settings, providers, limitSources, now } = yield* loadSnapshot;
+    const loadByInstance = buildLoadSnapshot(now);
+    const cooldowns = buildCooldownRecord(now);
+    return rankAntigravityPoolAccounts({
+      providers,
+      now,
+      model: input.model,
+      ...(settings ? { settings } : {}),
+      projectId: input.projectId,
+      usageLimitSources: limitSources,
+      excludeInstanceIds: input.excludeInstanceIds,
+      cooldownUntilByInstance: cooldowns,
+      loadByInstance,
+      lowHeadroomPct: input.lowHeadroomPct,
+      requireAdvertisedModel: input.requireAdvertisedModel,
+    });
+  });
+
+  const rememberRoute = (routingKey: string, instanceId: ProviderInstanceId, now: number) => {
+    if (routingCache.size >= MAX_ROUTING_CACHE_ENTRIES && !routingCache.has(routingKey)) {
+      const oldestKey = routingCache.keys().next().value;
+      if (oldestKey !== undefined) routingCache.delete(oldestKey);
+    }
+    routingCache.set(routingKey, { instanceId, expiresAtMs: now + ROUTING_CACHE_TTL_MS });
+  };
+
+  const noteAssignment = (instanceId: ProviderInstanceId, now: number) => {
+    lastAssignedAtByInstance.set(instanceId, now);
+    const existing = recentAssignmentsByInstance.get(instanceId) ?? [];
+    const next = [...existing.filter((at) => now - at <= RECENT_ASSIGNMENT_WINDOW_MS), now].slice(
+      -MAX_RECENT_ASSIGNMENTS_PER_INSTANCE,
+    );
+    recentAssignmentsByInstance.set(instanceId, next);
+  };
+
+  const selectAccount: AntigravityPoolRouterShape["selectAccount"] = Effect.fn(
+    "AntigravityPoolRouter.selectAccount",
+  )(function* (input = {}) {
+    const { settings, providers, limitSources, now } = yield* loadSnapshot;
+    const loadByInstance = buildLoadSnapshot(now);
+    const cooldowns = buildCooldownRecord(now);
+    const ranked = rankAntigravityPoolAccounts({
+      providers,
+      now,
+      model: input.model,
+      ...(settings ? { settings } : {}),
+      projectId: input.projectId,
+      usageLimitSources: limitSources,
+      excludeInstanceIds: input.excludeInstanceIds,
+      cooldownUntilByInstance: cooldowns,
+      loadByInstance,
+      lowHeadroomPct: input.lowHeadroomPct,
+      requireAdvertisedModel: input.requireAdvertisedModel,
+    });
+
+    if (input.routingKey) {
+      const cached = routingCache.get(input.routingKey);
+      if (
+        cached &&
+        cached.expiresAtMs > now &&
+        ranked.some((candidate) => candidate.provider.instanceId === cached.instanceId)
+      ) {
+        return cached.instanceId;
+      }
+    }
+
+    const chosen = ranked[0]?.provider.instanceId ?? null;
+    if (chosen === null) return null;
+    if (input.recordAssignment !== false) {
+      noteAssignment(chosen, now);
+    }
+    if (input.routingKey) {
+      rememberRoute(input.routingKey, chosen, now);
+    }
+    return chosen;
+  });
+
+  const routeModelSelection: AntigravityPoolRouterShape["routeModelSelection"] = Effect.fn(
+    "AntigravityPoolRouter.routeModelSelection",
+  )(function* (input) {
+    const { settings, providers } = yield* loadSnapshot;
+    if (!isAntigravityAccountPoolingEnabled(settings)) return input.modelSelection;
+    if (!isAntigravityInstanceId(providers, input.modelSelection.instanceId)) {
+      return input.modelSelection;
+    }
+    const chosen = yield* selectAccount({
+      model: input.modelSelection.model,
+      projectId: input.projectId,
+      routingKey: input.routingKey,
+      excludeInstanceIds: input.excludeInstanceIds,
+      recordAssignment: input.recordAssignment,
+    });
+    if (chosen === null || chosen === input.modelSelection.instanceId) {
+      return input.modelSelection;
+    }
+    return { ...input.modelSelection, instanceId: chosen };
+  });
+
+  const recordQuotaFailure: AntigravityPoolRouterShape["recordQuotaFailure"] = Effect.fn(
+    "AntigravityPoolRouter.recordQuotaFailure",
+  )(function* (input) {
+    const now = yield* Clock.currentTimeMillis;
+    const parsedReset = input.resetAt ? Date.parse(input.resetAt) : Number.NaN;
+    const until =
+      Number.isFinite(parsedReset) && parsedReset > now
+        ? Math.min(parsedReset, now + MAX_QUOTA_COOLDOWN_MS)
+        : now + DEFAULT_QUOTA_COOLDOWN_MS;
+    const previous = cooldownUntilByInstance.get(input.instanceId) ?? 0;
+    if (
+      cooldownUntilByInstance.size >= MAX_COOLDOWN_ENTRIES &&
+      !cooldownUntilByInstance.has(input.instanceId)
+    ) {
+      const oldestKey = cooldownUntilByInstance.keys().next().value;
+      if (oldestKey !== undefined) cooldownUntilByInstance.delete(oldestKey);
+    }
+    cooldownUntilByInstance.set(input.instanceId, Math.max(previous, until));
+  });
+
+  const recordRunStarted: AntigravityPoolRouterShape["recordRunStarted"] = (instanceId) =>
+    Effect.sync(() => {
+      activeRunsByInstance.set(instanceId, (activeRunsByInstance.get(instanceId) ?? 0) + 1);
+    });
+
+  const recordRunEnded: AntigravityPoolRouterShape["recordRunEnded"] = (instanceId) =>
+    Effect.sync(() => {
+      const next = (activeRunsByInstance.get(instanceId) ?? 0) - 1;
+      if (next <= 0) activeRunsByInstance.delete(instanceId);
+      else activeRunsByInstance.set(instanceId, next);
+    });
+
+  return AntigravityPoolRouter.of({
+    isPoolingEnabled,
+    rankAccounts,
+    selectAccount,
+    routeModelSelection,
+    recordQuotaFailure,
+    recordRunStarted,
+    recordRunEnded,
+  });
+});
+
+export const layer = Layer.effect(AntigravityPoolRouter, make);

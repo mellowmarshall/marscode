@@ -245,4 +245,45 @@ printf '%s\\n' '${JSON.stringify({ type: "result", structured_output: REPLY })}'
     });
     expect(makeChallengeModel(plan, 60)).toBeNull();
   });
+
+  it("expands pooled Antigravity candidates in ranked order and falls through on quota errors", async () => {
+    const agyConfig = {
+      ...DEFAULT_DEVTOOLS_HOST_CONFIG,
+      playbook_challenge: {
+        default: { provider: "antigravity", model: "gemini-4-neon", effort: "high" as const },
+        fallbacks: [],
+        min_remaining_pct: 10,
+      },
+    };
+    const plan = resolveReviewRolePlan("playbook_challenge", agyConfig, {
+      availability: { antigravity: true },
+    });
+    const attempted: string[] = [];
+    const cooledDown: string[] = [];
+    const model = makeChallengeModel(plan, 60, {
+      antigravityPoolOrder: [
+        ProviderInstanceId.make("antigravity_2"),
+        ProviderInstanceId.make("antigravity_3"),
+      ],
+      onAntigravityQuotaError: (instanceId) => {
+        cooledDown.push(instanceId);
+      },
+      runAntigravityCandidate: async ({ instanceId }) => {
+        attempted.push(instanceId);
+        if (instanceId === "antigravity_2") {
+          throw new Error("HTTP 429 quota exhausted");
+        }
+        return REPLY;
+      },
+    });
+    expect(model).not.toBeNull();
+    const answer = await model!({ cwd: "/tmp", prompt: "judge it" });
+    expect(attempted).toEqual(["antigravity_2", "antigravity_3"]);
+    expect(cooledDown).toEqual(["antigravity_2"]);
+    expect(answer).toEqual({
+      reply: REPLY,
+      reviewer: { model: "gemini-4-neon", provider: "antigravity_3", effort: "high" },
+      fallbackUsed: true,
+    });
+  });
 });
