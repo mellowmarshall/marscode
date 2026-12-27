@@ -335,7 +335,10 @@ class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkE
 const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
+  ["config", "AGENTS.md"],
+  ["config", "GEMINI.md"],
   ["config", "mcp_config.json"],
+  ["config", "plugins.json"],
 ] as const;
 
 const RuleCopiesJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
@@ -497,6 +500,11 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
     [
       path.join(input.profileDirectory, "config", "rules"),
       path.join(userGemini, "config", "rules"),
+      directoryType,
+    ],
+    [
+      path.join(input.profileDirectory, "config", "plugins"),
+      path.join(userGemini, "config", "plugins"),
       directoryType,
     ],
     // File symlinks need elevation or Developer Mode on Windows, so config files are copied there.

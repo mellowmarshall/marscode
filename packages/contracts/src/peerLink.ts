@@ -303,6 +303,25 @@ export const PeerLinkMcpSyncResponse = Schema.Struct({
 });
 export type PeerLinkMcpSyncResponse = typeof PeerLinkMcpSyncResponse.Type;
 
+export const PeerLinkAgentConfigFile = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  content: Schema.String,
+  mtimeMs: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
+  linkTarget: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type PeerLinkAgentConfigFile = typeof PeerLinkAgentConfigFile.Type;
+
+export const PeerLinkAgentConfigSyncRequest = Schema.Struct({
+  files: Schema.Array(PeerLinkAgentConfigFile).check(Schema.isMaxLength(256)),
+});
+export type PeerLinkAgentConfigSyncRequest = typeof PeerLinkAgentConfigSyncRequest.Type;
+
+export const PeerLinkAgentConfigSyncResponse = Schema.Struct({
+  applied: Schema.Array(TrimmedNonEmptyString),
+  skipped: Schema.Array(TrimmedNonEmptyString),
+});
+export type PeerLinkAgentConfigSyncResponse = typeof PeerLinkAgentConfigSyncResponse.Type;
+
 /**
  * The user's answer to an agent asking to link an environment. The pairing
  * code is used once to link and is never recorded; the thread learns only the
