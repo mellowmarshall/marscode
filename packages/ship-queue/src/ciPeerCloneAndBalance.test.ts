@@ -12,7 +12,7 @@ import {
 } from "@t3tools/guard-protocol/ship-queue-ci-types";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { validateCiHostsManifest } from "./ciHosts.ts";
+import { normalizeArch, validateCiHostsManifest } from "./ciHosts.ts";
 import { applyToolCatalog, resolveLiveToolCatalog } from "./ciHostsCatalog.ts";
 import { readCiHostPreferences } from "./ciHostPreferences.ts";
 import { buildPeerLinkHostOverlay } from "./ciPeerDiscovery.ts";
@@ -351,12 +351,12 @@ describe("PeerLink CI placement, arch gate, and deduplication", () => {
         label: "x86 Peer",
         hostname: "x86-box",
         os: "linux",
-        arch: "x86_64",
+        arch: "x64",
         cpus: 8,
         cpuPct: 35,
         power: "ac",
         dataRoot: "/data/Dev",
-        tools: { ...satisfyingTools, __os: "linux", __arch: "x86_64" },
+        tools: { ...satisfyingTools, __os: "linux", __arch: "x64" },
         maintenance: false,
         sampledAtIso: nowIso,
       },
@@ -392,7 +392,10 @@ describe("PeerLink CI placement, arch gate, and deduplication", () => {
       expect(generalPlacement.note).toContain("[peer-link]");
     }
 
-    // 2. x86_64-only job excludes ARM peer and selects x86_64 PeerLink peer
+    // 2. x86_64-only job excludes ARM peer and selects x86_64 PeerLink peer (even when peer reports Node's "x64")
+    expect(normalizeArch("x64")).toBe("x86_64");
+    expect(normalizeArch("amd64")).toBe("x86_64");
+    expect(normalizeArch("arm64")).toBe("aarch64");
     const x86Placement = await placer({
       jobId: "job-2",
       decl: emptyDecl({ ciArch: ["x86_64"] }),
@@ -403,6 +406,21 @@ describe("PeerLink CI placement, arch gate, and deduplication", () => {
     if (x86Placement.kind === "remote") {
       expect(x86Placement.host.peerEnvironmentId).toBe("env-x86-peer");
     }
+    // Zero-config local host reporting Node's "x64" satisfies ship_ci_arch=x86_64
+    const x64LocalPlacer = manifestCiPlacer({
+      queueRoot,
+      manifestPath: NodePath.join(root, "missing-ci-hosts.json"),
+      deps: { runLocal: deps.run, homeDir, nowMs: () => fixedNowMs },
+      localArch: "x64",
+      discoverPeerLinkHosts: async () => ({ peers: [] }),
+    });
+    const x64LocalRes = await x64LocalPlacer({
+      jobId: "job-2b",
+      decl: emptyDecl({ ciArch: ["x86_64"], ciLocalOnly: true }),
+      services: [],
+      activeLeases: [],
+    });
+    expect(x64LocalRes.kind).toBe("local");
 
     // 3. ARM peer on battery is skipped automatically -> routes to x86 peer
     armPower = "battery";

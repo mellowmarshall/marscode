@@ -365,11 +365,22 @@ export async function reconcileCernoPlugin(
     return { action: "failed", detail };
   }
 
-  const smokeRes = await execFileAsync(builtBin, ["--version"], {
-    cwd: repoDir,
-    env,
-    timeoutMs: SMOKE_TIMEOUT_MS,
-  });
+  // `cernibundus_o1_s4` is a multi-call binary that dispatches CLI mode (`--version`) on
+  // `basename(argv[0]) == "cerno"`. Invoke it through a temporary symlink named `cerno`.
+  NodeFS.mkdirSync(input.paths.binDir, { recursive: true });
+  const smokeDir = NodeFS.mkdtempSync(NodePath.join(input.paths.binDir, ".cerno-smoke-"));
+  const smokeBin = NodePath.join(smokeDir, "cerno");
+  let smokeRes: Awaited<ReturnType<typeof execFileAsync>>;
+  try {
+    NodeFS.symlinkSync(builtBin, smokeBin);
+    smokeRes = await execFileAsync(smokeBin, ["--version"], {
+      cwd: repoDir,
+      env,
+      timeoutMs: SMOKE_TIMEOUT_MS,
+    });
+  } finally {
+    NodeFS.rmSync(smokeDir, { recursive: true, force: true });
+  }
   if (smokeRes.spawnError || smokeRes.status !== 0) {
     const detail = `cerno --version smoke test failed: ${smokeRes.spawnError ?? (smokeRes.stderr || smokeRes.stdout).trim()}`;
     warn(`plugin-cli-sync: ${detail}`);
