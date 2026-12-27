@@ -190,6 +190,10 @@
       "types": "./src/workerLauncher.ts",
       "import": "./src/workerLauncher.ts"
     },
+    "./workerNodeBinary": {
+      "types": "./src/workerNodeBinary.ts",
+      "import": "./src/workerNodeBinary.ts"
+    },
     "./workerVersion": {
       "types": "./src/workerVersion.ts",
       "import": "./src/workerVersion.ts"

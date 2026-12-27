@@ -3,12 +3,15 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import type { CiHostsManifest } from "./ciHosts.ts";
+
 export interface HostReconcileState {
   readonly lastAttemptAtMs: number;
   readonly consecutiveFailures: number;
   readonly nextEligibleAtMs: number;
   readonly lastError?: string | undefined;
   readonly lastInstalledTools?: ReadonlyArray<string> | undefined;
+  readonly lastManifestDigest?: string | undefined;
   readonly lastRootRequestId?: string | undefined;
   readonly lastRootRequestAtMs?: number | undefined;
   readonly blockedRootRequestId?: string | undefined;
@@ -17,7 +20,15 @@ export interface HostReconcileState {
 export interface ToolDriftReconcilePersistedState {
   readonly schema: 1;
   readonly lastSweepAtMs: number;
+  readonly lastManifestDigest?: string | undefined;
   readonly hosts: Readonly<Record<string, HostReconcileState>>;
+}
+
+export function computeEffectiveManifestDigest(manifest: CiHostsManifest): string {
+  return NodeCrypto.createHash("sha256")
+    .update(JSON.stringify(manifest))
+    .digest("hex")
+    .slice(0, 16);
 }
 
 const ROOT_FAILURE_LINE_RE = /\broot result=failed:\s/;
@@ -75,6 +86,9 @@ export function readToolDriftReconcileState(queueRoot: string): ToolDriftReconci
               ),
             }
           : {}),
+        ...(typeof rec.lastManifestDigest === "string"
+          ? { lastManifestDigest: rec.lastManifestDigest }
+          : {}),
         ...(typeof rec.lastRootRequestId === "string"
           ? { lastRootRequestId: rec.lastRootRequestId }
           : {}),
@@ -86,22 +100,117 @@ export function readToolDriftReconcileState(queueRoot: string): ToolDriftReconci
           : {}),
       };
     }
-    return { schema: 1, lastSweepAtMs, hosts };
+    return {
+      schema: 1,
+      lastSweepAtMs,
+      ...(typeof raw.lastManifestDigest === "string"
+        ? { lastManifestDigest: raw.lastManifestDigest }
+        : {}),
+      hosts,
+    };
   } catch {
     return { schema: 1, lastSweepAtMs: 0, hosts: {} };
   }
+}
+
+function hostStateFreshness(state: HostReconcileState): number {
+  return Math.max(state.lastAttemptAtMs, state.lastRootRequestAtMs ?? 0);
+}
+
+export interface HostRootMeta {
+  readonly lastRootRequestId?: string | undefined;
+  readonly lastRootRequestAtMs?: number | undefined;
+  readonly blockedRootRequestId?: string | undefined;
+}
+
+export function buildRootApprovalHostState(
+  prev: HostReconcileState | undefined,
+  rootMeta: HostRootMeta,
+): HostReconcileState {
+  return {
+    lastAttemptAtMs: prev?.lastAttemptAtMs ?? 0,
+    consecutiveFailures: prev?.consecutiveFailures ?? 0,
+    nextEligibleAtMs: prev?.nextEligibleAtMs ?? 0,
+    ...(prev?.lastError ? { lastError: prev.lastError } : {}),
+    ...(prev?.lastInstalledTools ? { lastInstalledTools: prev.lastInstalledTools } : {}),
+    ...(prev?.lastManifestDigest ? { lastManifestDigest: prev.lastManifestDigest } : {}),
+    ...rootMeta,
+  };
+}
+
+export function buildProvisionSuccessHostState(input: {
+  readonly prev: HostReconcileState | undefined;
+  readonly finishedAtMs: number;
+  readonly successCooldownMs: number;
+  readonly installed: ReadonlyArray<string>;
+  readonly recordManifestDigest: string | undefined;
+  readonly clearBlocked: boolean;
+  readonly rootMeta: HostRootMeta;
+}): HostReconcileState {
+  const manifestDigest = input.recordManifestDigest ?? input.prev?.lastManifestDigest;
+  const successRootMeta: HostRootMeta = input.clearBlocked
+    ? {
+        ...(input.rootMeta.lastRootRequestId
+          ? { lastRootRequestId: input.rootMeta.lastRootRequestId }
+          : {}),
+        ...(input.rootMeta.lastRootRequestAtMs !== undefined
+          ? { lastRootRequestAtMs: input.rootMeta.lastRootRequestAtMs }
+          : {}),
+      }
+    : input.rootMeta;
+  return {
+    lastAttemptAtMs: input.finishedAtMs,
+    consecutiveFailures: 0,
+    nextEligibleAtMs: input.finishedAtMs + input.successCooldownMs,
+    lastInstalledTools: input.installed,
+    ...(manifestDigest ? { lastManifestDigest: manifestDigest } : {}),
+    ...successRootMeta,
+  };
+}
+
+export function buildProvisionFailureHostState(input: {
+  readonly prev: HostReconcileState | undefined;
+  readonly finishedAtMs: number;
+  readonly failures: number;
+  readonly backoffMs: number;
+  readonly error: string;
+  readonly recordManifestDigest: string | undefined;
+  readonly rootMeta: HostRootMeta;
+}): HostReconcileState {
+  const manifestDigest = input.recordManifestDigest ?? input.prev?.lastManifestDigest;
+  return {
+    lastAttemptAtMs: input.finishedAtMs,
+    consecutiveFailures: input.failures,
+    nextEligibleAtMs: input.finishedAtMs + input.backoffMs,
+    lastError: input.error,
+    ...(manifestDigest ? { lastManifestDigest: manifestDigest } : {}),
+    ...input.rootMeta,
+  };
 }
 
 export function mergeAndWriteReconcileState(
   queueRoot: string,
   sweepAtMs: number,
   updatedHosts: Readonly<Record<string, HostReconcileState>>,
+  manifestDigest?: string | undefined,
 ): void {
   const latest = readToolDriftReconcileState(queueRoot);
+  const mergedHosts: Record<string, HostReconcileState> = { ...latest.hosts };
+  for (const [host, incoming] of Object.entries(updatedHosts)) {
+    const existing = mergedHosts[host];
+    if (!existing || hostStateFreshness(incoming) >= hostStateFreshness(existing)) {
+      mergedHosts[host] = incoming;
+    }
+  }
+  const nextManifestDigest =
+    manifestDigest && sweepAtMs >= latest.lastSweepAtMs
+      ? manifestDigest
+      : latest.lastManifestDigest;
   const merged: ToolDriftReconcilePersistedState = {
     schema: 1,
     lastSweepAtMs: Math.max(latest.lastSweepAtMs, sweepAtMs),
-    hosts: { ...latest.hosts, ...updatedHosts },
+    ...(nextManifestDigest ? { lastManifestDigest: nextManifestDigest } : {}),
+    hosts: mergedHosts,
   };
   const filePath = toolDriftReconcileStatePath(queueRoot);
   NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true, mode: 0o700 });

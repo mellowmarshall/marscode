@@ -61,38 +61,6 @@ function resolveExporterCommand(explicitBin?: string): string {
   throw new Error("ship-queue CLI binary not found for dependency patch export");
 }
 
-function resolveNodeBinary(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const cleanEnv = withoutAppImageRuntime(env);
-  if (
-    process.execPath &&
-    !process.execPath.startsWith("/tmp/.mount_") &&
-    /(?:^|[/\\])node(?:\.exe)?$/i.test(process.execPath)
-  ) {
-    return process.execPath;
-  }
-  const ciNode = NodePath.join(
-    NodeOS.homedir(),
-    ".local",
-    "share",
-    "ship-queue-ci",
-    "node",
-    "bin",
-    "node",
-  );
-  if (NodeFS.existsSync(ciNode)) return ciNode;
-  for (const dir of (cleanEnv.PATH ?? "").split(NodePath.delimiter)) {
-    if (!dir) continue;
-    const candidate = NodePath.join(dir, "node");
-    try {
-      NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-      return candidate;
-    } catch {
-      // next
-    }
-  }
-  return undefined;
-}
-
 function resolveCliEntry(queueRoot: string): string {
   const staged = readCurrentWorkerVersion(queueRoot)?.entryPath;
   if (staged && NodeFS.existsSync(staged)) return staged;
@@ -114,7 +82,6 @@ function resolveCliEntry(queueRoot: string): string {
 }
 
 export function defaultLaunchAutoDepsWorker(queueRoot: string, jobId: string): void {
-  const nodePath = resolveNodeBinary(process.env);
   launchDetachedWorker({
     root: queueRoot,
     cliPath: resolveCliEntry(queueRoot),
@@ -122,7 +89,6 @@ export function defaultLaunchAutoDepsWorker(queueRoot: string, jobId: string): v
     isAlive: isProcessAlive,
     // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone ship-queue runtime has no Effect runtime.
     platform: NodeOS.platform(),
-    ...(nodePath ? { nodePath } : {}),
     jobId,
   });
 }

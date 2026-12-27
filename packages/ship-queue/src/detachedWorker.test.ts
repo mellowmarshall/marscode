@@ -18,12 +18,14 @@ import { jobsDir, readJob, readLog } from "./jobStore.ts";
 import { isProcessAlive } from "./processIdentity.ts";
 import { pruneDeadWorkerLocks, versionWorkerLockPath, workerLockPath } from "./processLocks.ts";
 import {
+  launchDetachedWorker,
   resolveSystemdScopeRunner,
   withoutAppImageRuntime,
   withoutEphemeralTempDir,
   withoutTestOverrides,
   withoutUnsafeWorkerEnv,
 } from "./workerLauncher.ts";
+import { isExecutableFile, resolveWorkerNodeBinary } from "./workerNodeBinary.ts";
 import {
   isOwnedWorkerScopeUnit,
   parseTransientScopeFromCgroup,
@@ -613,10 +615,114 @@ describe("worker environment", () => {
         LD_LIBRARY_PATH: "/tmp/.mount_MarsCoX/usr/lib:/opt/cuda/lib64",
         APPDIR: "/tmp/.mount_MarsCoX",
         APPIMAGE: "/opt/MarsCode.AppImage",
+        ELECTRON_RUN_AS_NODE: "1",
         XDG_DATA_DIRS: "/tmp/.mount_MarsCoX/usr/share",
         HOME: "/srv/lane",
       }),
     ).toEqual({ PATH: "/usr/bin", HOME: "/srv/lane" });
+  });
+
+  it("resolves a host node binary outside AppImage and temp mounts for detached workers", () => {
+    const ciNode = "/home/dev/.local/share/ship-queue-ci/node/bin/node";
+    const ciNodeReal = "/home/dev/.local/share/ship-queue-ci/node-v24.24.0-linux-x64/bin/node";
+    const execs = new Set([
+      "/tmp/.mount_MarsCoABC/t3code",
+      "/tmp/.mount_MarsCoABC/usr/bin/node",
+      "/tmp/fake-bin/node",
+      "/dev/shm/node",
+      "/var/folders/xx/node",
+      "/opt/poison-symlink/node",
+      "/opt/volta-shim/node",
+      ciNode,
+      ciNodeReal,
+      "/usr/bin/node",
+    ]);
+    const realpaths = new Map<string, string>([
+      [ciNode, ciNodeReal],
+      ["/opt/poison-symlink/node", "/tmp/evil/node"],
+      ["/opt/volta-shim/node", "/opt/volta/volta-shim"],
+    ]);
+    const opts = {
+      homeDir: "/home/dev",
+      isExecutable: (p: string) => execs.has(p),
+      realpath: (p: string) => realpaths.get(p) ?? p,
+    };
+
+    // Never falls back to Electron AppImage execPath; prefers managed CI node.
+    expect(
+      resolveWorkerNodeBinary(
+        { PATH: "/tmp/.mount_MarsCoABC/usr/bin:/tmp/fake-bin:/usr/bin" },
+        { ...opts, execPath: "/tmp/.mount_MarsCoABC/t3code" },
+      ),
+    ).toBe(ciNode);
+
+    // Continues scanning PATH past /dev/shm, /var/folders, symlinks into /tmp, and non-node shims.
+    expect(
+      resolveWorkerNodeBinary(
+        {
+          PATH: "/tmp/.mount_MarsCoABC/usr/bin:/dev/shm:/var/folders/xx:/opt/poison-symlink:/opt/volta-shim:/usr/bin",
+        },
+        {
+          ...opts,
+          execPath: "/tmp/.mount_MarsCoABC/t3code",
+          isExecutable: (p) => p !== ciNode && execs.has(p),
+        },
+      ),
+    ).toBe("/usr/bin/node");
+
+    // Fails closed if realpath throws or returns empty.
+    expect(
+      resolveWorkerNodeBinary(
+        { PATH: "/opt/broken:/usr/bin" },
+        {
+          homeDir: "/home/dev",
+          execPath: "/tmp/.mount_MarsCoABC/t3code",
+          isExecutable: (p) => p === "/opt/broken/node" || p === "/usr/bin/node",
+          realpath: (p) => {
+            if (p === "/opt/broken/node") throw new Error("ELOOP");
+            return p;
+          },
+        },
+      ),
+    ).toBe("/usr/bin/node");
+
+    // Keeps a real host node execPath outside temp dirs.
+    expect(resolveWorkerNodeBinary({ PATH: "/usr/bin" }, { ...opts, execPath: ciNodeReal })).toBe(
+      ciNodeReal,
+    );
+
+    // Rejects a directory named `node` on disk.
+    const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-node-dir-"));
+    cleanups.push(() => NodeFS.rmSync(tmpDir, { recursive: true, force: true }));
+    const dirAsNode = NodePath.join(tmpDir, "node");
+    NodeFS.mkdirSync(dirAsNode, { mode: 0o755 });
+    expect(isExecutableFile(dirAsNode)).toBe(false);
+
+    // Rejects untrusted explicit nodePath in launchDetachedWorker.
+    expect(() =>
+      launchDetachedWorker({
+        root: tmpDir,
+        cliPath: CLI,
+        env: {},
+        isAlive: () => false,
+        platform: "linux",
+        nodePath: "/tmp/.mount_MarsCoABC/t3code",
+      }),
+    ).toThrow(/no trusted host node binary/);
+
+    // Returns null if only temp or AppImage binaries exist.
+    expect(
+      resolveWorkerNodeBinary(
+        { PATH: "/tmp/.mount_MarsCoABC/usr/bin:/tmp/fake-bin:/dev/shm:/var/folders/xx" },
+        {
+          homeDir: "/home/dev",
+          execPath: "/tmp/.mount_MarsCoABC/t3code",
+          isExecutable: (p) =>
+            p.startsWith("/tmp/") || p.startsWith("/dev/shm/") || p.startsWith("/var/folders/"),
+          realpath: (p) => p,
+        },
+      ),
+    ).toBeNull();
   });
 
   it("drops caller temp directory overrides on POSIX while keeping them on Windows", () => {

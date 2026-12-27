@@ -1964,6 +1964,15 @@ describe("PeerLink ship-queue forwarding", () => {
       expect(verifyCall).toBeDefined();
       expect(verifyCall?.slice(0, 2)).toEqual(["bundle", "verify"]);
       expect(verifyCall?.some((arg) => arg.toLowerCase().includes("hookspath"))).toBe(false);
+      // Temp peer-bundle ref cleanup keeps core.hooksPath=/dev/null so repo reference-transaction hooks never run.
+      const deleteTempRefCall = seenGitArgs.find(
+        (a) =>
+          a.includes("update-ref") &&
+          a.includes("-d") &&
+          a.some((arg) => arg.startsWith("refs/remotes/peer-bundle/")),
+      );
+      expect(deleteTempRefCall).toBeDefined();
+      expect(deleteTempRefCall?.slice(0, 2)).toEqual(["-c", "core.hooksPath=/dev/null"]);
     }),
   );
 
@@ -2029,6 +2038,33 @@ describe("PeerLink ship-queue forwarding", () => {
         expect(res.stderr).toContain("host git guard");
         expect(res.stderr).not.toContain("missing prerequisite commits");
         expect(seenGitArgs.some((a) => a.includes("fetch") && a.includes("origin"))).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "returns worker=unavailable instead of throwing when detached worker launch fails",
+    () =>
+      Effect.sync(() => {
+        const queueRoot = mkTempDir("t3-peer-worker-unavail-");
+        const versionDir = NodePath.join(queueRoot, "versions", "v-test-1");
+        NodeFS.mkdirSync(versionDir, { recursive: true });
+        const entryPath = NodePath.join(versionDir, "bin.mjs");
+        NodeFS.writeFileSync(entryPath, "export {};\n");
+        NodeFS.writeFileSync(
+          NodePath.join(queueRoot, "versions", "current.json"),
+          JSON.stringify({ version: "v-test-1", entryPath, stagedAt: "2026-12-27T00:00:00.000Z" }),
+        );
+        const status = PeerShipQueueReceiver.defaultStartControllerWorker(
+          queueRoot,
+          "linux",
+          "99",
+          {
+            launch: () => {
+              throw new Error("no trusted host node binary");
+            },
+          },
+        );
+        expect(status).toBe("worker=unavailable");
       }),
   );
 });

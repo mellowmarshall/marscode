@@ -15,6 +15,13 @@ import {
   pruneDeadWorkerLocks,
   type IsAlive,
 } from "./processLocks.ts";
+import {
+  isExecutableFile,
+  isTrustedWorkerNodeExecutable,
+  isUntrustedTempDir,
+  resolveWorkerNodeBinary,
+  safeRealpath,
+} from "./workerNodeBinary.ts";
 import { workerScopeDescription } from "./workerScope.ts";
 import {
   isSafeVersionId,
@@ -62,24 +69,6 @@ const WORKER_EXTRA_STRIP_KEYS = new Set([
   "T3CODE_WORKTREE_PATH",
 ]);
 
-function isUntrustedTempDir(dir: string): boolean {
-  const trimmed = dir.trim();
-  if (!trimmed || !NodePath.isAbsolute(trimmed)) return true;
-  const normalized = NodePath.posix.normalize(trimmed);
-  return ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/dev/shm"].some(
-    (p) => normalized === p || normalized.startsWith(`${p}/`),
-  );
-}
-
-function defaultIsExecutable(candidate: string): boolean {
-  try {
-    NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function defaultIsOwnedSocket(filePath: string, expectedUid?: number): boolean {
   try {
     const st = NodeFS.lstatSync(filePath);
@@ -92,7 +81,7 @@ function defaultIsOwnedSocket(filePath: string, expectedUid?: number): boolean {
 function onPath(
   binary: string,
   env: Readonly<Record<string, string | undefined>>,
-  isExecutable: (path: string) => boolean = defaultIsExecutable,
+  isExecutable: (path: string) => boolean = isExecutableFile,
 ): string | null {
   for (const dir of (env.PATH ?? "").split(NodePath.delimiter)) {
     if (!dir || isUntrustedTempDir(dir)) continue;
@@ -104,7 +93,7 @@ function onPath(
 
 function firstExecutable(
   paths: ReadonlyArray<string>,
-  isExecutable: (path: string) => boolean = defaultIsExecutable,
+  isExecutable: (path: string) => boolean = isExecutableFile,
 ): string | null {
   for (const candidate of paths) {
     if (isExecutable(candidate)) return candidate;
@@ -114,7 +103,13 @@ function firstExecutable(
 
 /** An AppImage's runtime mount (`/tmp/.mount_<name><id>`): it goes away when that app exits. */
 const APPIMAGE_MOUNT_RE = /^\/tmp\/\.mount_[^/]+(\/|$)/;
-const APPIMAGE_RUNTIME_KEYS = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] as const;
+const APPIMAGE_RUNTIME_KEYS = [
+  "APPIMAGE",
+  "APPDIR",
+  "ARGV0",
+  "OWD",
+  "ELECTRON_RUN_AS_NODE",
+] as const;
 const MOUNT_PATH_LIST_KEYS = ["PATH", "XDG_DATA_DIRS", "GSETTINGS_SCHEMA_DIR"] as const;
 
 /**
@@ -234,7 +229,7 @@ export function resolveSystemdScopeRunner(
   const isOwnedSocket =
     options?.isOwnedSocket ??
     (options?.existsSync ? (p: string) => options.existsSync!(p) : defaultIsOwnedSocket);
-  const isExecutable = options?.isExecutable ?? defaultIsExecutable;
+  const isExecutable = options?.isExecutable ?? isExecutableFile;
   const uid = options?.uid ?? (typeof process.getuid === "function" ? process.getuid() : undefined);
   const candidates: string[] = [];
   if (uid !== undefined) {
@@ -354,7 +349,17 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
     };
   }
 
-  const node = input.nodePath ?? process.execPath;
+  const node =
+    input.nodePath !== undefined
+      ? isTrustedWorkerNodeExecutable(input.nodePath, isExecutableFile, safeRealpath)
+        ? input.nodePath
+        : null
+      : resolveWorkerNodeBinary(input.env);
+  if (!node) {
+    throw new Error(
+      "Refused to launch ship-queue worker: no trusted host node binary found outside temporary/AppImage mounts",
+    );
+  }
   const env: Record<string, string | undefined> = {
     ...withoutUnsafeWorkerEnv(
       withoutEphemeralTempDir(

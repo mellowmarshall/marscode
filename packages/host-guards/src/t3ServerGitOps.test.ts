@@ -381,6 +381,13 @@ describe("verified direct T3 server git policy", () => {
         [
           "-c",
           "core.hooksPath=/dev/null",
+          "update-ref",
+          "-d",
+          "refs/remotes/peer-bundle/d97ce383044e",
+        ],
+        [
+          "-c",
+          "core.hooksPath=/dev/null",
           "-c",
           "submodule.recurse=false",
           "update-ref",
@@ -594,6 +601,24 @@ describe("verified direct T3 server git policy", () => {
       [primaryDir, ["-c", "core.hooksPath=/dev/null", "update-ref", "refs/heads/main", headSha]],
       [primaryDir, ["-c", "core.hooksPath=/dev/null", "update-ref", "HEAD", headSha]],
       [primaryDir, ["-c", "core.hooksPath=/dev/null", "update-ref", "--stdin"]],
+      [
+        primaryDir,
+        [
+          "-c",
+          "core.hooksPath=/dev/null",
+          "update-ref",
+          "refs/remotes/peer-bundle/d97ce383044e",
+          headSha,
+        ],
+      ],
+      [
+        primaryDir,
+        ["-c", "core.hooksPath=/dev/null", "update-ref", "-d", "refs/remotes/peer-bundle/not-hex"],
+      ],
+      [
+        primaryDir,
+        ["-c", "core.hooksPath=/dev/null", "update-ref", "-d", "refs/remotes/origin/main"],
+      ],
       [primaryDir, ["-c", "core.hooksPath=/dev/null", "checkout"]],
       [primaryDir, ["-c", "core.hooksPath=/dev/null", "checkout", headSha, "--", "."]],
       [worktreeDir, ["-c", "core.hooksPath=/dev/null", "checkout", "-b", "evil", headSha]],
