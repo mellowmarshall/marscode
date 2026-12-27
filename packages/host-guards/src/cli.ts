@@ -53,6 +53,43 @@ function readStdinSync(): string {
   }
 }
 
+function parseInstallCheckArgs(
+  args: ReadonlyArray<string>,
+  fallbackCwd: string,
+):
+  | { readonly ok: true; readonly cwd: string; readonly rest: ReadonlyArray<string> }
+  | { readonly ok: false; readonly error: string } {
+  let cwd = fallbackCwd;
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!;
+    if (a === "--") {
+      return { ok: true, cwd, rest: args.slice(i + 1) };
+    }
+    if (a === "--cwd") {
+      const next = args[i + 1];
+      if (!next || next === "--") {
+        return { ok: false, error: "install-check: --cwd requires a directory" };
+      }
+      cwd = next;
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("--cwd=")) {
+      const value = a.slice("--cwd=".length);
+      if (!value) {
+        return { ok: false, error: "install-check: --cwd requires a directory" };
+      }
+      cwd = value;
+      continue;
+    }
+    if (a.startsWith("-")) {
+      return { ok: false, error: `install-check: unknown option '${a}'` };
+    }
+    return { ok: true, cwd, rest: args.slice(i) };
+  }
+  return { ok: true, cwd, rest: [] };
+}
+
 function splitCwdAndRest(
   args: ReadonlyArray<string>,
   fallbackCwd: string,
@@ -279,10 +316,14 @@ export async function runHostGuardCli(argv: ReadonlyArray<string>, io: CliIo): P
   }
 
   if (sub === "install-check") {
-    const { cwd, rest } = splitCwdAndRest(args, io.cwd);
-    const decision = decideInstallTokens(rest, cwd, config);
+    const parsed = parseInstallCheckArgs(args, io.cwd);
+    if (!parsed.ok) {
+      io.err(parsed.error);
+      return 64;
+    }
+    const decision = decideInstallTokens(parsed.rest, parsed.cwd, config);
     if (decision.verdict === "deny") {
-      return enforceVerdict("home-dev-install", rest, cwd, decision, runtime);
+      return enforceVerdict("home-dev-install", parsed.rest, parsed.cwd, decision, runtime);
     }
     return 0;
   }

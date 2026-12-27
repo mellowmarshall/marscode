@@ -233,7 +233,7 @@ async function checkLineRecursive(
       if (!ok) return { exitCode: REFUSED_EXIT_CODE, cwd, prevCwd };
     }
 
-    // 7. EAS release guard (unshimmed CLI: never defer to PATH shim)
+    // 6. EAS release guard (unshimmed CLI: never defer to PATH shim)
     if (program === "eas") {
       const relVerdict = decideReleaseGuard(words.slice(1), cwd, runtime.config, procFs);
       if (relVerdict.verdict === "deny") {
@@ -253,7 +253,7 @@ async function checkLineRecursive(
       }
     }
 
-    // 8. Cloud CLI guard (fly/flyctl/doppler), or the §16 text guard for forge CLIs without a shim
+    // 7. Cloud CLI guard (fly/flyctl/doppler), or the §16 text guard for forge CLIs without a shim
     const forge = program === "glab" || program === "tea";
     const cloudVerdict = forge
       ? decideForgeText(program, words.slice(1), cwd, {
@@ -280,7 +280,7 @@ async function checkLineRecursive(
       if (!ok) return { exitCode: REFUSED_EXIT_CODE, cwd, prevCwd };
     }
 
-    // 9. Manual execution of declared merge drills
+    // 8. Manual execution of declared merge drills
     if (isManualMergeDrill(words, cwd, runtime.config)) {
       const reason = formatMergeRefusal(
         `the repo's merge drill (${words.join(" ")}) run by hand`,

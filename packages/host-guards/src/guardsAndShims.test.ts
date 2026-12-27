@@ -307,11 +307,11 @@ describe("installGuard, portsGuard, releaseGuard, cloudCliGuard, shellScan, hook
     ).toBe("allow");
   });
 
-  it("rejects retired tree-check subcommand and does not gate test commands in hook", async () => {
+  it("rejects retired tree-check subcommand, unknown install-check flags, and does not gate test commands in hook", async () => {
     const tmpRoot = NodeFS.existsSync("/tmp") ? "/tmp" : NodeOS.tmpdir();
     const root = NodeFS.mkdtempSync(NodePath.join(tmpRoot, "hg-retired-tree-"));
     tempDirs.push(root);
-    const { config, worktreeDir } = makeFullFixture(root);
+    const { config, primaryDir, worktreeDir } = makeFullFixture(root);
     const errs: string[] = [];
     const code = await runHostGuardCli(["tree-check", "--kind", "gate", "--cwd", worktreeDir], {
       cwd: worktreeDir,
@@ -322,6 +322,32 @@ describe("installGuard, portsGuard, releaseGuard, cloudCliGuard, shellScan, hook
     });
     expect(code).toBe(64);
     expect(errs.join("\n")).toContain("unknown subcommand 'tree-check'");
+
+    const installFlagErrs: string[] = [];
+    const withTreeCode = await runHostGuardCli(
+      ["install-check", "--with-tree", "--", "pnpm", "install"],
+      {
+        cwd: primaryDir,
+        env: {},
+        configPath: config.configPath,
+        socketPath: "",
+        out: () => {},
+        err: (line) => installFlagErrs.push(line),
+      },
+    );
+    expect(withTreeCode).toBe(64);
+    expect(installFlagErrs.join("\n")).toContain("unknown option '--with-tree'");
+
+    const directRefuseCode = await runHostGuardCli(["install-check", "--", "pnpm", "install"], {
+      cwd: primaryDir,
+      env: {},
+      configPath: config.configPath,
+      socketPath: "",
+      testMode: true,
+      out: () => {},
+      err: () => {},
+    });
+    expect(directRefuseCode).toBe(2);
 
     NodeFS.writeFileSync(NodePath.join(worktreeDir, "dirty.txt"), "wip\n");
     const hookCode = await checkHookCommandLine("./ci-local.sh", worktreeDir, {

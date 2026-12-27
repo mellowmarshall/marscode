@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Shared verified drill-ancestor checker for releaseGuard, cloudCliGuard, and treeGuard.
+// oxlint-disable effecttsgo/node-builtin-import -- Shared verified drill-ancestor checker for releaseGuard and cloudCliGuard.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -253,7 +253,6 @@ export interface VerifiedDrillCheckInput {
   readonly requireCleanMerged: boolean;
   readonly config: HostGuardsConfig;
   readonly procFs?: ProcFsReader | undefined;
-  readonly startPid?: number | undefined;
 }
 
 /**
@@ -270,7 +269,7 @@ export function hasVerifiedDrillAncestor(input: VerifiedDrillCheckInput): boolea
   }
 
   const topReal = safeRealpath(input.repo.top);
-  for (const { pid } of listAncestorsWithComm(input.startPid, procFs)) {
+  for (const { pid } of listAncestorsWithComm(undefined, procFs)) {
     const rawExe = procFs.readLink(`/proc/${pid}/exe`) ?? "";
     const exe = resolveTrustedInterpreter(rawExe, input.config, procFs);
     if (!exe) continue;

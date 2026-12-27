@@ -128,12 +128,8 @@ export function hasDisallowedSlotOrDeployEnv(
   runEnv: NodeJS.ProcessEnv,
   selfPid: number,
   procFs: ProcFsReader,
-  options?: { readonly allowBashFuncEnv?: boolean | undefined },
 ): boolean {
-  if (
-    hasDisallowedRunEnv(runEnv, procFs, options) ||
-    hasDisallowedProcEnv(selfPid, procFs, options)
-  ) {
+  if (hasDisallowedRunEnv(runEnv, procFs) || hasDisallowedProcEnv(selfPid, procFs)) {
     return true;
   }
   for (const [key, val] of Object.entries(runEnv)) {
@@ -256,16 +252,12 @@ function parseCiSlotWorktreePath(
   return null;
 }
 
-function isCleanNonAgentBatchCaller(
-  runEnv: NodeJS.ProcessEnv,
-  procFs: ProcFsReader,
-  options?: { readonly allowBashFuncEnv?: boolean | undefined },
-): boolean {
+function isCleanNonAgentBatchCaller(runEnv: NodeJS.ProcessEnv, procFs: ProcFsReader): boolean {
   if (!procFs.hasProc()) return false;
   if (runEnv.TERM_PROGRAM === "t3code") return false;
   if (hasControllingTty(procFs)) return false;
   const selfPid = procFs.selfPid();
-  if (hasDisallowedSlotOrDeployEnv(runEnv, selfPid, procFs, options)) return false;
+  if (hasDisallowedSlotOrDeployEnv(runEnv, selfPid, procFs)) return false;
   const selfCg = readProcCgroup(selfPid, procFs) || readProcCgroup("self", procFs);
   if (isAgentOrTerminalCgroup(selfCg) || isSystemdUserService(selfPid, procFs)) return false;
 
