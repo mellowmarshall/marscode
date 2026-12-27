@@ -446,8 +446,8 @@ describe("remote slot-0 shell scripts", () => {
     NodeFS.writeFileSync(NodePath.join(cargoTarget, "grown.bin"), Buffer.alloc(100 * 1024, 0x64));
     NodeFS.writeFileSync(NodePath.join(wt, "untracked.bin"), Buffer.alloc(64 * 1024, 0x65));
 
-    // Post-job drop must clean untracked files, wipe target because whole $slot_root > 140 KiB,
-    // and LRU-evict unlocked owner_old/target because total slots > 220 KiB while sparing locked owner_locked.
+    // Post-job drop cleans untracked files and wipes active target because whole $slot_root > 140 KiB
+    // without walking sibling repos' targets.
     const drop1 = buildRemoteSlotDropScript({
       setup: "",
       clone,
@@ -465,10 +465,11 @@ describe("remote slot-0 shell scripts", () => {
     sh(root, "bash", ["-c", drop1]);
     expect(NodeFS.existsSync(NodePath.join(wt, "untracked.bin"))).toBe(false);
     expect(NodeFS.existsSync(cargoTarget)).toBe(false);
-    expect(NodeFS.existsSync(oldSlot.targetDir)).toBe(false);
+    expect(NodeFS.existsSync(oldSlot.targetDir)).toBe(true);
     expect(NodeFS.existsSync(lockedSlot.targetDir)).toBe(true);
 
-    // Pre-job setup also enforces whole-slot maxSlotKb if a previous job crashed before drop.
+    // Pre-job setup enforces whole-slot maxSlotKb and LRU-evicts unlocked owner_old/target under
+    // hostBudgetKb while sparing locked owner_locked.
     NodeFS.mkdirSync(cargoTarget, { recursive: true });
     NodeFS.writeFileSync(NodePath.join(cargoTarget, "stale.bin"), Buffer.alloc(100 * 1024, 0x66));
     sh(clone, "git", ["update-ref", "refs/ci/job2/active", sha1]);
@@ -485,11 +486,13 @@ describe("remote slot-0 shell scripts", () => {
       paths: ["tracked.bin"],
       hasBody: false,
       maxSlotKb: 140,
-      hostBudgetKb: 1024,
+      hostBudgetKb: 200,
     });
     sh(root, "bash", ["-c", setup2]);
     expect(NodeFS.existsSync(NodePath.join(cargoTarget, "stale.bin"))).toBe(false);
     expect(NodeFS.existsSync(cargoTarget)).toBe(true);
+    expect(NodeFS.existsSync(oldSlot.targetDir)).toBe(false);
+    expect(NodeFS.existsSync(lockedSlot.targetDir)).toBe(true);
 
     // Remote setup handles 3-token local leases without bash arithmetic errors and falls back to
     // ephemeral while active, and recovers cleanly from corrupt lease timestamps.

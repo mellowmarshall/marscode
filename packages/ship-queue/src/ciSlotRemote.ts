@@ -215,8 +215,8 @@ echo "wt $wt"`;
 
 /**
  * Remote bash cleanup after a CI run: always drops job refs; for `slot-0`, cleans untracked files
- * in the worktree, enforces post-job per-slot cap and host LRU budget, and releases the lease
- * while keeping the warm checkout and bounded target intact; for ephemeral, removes worktree + target.
+ * in the worktree, enforces the active post-job per-slot cap, and releases the lease while keeping
+ * the warm checkout and bounded target intact; for ephemeral, removes worktree + target.
  */
 export function buildRemoteSlotDropScript(
   input: RemoteSlotBudgetOptions & {
@@ -265,9 +265,7 @@ release_lease() {
   fi
   return 1
 }
-released=0
-with_slot_lock "$slot_lock" release_lease && released=1 || true
-if [ "$released" = 1 ]; then enforce_host_budget; fi
+with_slot_lock "$slot_lock" release_lease || true
 for r in ${refs}; do git update-ref -d "$r" 2>/dev/null; done
 exit 0`;
   }

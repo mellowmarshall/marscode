@@ -166,13 +166,10 @@ function tryClaimLocalLease(
   return false;
 }
 
-function enforceLocalSlotBudget(input: {
+function enforceActiveLocalSlotCap(input: {
   readonly slotsRoot: string;
   readonly activeRepoKey: string;
   readonly maxSlotBytes: number;
-  readonly hostBudgetBytes: number;
-  readonly nowSec: number;
-  readonly ttlSec: number;
   readonly canWipeActive?: (() => boolean) | undefined;
 }): void {
   const activeSlotRoot = NodePath.join(input.slotsRoot, input.activeRepoKey);
@@ -184,6 +181,18 @@ function enforceLocalSlotBudget(input: {
   ) {
     removeDirForceSync(activeTarget);
   }
+}
+
+function enforceLocalSlotBudget(input: {
+  readonly slotsRoot: string;
+  readonly activeRepoKey: string;
+  readonly maxSlotBytes: number;
+  readonly hostBudgetBytes: number;
+  readonly nowSec: number;
+  readonly ttlSec: number;
+  readonly canWipeActive?: (() => boolean) | undefined;
+}): void {
+  enforceActiveLocalSlotCap(input);
   let entries: NodeFS.Dirent[];
   try {
     entries = NodeFS.readdirSync(input.slotsRoot, { withFileTypes: true });
@@ -297,17 +306,14 @@ export function acquireLocalCiTargetSlot(input: {
         try {
           const releaseNowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
           NodeFS.writeFileSync(paths.lastUsedFile, `${releaseNowSec}\n`);
-          enforceLocalSlotBudget({
+          enforceActiveLocalSlotCap({
             slotsRoot: paths.slotsRoot,
             activeRepoKey: input.repoKey,
             maxSlotBytes,
-            hostBudgetBytes,
-            nowSec: releaseNowSec,
-            ttlSec,
             canWipeActive: owns,
           });
         } catch {
-          // Best-effort post-job budget maintenance; always release the lease if still owned.
+          // Best-effort post-job cap maintenance; always release the lease if still owned.
         }
         if (owns()) {
           try {
