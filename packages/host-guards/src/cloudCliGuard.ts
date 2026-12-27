@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { SHIP_DECLARATION_FILES } from "@t3tools/guard-protocol/protected-rules";
 import { loadFleetProtectedApps } from "./cloudCliFleet.ts";
 import { hasVerifiedDrillAncestor, resolveDefaultBaseRef } from "./drillTrust.ts";
 import {
@@ -40,13 +41,11 @@ function repoDeclaresShipDeploy(repo: RepoInfo | null, config: HostGuardsConfig)
   if (!repo || !repo.inScope) return false;
   const ref = resolveDefaultBaseRef(repo, config);
   if (!ref) return false;
-  const conf = runHardenedGit(
-    repo.top,
-    ["show", "--end-of-options", `${ref}:.tree-guard.conf`],
-    config,
-  );
-  if (!conf) return false;
-  return /^\s*ship_deploy(?:_test|_prod)?\s*=\s*\S/m.test(conf);
+  for (const file of SHIP_DECLARATION_FILES) {
+    const conf = runHardenedGit(repo.top, ["show", "--end-of-options", `${ref}:${file}`], config);
+    if (conf) return /^\s*ship_deploy(?:_test|_prod)?\s*=\s*\S/m.test(conf);
+  }
+  return false;
 }
 
 function hasSanctionedCloudDrillAncestor(

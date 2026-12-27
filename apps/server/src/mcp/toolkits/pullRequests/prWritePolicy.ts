@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import { SHIP_DECLARATION_FILES } from "@t3tools/guard-protocol/protected-rules";
 import { loadHostConfig } from "@t3tools/host-guards/host-config";
 import * as Effect from "effect/Effect";
 
@@ -43,16 +44,22 @@ function slugFromRemoteUrl(remoteUrl: string): string {
 }
 
 function readConfSlugs(dir: string): { readonly shipRepo: string; readonly shipGhRepo: string } {
-  let confText: string;
-  try {
-    confText = NodeFS.readFileSync(NodePath.join(dir, ".tree-guard.conf"), "utf8");
-  } catch {
-    return { shipRepo: "", shipGhRepo: "" };
+  let shipRepo = "";
+  let shipGhRepo = "";
+  for (const file of SHIP_DECLARATION_FILES) {
+    const filePath = NodePath.join(dir, file);
+    try {
+      const st = NodeFS.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      const confText = NodeFS.readFileSync(filePath, "utf8");
+      if (!shipRepo) shipRepo = normalizeRepoSlug(SHIP_REPO_RE.exec(confText)?.[1]);
+      if (!shipGhRepo) shipGhRepo = normalizeRepoSlug(SHIP_GH_REPO_RE.exec(confText)?.[1]);
+      if (shipRepo && shipGhRepo) break;
+    } catch {
+      // try next candidate
+    }
   }
-  return {
-    shipRepo: normalizeRepoSlug(SHIP_REPO_RE.exec(confText)?.[1]),
-    shipGhRepo: normalizeRepoSlug(SHIP_GH_REPO_RE.exec(confText)?.[1]),
-  };
+  return { shipRepo, shipGhRepo };
 }
 
 function resolveQueueRoot(options?: MergePolicyOptions): string {

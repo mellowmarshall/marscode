@@ -46,9 +46,9 @@ describe("ship-queue init", () => {
     const res = await init(sb, ["--worktree-root", wtRoot, "--ci-entry", "./test.sh", repo]);
     expect(res.code).toBe(0);
     expect(res.out).toBe(
-      `wrote .tree-guard.conf\nwrote scripts/ship/ship-steps.sh\ninitialized ship-queue in ${repo} (repo: sample-repo, base: origin/main)\n`,
+      `wrote .ship-queue.conf\nwrote scripts/ship/ship-steps.sh\ninitialized ship-queue in ${repo} (repo: sample-repo, base: origin/main)\n`,
     );
-    const conf = NodeFS.readFileSync(NodePath.join(repo, ".tree-guard.conf"), "utf8");
+    const conf = NodeFS.readFileSync(NodePath.join(repo, ".ship-queue.conf"), "utf8");
     expect(conf).toContain("base_ref=origin/main\n");
     expect(conf).toContain("ship_repo=sample-repo\n");
     expect(conf).toContain("ship_gh_repo=sample-owner/sample-repo\n");
@@ -67,24 +67,24 @@ describe("ship-queue init", () => {
     const args = ["--worktree-root", NodePath.join(sb.tmp, "lanes"), "--base-ref", "origin/main"];
     const dry = await init(sb, [...args, "--dry-run", repo]);
     expect(dry.code).toBe(0);
-    expect(dry.out).toContain(`=== would write ${repo}/.tree-guard.conf ===\n`);
+    expect(dry.out).toContain(`=== would write ${repo}/.ship-queue.conf ===\n`);
     expect(dry.out).toContain(`=== would write ${repo}/scripts/ship/ship-steps.sh ===\n`);
     expect(dry.out).not.toContain("initialized");
-    expect(NodeFS.existsSync(NodePath.join(repo, ".tree-guard.conf"))).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(repo, ".ship-queue.conf"))).toBe(false);
 
     expect((await init(sb, [...args, repo])).code).toBe(0);
-    NodeFS.writeFileSync(NodePath.join(repo, ".tree-guard.conf"), "base_ref=origin/kept\n");
+    NodeFS.writeFileSync(NodePath.join(repo, ".ship-queue.conf"), "base_ref=origin/kept\n");
     const again = await init(sb, [...args, repo]);
-    expect(again.out).toContain("skip  .tree-guard.conf: exists (use --force to overwrite)\n");
+    expect(again.out).toContain("skip  .ship-queue.conf: exists (use --force to overwrite)\n");
     expect(again.out).toContain(
       "skip  scripts/ship/ship-steps.sh: exists (use --force to overwrite)\n",
     );
-    expect(NodeFS.readFileSync(NodePath.join(repo, ".tree-guard.conf"), "utf8")).toBe(
+    expect(NodeFS.readFileSync(NodePath.join(repo, ".ship-queue.conf"), "utf8")).toBe(
       "base_ref=origin/kept\n",
     );
     const forced = await init(sb, [...args, "--force", repo]);
-    expect(forced.out).toContain("wrote .tree-guard.conf\n");
-    expect(NodeFS.readFileSync(NodePath.join(repo, ".tree-guard.conf"), "utf8")).toContain(
+    expect(forced.out).toContain("wrote .ship-queue.conf\n");
+    expect(NodeFS.readFileSync(NodePath.join(repo, ".ship-queue.conf"), "utf8")).toContain(
       "ship_repo=dry-repo\n",
     );
   });
@@ -112,7 +112,7 @@ describe("ship-queue init", () => {
     expect(res.out).toContain(
       `initialized ship-queue in ${repo} (repo: renamed, base: origin/trunk)`,
     );
-    const conf = NodeFS.readFileSync(NodePath.join(repo, ".tree-guard.conf"), "utf8");
+    const conf = NodeFS.readFileSync(NodePath.join(repo, ".ship-queue.conf"), "utf8");
     expect(conf).toContain("ship_gh_repo=sample-owner/other\n");
   });
 
@@ -259,9 +259,22 @@ describe("ship-queue init", () => {
     expect(good.out).toContain(
       `  [OK]   worktree root parent is writable (${lanes} can be created)\n`,
     );
-    expect(good.out).toContain("  [OK]   .tree-guard.conf declaration valid\n");
+    expect(good.out).toContain("  [OK]   .ship-queue.conf declaration valid\n");
     expect(good.out).toContain("  [OK]   scripts/ship/ship-steps.sh executable and syntax valid\n");
     expect(good.out).toMatch(/doctor summary: \d+ passed, 0 failed, \d+ warning\(s\)\n$/);
     expect(good.code).toBe(0);
+
+    // Dangling symlink at .ship-queue.conf: init --force refuses to write through it, and --doctor reports [FAIL] without crashing.
+    const symlinkRepo = sb.seed("sample-owner/symlink-repo");
+    NodeFS.symlinkSync(
+      NodePath.join(sb.tmp, "missing-target"),
+      NodePath.join(symlinkRepo, ".ship-queue.conf"),
+    );
+    const refusedForce = await init(sb, ["--force", "--worktree-root", lanes, symlinkRepo]);
+    expect(refusedForce.code).toBe(1);
+    expect(refusedForce.err).toContain("refusing to write through symlink");
+    const badDoc = await init(sb, ["--doctor", symlinkRepo]);
+    expect(badDoc.code).toBe(1);
+    expect(badDoc.out).toContain("  [FAIL] .ship-queue.conf is not a regular file\n");
   });
 });

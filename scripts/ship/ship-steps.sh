@@ -76,7 +76,7 @@ ci() {
   timed shellcheck shellcheck -x scripts/ship/ship-steps.sh "${shell_files[@]}" || return $?
   # Skip workspace install and check:changed when only ship-queue declaration/step files changed.
   local non_ship
-  non_ship=$(git diff --name-only "$base_ref...HEAD" -- . ':!.tree-guard.conf' ':!scripts/ship/ship-steps.sh') || {
+  non_ship=$(git diff --name-only "$base_ref...HEAD" -- . ':!.ship-queue.conf' ':!.tree-guard.conf' ':!scripts/ship/ship-steps.sh') || {
     echo "marscode ship-steps: cannot diff $base_ref...HEAD" >&2
     return 1
   }

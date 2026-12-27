@@ -89,8 +89,10 @@ function parseCallPattern(spec) {
 }
 
 function readConfLines(root) {
-  const confPath = join(root, ".tree-guard.conf");
-  if (!existsSync(confPath)) return {};
+  const confPath = [".ship-queue.conf", ".tree-guard.conf"]
+    .map((name) => join(root, name))
+    .find((candidate) => existsSync(candidate));
+  if (!confPath) return {};
   const conf = {};
   for (const line of readFileSync(confPath, "utf8").split("\n")) {
     const trimmed = line.trim();

@@ -165,7 +165,7 @@ describe("declaration parsing, validation, and base step-tree extraction", () =>
     expect(confWins.warnings).toEqual([]);
     expect(confWins.ciTools).toEqual(["node", "pnpm"]);
     expect(confWins.ciArch).toEqual(["x86_64"]);
-    expect(confWins.ciSource).toBe(".tree-guard.conf");
+    expect(confWins.ciSource).toBe(".ship-queue.conf");
 
     // When both declare a routing field, .tree-guard.conf wins per field while unmigrated fields fall back.
     const partialFallback = parseShipDeclaration(

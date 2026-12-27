@@ -19,7 +19,7 @@ import {
 } from "@t3tools/hygiene";
 
 import { parseShipDeclaration } from "./declaration.ts";
-import { gitOut } from "./gitQueries.ts";
+import { readShipConfAtCommit } from "./declarationFile.ts";
 import { jobDir, jobEvidenceDir } from "./jobStore.ts";
 import { isPrivateVisibility, readRepoVisibility } from "./repoVisibility.ts";
 import type { CommentHygieneGate, HygieneGate, HygieneVerdict, ProcessRunner } from "./types.ts";
@@ -77,7 +77,7 @@ async function resolveTargetSlug(
   baseSha?: string,
 ): Promise<string> {
   if (!baseSha) return repo;
-  const conf = (await gitOut(run, worktree, ["show", `${baseSha}:.tree-guard.conf`])) ?? "";
+  const conf = (await readShipConfAtCommit(run, worktree, baseSha))?.text ?? "";
   return parseShipDeclaration(conf).ghRepo || repo;
 }
 

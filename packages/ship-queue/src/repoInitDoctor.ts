@@ -3,10 +3,11 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
+import { resolveShipConfInDir } from "./declarationFile.ts";
 import { git, gitOut } from "./gitQueries.ts";
 import { gitNet, originDefault } from "./originHead.ts";
 import { defaultWorktreeRoot, detectCiEntry } from "./repoInitDetect.ts";
-import { SHIP_STEPS, TREE_GUARD } from "./repoInitTemplates.ts";
+import { SHIP_CONF, SHIP_STEPS } from "./repoInitTemplates.ts";
 import type { ProcessRunner } from "./types.ts";
 
 const REQUIRED_KEYS = [
@@ -239,8 +240,21 @@ export async function runInitDoctor(
     } else t.failed("origin is not reachable (ls-remote failed)");
   }
 
-  const confPath = NodePath.join(wt, TREE_GUARD);
-  const conf = NodeFS.existsSync(confPath) ? NodeFS.readFileSync(confPath, "utf8") : null;
+  const confMatch = resolveShipConfInDir(wt);
+  let conf: string | null = null;
+  let confError: string | null = null;
+  if (confMatch.exists) {
+    try {
+      const st = NodeFS.lstatSync(confMatch.path);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        confError = `${confMatch.file} is not a regular file`;
+      } else {
+        conf = NodeFS.readFileSync(confMatch.path, "utf8");
+      }
+    } catch (err) {
+      confError = `${confMatch.file} is not readable (${err instanceof Error ? err.message : String(err)})`;
+    }
+  }
   const base = input.baseRef || confValue(conf, "base_ref") || "origin/main";
   const baseBranch = base.includes("/") ? base.slice(base.indexOf("/") + 1) : base;
   if ((await git(run, wt, ["rev-parse", "--verify", base])).exitCode === 0) {
@@ -271,13 +285,15 @@ export async function runInitDoctor(
   if (playbook) t.pass(`playbook CLI available (${playbook})`);
   else t.info("playbook CLI not found on PATH (playbook checks will run if installed later)");
 
-  if (conf !== null) {
+  if (confError !== null) {
+    t.failed(confError);
+  } else if (conf !== null) {
     const missing = REQUIRED_KEYS.filter(
       (k) => !conf.split("\n").some((l) => l.startsWith(`${k}=`)),
     );
-    for (const k of missing) t.failed(`${TREE_GUARD} missing required key: ${k}`);
-    if (missing.length === 0) t.pass(`${TREE_GUARD} declaration valid`);
-  } else t.info(`${TREE_GUARD} not found (run 'ship-queue init' to scaffold)`);
+    for (const k of missing) t.failed(`${confMatch.file} missing required key: ${k}`);
+    if (missing.length === 0) t.pass(`${confMatch.file} declaration valid`);
+  } else t.info(`${SHIP_CONF} not found (run 'ship-queue init' to scaffold)`);
 
   const steps = NodePath.join(wt, SHIP_STEPS);
   if (NodeFS.existsSync(steps)) {

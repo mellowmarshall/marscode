@@ -14,6 +14,7 @@ import {
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
 import { sanitizeText } from "@t3tools/guard-protocol/protocol";
 import { defaultDeps } from "@t3tools/ship-queue/cli";
+import { SHIP_DECLARATION_FILES } from "@t3tools/guard-protocol/protected-rules";
 import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
 import {
   declaredDeployCommands,
@@ -86,19 +87,28 @@ async function readDeclaredDeployAtCommit(
   readonly fleetTargets?: DeployEnvTargetMap | undefined;
 } | null> {
   if (!primary) return null;
-  const confRes = await run({
-    command: "git",
-    args: ["show", `${sha}:.tree-guard.conf`],
-    cwd: primary,
-  });
-  if (confRes.exitCode !== 0 || !confRes.stdout.trim()) return null;
+  let confText = "";
+  let confFile = SHIP_DECLARATION_FILES[0]!;
+  for (const file of SHIP_DECLARATION_FILES) {
+    const confRes = await run({
+      command: "git",
+      args: ["show", `${sha}:${file}`],
+      cwd: primary,
+    });
+    if (confRes.exitCode === 0 && confRes.stdout.trim()) {
+      confText = confRes.stdout;
+      confFile = file;
+      break;
+    }
+  }
+  if (!confText) return null;
   const pbRes = await run({
     command: "git",
     args: ["show", `${sha}:playbook.json`],
     cwd: primary,
   });
   const playbookText = pbRes.exitCode === 0 ? pbRes.stdout : "";
-  const decl = parseShipDeclaration(confRes.stdout, playbookText, ".tree-guard.conf");
+  const decl = parseShipDeclaration(confText, playbookText, confFile);
   const targets = declaredDeployTargets(decl);
   if (!hasAnyDeployTarget(targets)) return null;
   const commands = declaredDeployCommands(decl);

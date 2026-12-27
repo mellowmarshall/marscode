@@ -2,9 +2,9 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
+import { SHIP_DECLARATION_FILES } from "@t3tools/guard-protocol/protected-rules";
 import type { HostGuardsConfig } from "./hostConfig.ts";
 
-const TREE_GUARD_CONF = ".tree-guard.conf";
 export const FALLBACK_BASES: ReadonlyArray<string> = ["main", "master"];
 
 const GIT_LOCATION_ENV: ReadonlyArray<string> = [
@@ -296,10 +296,13 @@ export function inspectRepo(
     if (!declarationLoaded) {
       declarationLoaded = true;
       if (originHead) {
-        const refSpec = `refs/remotes/origin/${originHead}:${TREE_GUARD_CONF}`;
-        const raw = runHardenedGit(top, ["show", "--end-of-options", refSpec], config, callerEnv);
-        if (raw && raw.trim().length > 0) {
-          declarationText = raw;
+        for (const file of SHIP_DECLARATION_FILES) {
+          const refSpec = `refs/remotes/origin/${originHead}:${file}`;
+          const raw = runHardenedGit(top, ["show", "--end-of-options", refSpec], config, callerEnv);
+          if (raw && raw.trim().length > 0) {
+            declarationText = raw;
+            break;
+          }
         }
       }
     }

@@ -42,10 +42,12 @@ export function findRepoRoot(cwd: string): string | null {
   return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : null;
 }
 
-export const TREE_GUARD = ".tree-guard.conf";
+export const SHIP_QUEUE_CONF = ".ship-queue.conf";
+export const LEGACY_TREE_GUARD_CONF = ".tree-guard.conf";
+export const SHIP_CONF_FILES: ReadonlyArray<string> = [SHIP_QUEUE_CONF, LEGACY_TREE_GUARD_CONF];
 
-/** `key=value` lines of a .tree-guard.conf text; a repeated key keeps its last value. */
-export function parseTreeGuardConf(text: string): Map<string, string> {
+/** `key=value` lines of a ship declaration conf text; a repeated key keeps its last value. */
+export function parseShipConf(text: string): Map<string, string> {
   const conf = new Map<string, string>();
   for (const raw of text.split("\n")) {
     const line = raw.trim();
@@ -56,13 +58,16 @@ export function parseTreeGuardConf(text: string): Map<string, string> {
   return conf;
 }
 
-/** `key=value` lines of the repo's .tree-guard.conf. */
-export function readTreeGuardConf(repoRoot: string): Map<string, string> {
-  try {
-    return parseTreeGuardConf(NodeFS.readFileSync(NodePath.join(repoRoot, TREE_GUARD), "utf8"));
-  } catch {
-    return new Map();
+/** `key=value` lines of the repo's `.ship-queue.conf` (falling back to `.tree-guard.conf`). */
+export function readShipConf(repoRoot: string): Map<string, string> {
+  for (const file of SHIP_CONF_FILES) {
+    try {
+      return parseShipConf(NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"));
+    } catch {
+      // try next candidate
+    }
   }
+  return new Map();
 }
 
 export function readDeclaration(repoRoot: string): Json {
@@ -86,12 +91,10 @@ export function declaredContracts(repoRoot: string): Partial<Record<ContractName
   return out;
 }
 
-/** The surface file the repo declares: playbook.json first, then .tree-guard.conf. */
+/** The surface file the repo declares: playbook.json first, then .ship-queue.conf / .tree-guard.conf. */
 export function declaredSurface(repoRoot: string): string | null {
   return (
-    declaredContracts(repoRoot).surface ??
-    readTreeGuardConf(repoRoot).get("surface_contract") ??
-    null
+    declaredContracts(repoRoot).surface ?? readShipConf(repoRoot).get("surface_contract") ?? null
   );
 }
 

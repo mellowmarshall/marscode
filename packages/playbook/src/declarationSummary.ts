@@ -5,6 +5,7 @@
  * status (enforced, waived by the owner, or not declared).
  */
 import * as NodeFS from "node:fs";
+import { SHIP_DECLARATION_FILES } from "@t3tools/guard-protocol/protected-rules";
 import * as NodePath from "node:path";
 
 import { matchesWaiverRepo, type NormalizedWaiver } from "./bypass.ts";
@@ -105,8 +106,14 @@ function readPlaybookMdSections(repoReal: string) {
 }
 
 function inferRepoSlug(repoReal: string): string {
-  const conf = parseConf(safeReadUtf8(NodePath.join(repoReal, ".tree-guard.conf")) ?? "");
-  return conf.ship_repo?.[0]?.split(/\s+/)[0] || NodePath.basename(repoReal);
+  for (const file of SHIP_DECLARATION_FILES) {
+    const raw = safeReadUtf8(NodePath.join(repoReal, file));
+    if (raw !== null) {
+      const conf = parseConf(raw);
+      return conf.ship_repo?.[0]?.split(/\s+/)[0] || NodePath.basename(repoReal);
+    }
+  }
+  return NodePath.basename(repoReal);
 }
 
 export function readPlaybookDeclaration(

@@ -7,7 +7,7 @@ export {
   findContractPath,
   findRepoRoot,
   generateCommand,
-  readTreeGuardConf,
+  readShipConf,
   type ContractName,
 } from "./surfaceLocate.ts";
 export {

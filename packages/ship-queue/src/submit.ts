@@ -16,6 +16,7 @@ import {
   writeRegistration,
 } from "./jobStore.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { readShipConfAtCommit } from "./declarationFile.ts";
 import {
   currentBranch,
   gitOut,
@@ -303,10 +304,10 @@ async function baseDeclaration(
   worktree: string,
   baseSha: string,
 ): Promise<ShipDeclaration | null> {
-  const conf = await gitOut(deps.run, worktree, ["show", `${baseSha}:.tree-guard.conf`]);
+  const conf = await readShipConfAtCommit(deps.run, worktree, baseSha);
   if (conf === null) return null;
   const playbook = (await gitOut(deps.run, worktree, ["show", `${baseSha}:playbook.json`])) ?? "";
-  return parseShipDeclaration(conf, playbook, ".tree-guard.conf");
+  return parseShipDeclaration(conf.text, playbook, conf.file);
 }
 
 export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promise<SubmitResult> {

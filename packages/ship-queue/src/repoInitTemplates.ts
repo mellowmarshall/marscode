@@ -1,20 +1,20 @@
 /**
- * What `ship-queue init` writes where missing: `.tree-guard.conf` and `scripts/ship/ship-steps.sh`.
+ * What `ship-queue init` writes where missing: `.ship-queue.conf` and `scripts/ship/ship-steps.sh`.
  * The steps read every fact from the queue's environment; merge exits 75 when the base moved and
  * 76 when GitHub failed transiently (it asks whether the PR merged first).
  */
 export const SHIP_STEPS = "scripts/ship/ship-steps.sh";
-export const TREE_GUARD = ".tree-guard.conf";
+export const SHIP_CONF = ".ship-queue.conf";
 
-export interface TreeGuardInput {
+export interface ShipConfInput {
   readonly name: string;
   readonly slug: string;
   readonly base: string;
   readonly worktreeRoot: string;
 }
 
-/** The scaffolded `.tree-guard.conf`; it ends with a newline. */
-export function treeGuardTemplate(input: TreeGuardInput): string {
+/** The scaffolded `.ship-queue.conf`; it ends with a newline. */
+export function shipConfTemplate(input: ShipConfInput): string {
   return [
     '# Ship declaration for the host ship queue. Keys: the MarsCode README, "Ship queue".',
     `base_ref=${input.base}`,
@@ -69,7 +69,7 @@ export function shipStepsTemplate(name: string, ciEntry: string): string {
   const ci = ciBody(ciEntry);
   return `#!/usr/bin/env bash
 # ${name}'s steps for the host ship queue. Written by \`ship-queue init\`; the repo
-# owns this file now. .tree-guard.conf names each step, and the queue runs the
+# owns this file now. .ship-queue.conf names each step, and the queue runs the
 # base branch's committed copy, so a branch cannot change how it ships.
 #
 #   ship-steps.sh body BODYFILE   refuse a body with no Closes #N, and a

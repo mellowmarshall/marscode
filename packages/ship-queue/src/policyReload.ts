@@ -11,6 +11,7 @@ import {
 } from "./ciHosts.ts";
 import { applyToolCatalog } from "./ciHostsCatalog.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { resolveShipConfInDir } from "./declarationFile.ts";
 import { validatePinsSpec, type PinsSpec } from "./pins.ts";
 
 export const MAX_POLICY_FILE_BYTES = 2 * 1024 * 1024;
@@ -226,13 +227,14 @@ export function readFileWithFingerprint(
 
 function buildRepoDeclaration(
   confPath: string,
+  confFile: string,
   playbookPath: string,
   conf: BoundedFileRead,
   playbook: BoundedFileRead,
 ): RepoDeclarationLoad {
-  const parsed = parseShipDeclaration(conf.text ?? "", playbook.text ?? "", ".tree-guard.conf");
+  const parsed = parseShipDeclaration(conf.text ?? "", playbook.text ?? "", confFile);
   const extraWarnings: string[] = [];
-  if (conf.error) extraWarnings.push(`WARNING: .tree-guard.conf ignored: ${conf.error}`);
+  if (conf.error) extraWarnings.push(`WARNING: ${confFile} ignored: ${conf.error}`);
   if (playbook.error) extraWarnings.push(`WARNING: playbook.json ignored: ${playbook.error}`);
   const declaration: ShipDeclaration =
     extraWarnings.length > 0
@@ -247,17 +249,17 @@ function buildRepoDeclaration(
   };
 }
 
-/** Reads `.tree-guard.conf` and optional `playbook.json` fresh from `repoDir` with symlink containment and size bounds. */
+/** Reads `.ship-queue.conf` (or legacy `.tree-guard.conf`) and optional `playbook.json` fresh from `repoDir` with symlink containment and size bounds. */
 export function loadRepoDeclarationFromDir(
   repoDir: string,
   options?: { readonly maxBytes?: number | undefined },
 ): RepoDeclarationLoad {
-  const confCandidate = NodePath.join(repoDir, ".tree-guard.conf");
+  const confMatch = resolveShipConfInDir(repoDir);
   const playbookCandidate = NodePath.join(repoDir, "playbook.json");
   const readOpts = { containWithinDir: repoDir, maxBytes: options?.maxBytes };
-  const conf = readFileWithFingerprint(confCandidate, readOpts);
+  const conf = readFileWithFingerprint(confMatch.path, readOpts);
   const playbook = readFileWithFingerprint(playbookCandidate, readOpts);
-  return buildRepoDeclaration(confCandidate, playbookCandidate, conf, playbook);
+  return buildRepoDeclaration(confMatch.path, confMatch.file, playbookCandidate, conf, playbook);
 }
 
 /**
@@ -351,10 +353,10 @@ export function createDeclarationReloader(
 
   return {
     reload(): DeclarationReloadResult {
-      const confPath = NodePath.join(repoDir, ".tree-guard.conf");
+      const confMatch = resolveShipConfInDir(repoDir);
       const playbookPath = NodePath.join(repoDir, "playbook.json");
       const readOpts = { containWithinDir: repoDir, maxBytes: options?.maxBytes };
-      const conf = readFileWithFingerprint(confPath, readOpts);
+      const conf = readFileWithFingerprint(confMatch.path, readOpts);
       const playbook = readFileWithFingerprint(playbookPath, readOpts);
       if (
         prevResult &&
@@ -366,7 +368,13 @@ export function createDeclarationReloader(
       generation += 1;
       prevConf = conf.fingerprint;
       prevPlaybook = playbook.fingerprint;
-      const loaded = buildRepoDeclaration(confPath, playbookPath, conf, playbook);
+      const loaded = buildRepoDeclaration(
+        confMatch.path,
+        confMatch.file,
+        playbookPath,
+        conf,
+        playbook,
+      );
       prevResult = { ...loaded, generation };
       return { ...prevResult, changed: true };
     },

@@ -3,10 +3,18 @@
  * is reviewed): routes, SQL-holding files, UI, declarations, new modules, CI and check files.
  */
 import { contractsOf, parseDeclarationText } from "./declaration.ts";
-import { diffText, parseConf, showFile, showFiles, type ChangedFile } from "./git.ts";
+import {
+  diffText,
+  parseConf,
+  readShipConfText,
+  showFile,
+  showFiles,
+  type ChangedFile,
+} from "./git.ts";
 import { isRecord } from "./strictJson.ts";
 
 export const DECLARATION_PATTERNS = [
+  ".ship-queue.conf",
   ".tree-guard.conf",
   "playbook.json",
   "fleet-shape.json",
@@ -115,7 +123,13 @@ const CI_CHECK_PREFIXES = [
   ".githooks/",
   ".github/workflows/",
 ];
-const CI_CHECK_EXACT = new Set(["playbook.json", ".tree-guard.conf", "ci-local.sh", "ci_local.sh"]);
+const CI_CHECK_EXACT = new Set([
+  "playbook.json",
+  ".ship-queue.conf",
+  ".tree-guard.conf",
+  "ci-local.sh",
+  "ci_local.sh",
+]);
 const CMD_FILE_RE =
   /["']?(?:\.\/)?([A-Za-z0-9_][A-Za-z0-9_./-]*(?:\/[A-Za-z0-9_./-]+|\.(?:sh|bash|py|mjs|js|cjs|ts|json)))\b/g;
 
@@ -261,7 +275,7 @@ function commandPaths(cmd: unknown): ReadonlyArray<string> {
 
 function declaredCheckFiles(root: string, ref: string): Set<string> {
   const out = new Set(CI_CHECK_EXACT);
-  for (const values of Object.values(parseConf(showFile(root, ref, ".tree-guard.conf") ?? ""))) {
+  for (const values of Object.values(parseConf(readShipConfText(root, ref)?.text ?? ""))) {
     for (const v of values)
       for (const part of v.split(",")) commandPaths(part).forEach((p) => out.add(p));
   }

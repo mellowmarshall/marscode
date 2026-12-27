@@ -386,7 +386,10 @@ describe("@t3tools/guard-protocol", () => {
     expect(classifyProtectedPath("osv-scanner.toml")?.gateId).toBe("allowlist");
     expect(classifyProtectedPath("apps/api/osv-scanner.toml")?.gateId).toBe("allowlist");
     expect(classifyProtectedPath(".osv-scanner.toml")?.gateId).toBe("allowlist");
+    expect(classifyProtectedPath(".ship-queue.conf")?.gateId).toBe("ship-declaration");
+    expect(classifyProtectedPath(".ship-queue.conf/dummy")?.gateId).toBe("ship-declaration");
     expect(classifyProtectedPath(".tree-guard.conf")?.gateId).toBe("ship-declaration");
+    expect(classifyProtectedPath(".tree-guard.conf/dummy")?.gateId).toBe("ship-declaration");
     expect(classifyProtectedPath("scripts/ship/ship-steps.sh")?.gateId).toBe("ship-declaration");
     expect(classifyProtectedPath("packages/host-guards/src/cloudCliGuard.ts")?.gateId).toBe(
       "host-guards",

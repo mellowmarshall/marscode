@@ -1,3 +1,10 @@
+export const SHIP_DECLARATION_FILE = ".ship-queue.conf";
+export const LEGACY_SHIP_DECLARATION_FILE = ".tree-guard.conf";
+export const SHIP_DECLARATION_FILES: ReadonlyArray<string> = [
+  SHIP_DECLARATION_FILE,
+  LEGACY_SHIP_DECLARATION_FILE,
+];
+
 export interface ProtectedRule {
   readonly test: (relPath: string) => boolean;
   readonly gateId: string;
@@ -44,7 +51,12 @@ export const PROTECTED_RULES: ReadonlyArray<ProtectedRule> = [
     reason: "host-guards policy modified",
   },
   {
-    test: (p) => p === ".tree-guard.conf" || p.startsWith("scripts/ship/"),
+    test: (p) =>
+      p === SHIP_DECLARATION_FILE ||
+      p.startsWith(`${SHIP_DECLARATION_FILE}/`) ||
+      p === LEGACY_SHIP_DECLARATION_FILE ||
+      p.startsWith(`${LEGACY_SHIP_DECLARATION_FILE}/`) ||
+      p.startsWith("scripts/ship/"),
     gateId: "ship-declaration",
     reason: "ship-queue declaration or step script modified",
   },
@@ -59,7 +71,8 @@ export const UNTRACKED_PROTECTED_FIXED_PATHS: ReadonlyArray<string> = [
   "host-guards",
   "packages/host-guards",
   ".github/workflows",
-  ".tree-guard.conf",
+  SHIP_DECLARATION_FILE,
+  LEGACY_SHIP_DECLARATION_FILE,
   "scripts/ship",
   "playbook/PLAYBOOK.md",
   "packages/playbook/PLAYBOOK.md",

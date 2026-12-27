@@ -6,9 +6,8 @@
  */
 import * as NodePath from "node:path";
 
-import { parseConf, resolveCommit, showFile } from "./git.ts";
+import { parseConf, readShipConfText, resolveCommit, showFile } from "./git.ts";
 
-const TREE_GUARD = ".tree-guard.conf";
 const SHELL = [".sh", ".bash"] as const;
 // A .sh/.bash path, after an optional $VAR/, ${VAR...}/ or $(...)/ prefix.
 const PATH = String.raw`["']?(?:\$[A-Za-z_][A-Za-z0-9_]*/|\$\{[^}]*\}/|\$\([^)]*\)/)?([A-Za-z0-9_.][A-Za-z0-9_./-]*\.(?:sh|bash))\b`;
@@ -104,5 +103,6 @@ export function ciFiles(root: string, rev: string): string[] {
     if (!cache.has(path)) cache.set(path, showFile(root, sha, path));
     return cache.get(path) ?? null;
   };
-  return [...reached(declared(show(TREE_GUARD)), show)].sort();
+  const conf = readShipConfText(root, sha);
+  return [...reached(declared(conf?.text ?? null), show)].sort();
 }

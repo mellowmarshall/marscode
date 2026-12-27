@@ -1,8 +1,6 @@
-import { parseConf, readWorktreeFile } from "./git.ts";
+import { parseConf, readWorktreeFile, readWorktreeShipConf } from "./git.ts";
 import { failed, type CheckResult } from "./result.ts";
 import { isRecord } from "./strictJson.ts";
-
-const TREE_GUARD = ".tree-guard.conf";
 
 const HOSTED_CLOUD_PROVIDERS = new Set([
   "fly",
@@ -93,8 +91,9 @@ export function checkShipDeployDeclaration(
   root: string,
   fleetSettings: Readonly<Record<string, unknown>>,
 ): CheckResult | null {
-  const confText = readWorktreeFile(root, TREE_GUARD);
-  if (confText === null) return null;
+  const confRead = readWorktreeShipConf(root);
+  if (confRead === null) return null;
+  const confText = confRead.text;
 
   const shapeFile = fleetShapeRelPath(fleetSettings);
   const shapeText = readWorktreeFile(root, shapeFile);
@@ -112,15 +111,15 @@ export function checkShipDeployDeclaration(
       : `${uncovered.slice(0, 4).join(", ")} (+${uncovered.length - 4} more)`;
   return failed(
     "ship-deploy",
-    `live hosted app(s) (${preview}) in ${shapeFile} have no ship_deploy* declaration in ${TREE_GUARD}`,
+    `live hosted app(s) (${preview}) in ${shapeFile} have no ship_deploy* declaration in ${confRead.file}`,
     {
-      files: [TREE_GUARD, shapeFile],
+      files: [confRead.file, shapeFile],
       errors: uncovered.map(
         (app) =>
-          `${app}: declared as a live hosted app in ${shapeFile} without ship_deploy* in ${TREE_GUARD}`,
+          `${app}: declared as a live hosted app in ${shapeFile} without ship_deploy* in ${confRead.file}`,
       ),
       fix:
-        `declare ship_deploy, ship_deploy_test, or ship_deploy_prod in ${TREE_GUARD}, ` +
+        `declare ship_deploy, ship_deploy_test, or ship_deploy_prod in ${confRead.file}, ` +
         `or add a scoped contracts.fleet.exceptions entry with subject "ship-deploy:<app>" (or "ship-deploy:*") in playbook.json`,
     },
   );

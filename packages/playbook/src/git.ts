@@ -4,7 +4,28 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-const TREE_GUARD = ".tree-guard.conf";
+import { SHIP_DECLARATION_FILES } from "@t3tools/guard-protocol/protected-rules";
+
+export function readShipConfText(
+  root: string,
+  rev: string,
+): { readonly file: string; readonly text: string } | null {
+  for (const file of SHIP_DECLARATION_FILES) {
+    const text = showFile(root, rev, file);
+    if (text !== null) return { file, text };
+  }
+  return null;
+}
+
+export function readWorktreeShipConf(
+  root: string,
+): { readonly file: string; readonly text: string } | null {
+  for (const file of SHIP_DECLARATION_FILES) {
+    const text = readWorktreeFile(root, file);
+    if (text !== null) return { file, text };
+  }
+  return null;
+}
 
 const MAX_GIT_BUFFER = 64 * 1024 * 1024;
 
@@ -255,7 +276,8 @@ export function gateBase(root: string, env: NodeJS.ProcessEnv = process.env): Ga
       problem: "no base: origin/HEAD is not set (git remote set-head origin --auto)",
     };
   }
-  const declared = parseConf(showFile(root, start, TREE_GUARD) ?? "").base_ref;
+  const conf = readShipConfText(root, start);
+  const declared = parseConf(conf?.text ?? "").base_ref;
   const name = declared?.at(-1) ?? start;
   const sha = resolveCommit(root, name);
   return sha
@@ -263,7 +285,7 @@ export function gateBase(root: string, env: NodeJS.ProcessEnv = process.env): Ga
     : {
         sha: null,
         name,
-        problem: `base_ref ${name} (from ${start}:${TREE_GUARD}) does not resolve`,
+        problem: `base_ref ${name} (from ${start}:${conf?.file ?? SHIP_DECLARATION_FILES[0]}) does not resolve`,
       };
 }
 

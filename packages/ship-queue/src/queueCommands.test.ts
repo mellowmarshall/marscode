@@ -120,6 +120,88 @@ describe("the CI turn by hand", () => {
     });
     expect(busy.code).toBe(0);
   });
+
+  it("ci-busy validates flags/PIDs, supports --take/--pid/--repo, and rejects bare SHIP_QUEUE_CI=1 spoofing", async () => {
+    const fx = makeFixture();
+    const slug = "acme-fixture/sample-repo";
+    const run = liveProcess();
+    const taken = await cli(fx, ["ci-busy", "--take", "--pid", String(run.pid), "--repo", slug]);
+    expect(taken.code).toBe(1);
+    const other = liveProcess();
+    const blocked = await cli(fx, [
+      "ci-busy",
+      "--take",
+      "--pid",
+      String(other.pid),
+      "--repo",
+      slug,
+    ]);
+    expect(blocked.code).toBe(0);
+    expect(blocked.out).toContain(`pid ${run.pid}`);
+    const spoofed = await cli(
+      fx,
+      ["ci-busy", "--take", "--pid", String(other.pid), "--repo", slug],
+      { SHIP_QUEUE_CI: "1" },
+    );
+    expect(spoofed.code).toBe(0);
+    expect(spoofed.out).toContain(`pid ${run.pid}`);
+    expect((await cli(fx, ["ci-busy", "--take", "--pid="])).code).toBe(64);
+    expect((await cli(fx, ["ci-busy", "--repo="])).code).toBe(64);
+    expect(
+      (await cli(fx, ["ci-busy", "--take", "--pid", `${other.pid}foo`, "--repo", slug])).code,
+    ).toBe(2);
+    const envFallback = await cli(fx, ["ci-busy", "--pid", String(other.pid)], {
+      TREE_GUARD_RUN_REPO: slug,
+    });
+    expect(envFallback.code).toBe(0);
+    expect(envFallback.out).toContain(`pid ${run.pid}`);
+  });
+
+  it("ci-turn is re-entrant for an ancestor lock holder, rejects SHIP_QUEUE_CI=1 spoofing, and preserves signal exit codes", async () => {
+    const fx = makeFixture();
+    const slug = "acme-fixture/sample-repo";
+    const marker1 = NodePath.join(fx.tmp, "reentrant-ancestor");
+    const marker2 = NodePath.join(fx.tmp, "spoofed-ci");
+
+    const selfTicks = processStartTicks(process.pid);
+    claimLock(repoLockPath(fx.root, slug), { pid: process.pid, startTicks: selfTicks }, () => true);
+    const nested = await cli(fx, [
+      "ci-turn",
+      "--repo",
+      slug,
+      "nested",
+      "--",
+      "bash",
+      "-c",
+      `touch ${marker1}`,
+    ]);
+    expect(nested.code).toBe(0);
+    expect(NodeFS.existsSync(marker1)).toBe(true);
+    expect(NodeFS.existsSync(repoLockPath(fx.root, slug))).toBe(true);
+
+    const killed = await cli(fx, [
+      "ci-turn",
+      "--repo",
+      slug,
+      "sigterm",
+      "--",
+      "bash",
+      "-c",
+      "kill -TERM $$",
+    ]);
+    expect(killed.code).toBe(128 + NodeOS.constants.signals.SIGTERM);
+
+    const foreign = liveProcess();
+    NodeFS.rmSync(repoLockPath(fx.root, slug), { force: true });
+    claimLock(repoLockPath(fx.root, slug), foreign, () => true);
+    const spoofed = await cli(
+      fx,
+      ["ci-turn", "--repo", slug, "ci", "--", "bash", "-c", `touch ${marker2}`],
+      { SHIP_QUEUE_CI: "1" },
+    );
+    expect(spoofed.code).toBe(1);
+    expect(NodeFS.existsSync(marker2)).toBe(false);
+  });
 });
 
 describe("deploy", () => {

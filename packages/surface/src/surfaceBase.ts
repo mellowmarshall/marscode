@@ -6,7 +6,7 @@
  */
 import * as NodeChildProcess from "node:child_process";
 
-import { parseTreeGuardConf, TREE_GUARD } from "./surfaceLocate.ts";
+import { parseShipConf, SHIP_CONF_FILES, SHIP_QUEUE_CONF } from "./surfaceLocate.ts";
 
 export interface GateBase {
   readonly sha: string | null;
@@ -82,15 +82,24 @@ export function gateBase(
       problem: "no base: origin/HEAD is not set (git remote set-head origin --auto)",
     };
   }
-  const conf = showFile(root, start, TREE_GUARD);
-  if (!conf.ok) return { sha: null, name: start, problem: conf.problem };
-  const name = parseTreeGuardConf(conf.text).get("base_ref") ?? start;
+  let confText = "";
+  let confFile = SHIP_QUEUE_CONF;
+  for (const file of SHIP_CONF_FILES) {
+    const conf = showFile(root, start, file);
+    if (!conf.ok) return { sha: null, name: start, problem: conf.problem };
+    if (conf.text) {
+      confText = conf.text;
+      confFile = file;
+      break;
+    }
+  }
+  const name = parseShipConf(confText).get("base_ref") ?? start;
   const sha = resolveCommit(root, name);
   return sha
     ? { sha, name, problem: null }
     : {
         sha: null,
         name,
-        problem: `base_ref ${name} (from ${start}:${TREE_GUARD}) does not resolve`,
+        problem: `base_ref ${name} (from ${start}:${confFile}) does not resolve`,
       };
 }

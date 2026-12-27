@@ -3,11 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { contractsOf, type DeclarationData } from "./declaration.ts";
-import { git, parseConf, readWorktreeFile } from "./git.ts";
+import { git, parseConf, readWorktreeFile, readWorktreeShipConf } from "./git.ts";
 import { failed, type CheckResult } from "./result.ts";
 import { isRecord } from "./strictJson.ts";
 
-const TREE_GUARD = ".tree-guard.conf";
 const SKIP_SCAN_DIRS = new Set([
   ".git",
   "node_modules",
@@ -234,13 +233,13 @@ function checkSccacheReferences(
     files.add("playbook.json");
     errors.push('playbook.json: remove retired "sccache" from declared tools');
   }
-  const confText = readWorktreeFile(root, TREE_GUARD);
-  if (confText !== null) {
-    const conf = parseConf(confText);
+  const confRead = readWorktreeShipConf(root);
+  if (confRead !== null) {
+    const conf = parseConf(confRead.text);
     const ciTools = conf.ship_ci_tool ?? [];
     if (ciTools.some((entry) => entry.trim().split(/\s+/).includes("sccache"))) {
-      files.add(TREE_GUARD);
-      errors.push(`${TREE_GUARD}: remove retired "sccache" from ship_ci_tool`);
+      files.add(confRead.file);
+      errors.push(`${confRead.file}: remove retired "sccache" from ship_ci_tool`);
     }
   }
   const scriptsRoot = NodePath.join(root, "scripts");

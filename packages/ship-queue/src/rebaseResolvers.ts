@@ -1,5 +1,6 @@
 import { gitOut } from "./gitQueries.ts";
 import { parseShipDeclaration } from "./declaration.ts";
+import { readShipConfAtCommit } from "./declarationFile.ts";
 import type { RebaseResolver } from "./rebaseEngine.ts";
 import { prepareStepTree, removeStepTree } from "./shipSteps.ts";
 import { runLocalStep } from "./stepRunner.ts";
@@ -23,10 +24,10 @@ export function resolverFor(resolvers: ReadonlyArray<string>, path: string): str
  */
 export function declaredRebaseResolver(deps: ShipQueueDeps, job: JobRecord): RebaseResolver {
   return async ({ conflicts, onto, mergeBase }) => {
-    const conf = await gitOut(deps.run, job.primary, ["show", `${onto}:.tree-guard.conf`]);
+    const conf = await readShipConfAtCommit(deps.run, job.primary, onto);
     if (conf === null) return { ok: false, detail: "no declaration at the base" };
     const playbook = (await gitOut(deps.run, job.primary, ["show", `${onto}:playbook.json`])) ?? "";
-    const decl = parseShipDeclaration(conf, playbook, ".tree-guard.conf");
+    const decl = parseShipDeclaration(conf.text, playbook, conf.file);
     const plan = conflicts.map((path) => ({ path, cmd: resolverFor(decl.resolvers, path) }));
     const outside = plan.filter((p) => !p.cmd).map((p) => p.path);
     if (outside.length > 0) {
