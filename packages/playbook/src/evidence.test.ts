@@ -586,15 +586,17 @@ describe("playbook-evidence/v1 validation", () => {
         selectedSuites: ["unit"],
       },
     });
-    // With numeric parallel=2 and SHIP_QUEUE_CI_WORKERS=4, physical bound uses 4 (2000/4=500ms <= 600ms).
-    const scaledNumeric = validateSectionEvidence({
+    // Explicit numeric parallel=2 keeps its declared physical bound (2000/2=1000ms > 600ms) even
+    // when SHIP_QUEUE_CI_WORKERS=4 is present; repos opt in by declaring ci.parallel: "auto".
+    const strictNumeric = validateSectionEvidence({
       root: repo.root,
       section: "ci",
       settings: adaptiveCiSettings({ parallel: 2 }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
       env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_WORKERS: "4" },
     });
-    expect(scaledNumeric.status).toBe("PASS");
+    expect(strictNumeric.status).toBe("FAIL");
+    expect(strictNumeric.errors[0]).toContain("physical lower bound 1000ms for parallel=2");
 
     // When ci.parallel is undeclared, SHIP_QUEUE_CI_CORES/WORKERS must NOT widen the physical bound beyond 1.
     const undeclaredParallel = validateSectionEvidence({
@@ -607,13 +609,14 @@ describe("playbook-evidence/v1 validation", () => {
     expect(undeclaredParallel.status).toBe("FAIL");
     expect(undeclaredParallel.errors[0]).toContain("physical lower bound 2000ms for parallel=1");
 
-    // With ci.parallel: "auto" and SHIP_QUEUE_CI_WORKERS=4, passes at 600ms and still rejects forged 400ms (< 500ms).
+    // With ci.parallel: "auto" and SHIP_QUEUE_CI_WORKERS=4, passes at 600ms and still rejects forged
+    // 499ms (< ceil(2495/4)=624ms) even if SHIP_QUEUE_CI_CORES is larger (e.g. 18).
     const autoPass = validateSectionEvidence({
       root: repo.root,
       section: "ci",
       settings: adaptiveCiSettings({ parallel: "auto" }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
-      env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_WORKERS: "4" },
+      env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_WORKERS: "4", SHIP_QUEUE_CI_CORES: "18" },
     });
     expect(autoPass.status).toBe("PASS");
 
@@ -638,10 +641,10 @@ describe("playbook-evidence/v1 validation", () => {
       section: "ci",
       settings: adaptiveCiSettings({ parallel: "auto" }),
       evidenceDir: DEFAULT_EVIDENCE_DIR,
-      env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_WORKERS: "4" },
+      env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_WORKERS: "4", SHIP_QUEUE_CI_CORES: "18" },
     });
     expect(autoForged.status).toBe("FAIL");
-    expect(autoForged.errors[0]).toContain("physical lower bound");
+    expect(autoForged.errors[0]).toContain("physical lower bound 624ms for parallel=4");
 
     // Duplicate check names in checks[] fail validation.
     writeEvidence(repo, "tools", {

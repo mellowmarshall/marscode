@@ -42,7 +42,7 @@
           "minimum": 1,
           "maximum": 64,
           "pattern": "^auto$",
-          "description": "Declared CI worker concurrency: an integer (1..64) or \"auto\" to use ship-queue's load-aware adaptive worker budget (SHIP_QUEUE_CI_WORKERS / SHIP_QUEUE_CI_CORES)."
+          "description": "Declared CI worker concurrency: an integer (1..64) or \"auto\" to use ship-queue's load-aware adaptive worker budget (SHIP_QUEUE_CI_WORKERS)."
         },
         "select": {
           "type": ["string", "object"],

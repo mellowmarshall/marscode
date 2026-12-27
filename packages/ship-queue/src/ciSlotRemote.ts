@@ -89,7 +89,7 @@ enforce_slot_cap() {
   fi
 }
 enforce_host_budget() {
-  total_kb=$(du -sk "$slots_root"/* 2>/dev/null | awk '{s+=$1} END{print s+0}')
+  total_kb=$(du -sk "$slots_root"/*/target 2>/dev/null | awk '{s+=$1} END{print s+0}')
   if [ "\${total_kb:-0}" -gt "$budget_kb" ]; then
     evict_cand() {
       cand="$1"

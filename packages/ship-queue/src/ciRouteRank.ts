@@ -1,4 +1,4 @@
-import type { CiHostEntry } from "./ciHosts.ts";
+import { DEFAULT_HOST_PREFERENCE_WEIGHT, normalizeCiHostWeight } from "./ciHostPreferences.ts";
 
 export interface RouteCandidateInput {
   readonly name: string;
@@ -7,46 +7,31 @@ export interface RouteCandidateInput {
   readonly cores: number;
   readonly active: number;
   readonly limit: number;
-  /** Host single-thread speed factor from `ci-hosts.json` (defaults to 1). */
-  readonly ipcFactor?: number | undefined;
+  /** MarsCode Load Balancing host preference weight (`100` Prefer, `50` Normal, `25` Less often, `0`->`1` Manual). */
+  readonly weight?: number | undefined;
 }
 
 export interface RankedRouteCandidate {
   readonly c: RouteCandidateInput;
-  readonly ipcMilli: number;
+  readonly weight: number;
   readonly rank: number;
   readonly seq: number;
   readonly idx: number;
 }
 
-/** Converts a valid `ipc_factor` in [0.1, 10] to integer milli-IPC (default 1000) for exact ranking. */
-export function normalizeIpcMilli(ipcFactor: number | undefined): number {
-  if (
-    typeof ipcFactor !== "number" ||
-    !Number.isFinite(ipcFactor) ||
-    ipcFactor < 0.1 ||
-    ipcFactor > 10
-  ) {
-    return 1000;
-  }
-  return Math.max(100, Math.min(10_000, Math.round(ipcFactor * 1000)));
-}
-
-export function buildHostIpcMap(
-  hosts: ReadonlyArray<Pick<CiHostEntry, "name" | "ipc_factor">>,
-): ReadonlyMap<string, number> {
-  const map = new Map<string, number>();
-  for (const h of hosts) {
-    if (h.ipc_factor !== undefined) {
-      map.set(h.name, normalizeIpcMilli(h.ipc_factor));
-    }
-  }
-  return map;
+export function resolveCandidateWeight(
+  name: string,
+  explicitWeight: number | undefined,
+  hostWeights?: ReadonlyMap<string, number> | undefined,
+): number {
+  if (explicitWeight !== undefined) return normalizeCiHostWeight(explicitWeight);
+  const mapped = hostWeights?.get(name);
+  return mapped !== undefined ? normalizeCiHostWeight(mapped) : DEFAULT_HOST_PREFERENCE_WEIGHT;
 }
 
 /**
- * Ranks eligible CI hosts: room before full, higher effective free compute (or full throughput
- * share) adjusted by `ipc_factor`, then priority rank, single-thread `ipc_factor`, LRU, and index.
+ * Ranks eligible CI hosts using MarsCode's preference-weighted free-core model: room before full,
+ * higher `weight * freeCores` (or projected share when full), then `freeCores`, priority, LRU, index.
  */
 export function compareRouteTarget(a: RankedRouteCandidate, b: RankedRouteCandidate): number {
   const aFull = a.c.active === 0 && a.c.busy < a.c.limit ? 0 : 1;
@@ -56,15 +41,16 @@ export function compareRouteTarget(a: RankedRouteCandidate, b: RankedRouteCandid
   if (aFull === 0) {
     const aFree = Math.max(0, a.c.cores - a.c.busy);
     const bFree = Math.max(0, b.c.cores - b.c.busy);
-    const effFreeDiff = bFree * b.ipcMilli - aFree * a.ipcMilli;
-    if (effFreeDiff !== 0) return effFreeDiff;
+    const weightedDiff = b.weight * bFree - a.weight * aFree;
+    if (weightedDiff !== 0) return weightedDiff;
+    if (aFree !== bFree) return bFree - aFree;
   } else {
-    const aEffBusy = a.c.busy + a.c.active * Math.floor(a.c.cores / 2);
-    const bEffBusy = b.c.busy + b.c.active * Math.floor(b.c.cores / 2);
-    // Exact BigInt cross-multiplication for (cores^2 * ipcMilli) / (cores + effBusy).
-    const aNum = BigInt(a.c.cores) * BigInt(a.c.cores) * BigInt(a.ipcMilli);
+    const aEffBusy = a.c.busy + a.c.active * Math.max(1, Math.floor(a.c.cores / 2));
+    const bEffBusy = b.c.busy + b.c.active * Math.max(1, Math.floor(b.c.cores / 2));
+    // Exact BigInt cross-multiplication for (weight * cores^2) / (cores + effBusy).
+    const aNum = BigInt(a.weight) * BigInt(a.c.cores) * BigInt(a.c.cores);
     const aDen = BigInt(Math.max(1, a.c.cores + aEffBusy));
-    const bNum = BigInt(b.c.cores) * BigInt(b.c.cores) * BigInt(b.ipcMilli);
+    const bNum = BigInt(b.weight) * BigInt(b.c.cores) * BigInt(b.c.cores);
     const bDen = BigInt(Math.max(1, b.c.cores + bEffBusy));
     const lhs = bNum * aDen;
     const rhs = aNum * bDen;
@@ -72,7 +58,6 @@ export function compareRouteTarget(a: RankedRouteCandidate, b: RankedRouteCandid
   }
 
   if (a.rank !== b.rank) return a.rank - b.rank;
-  if (a.ipcMilli !== b.ipcMilli) return b.ipcMilli - a.ipcMilli;
   if (a.seq !== b.seq) return a.seq - b.seq;
   return a.idx - b.idx;
 }

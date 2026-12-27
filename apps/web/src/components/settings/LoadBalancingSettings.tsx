@@ -1,6 +1,8 @@
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { msg, T, useGT, useMessages } from "gt-react";
+import { useEffect } from "react";
 
+import { readCachedCapabilities } from "~/devtools/devtoolsStreams";
 import {
   useClientSettings,
   useClientSettingsHydrated,
@@ -12,6 +14,11 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
+import {
+  loadPreferenceForWeight,
+  mergeLoadBalancingHostWeights,
+  sameHostWeights,
+} from "./loadBalancingPreferences";
 import { useSearchableSetting } from "./settingsSearch";
 
 const preferences = [
@@ -27,14 +34,6 @@ const summaryLabels = {
   0: ({ environment }: { environment: string }) => msg`${{ environment }} manual only`,
 } as const;
 
-type LoadPreference = (typeof preferences)[number]["value"];
-
-function loadPreferenceForWeight(weight: number | undefined): LoadPreference {
-  if (weight === undefined || weight === 50) return 50;
-  if (weight === 0) return 0;
-  return weight < 50 ? 25 : 100;
-}
-
 function summarizeLoadPreferences(
   environments: ReadonlyArray<Pick<EnvironmentPresentation, "environmentId" | "label">>,
   weights: Readonly<Record<string, number>>,
@@ -49,6 +48,9 @@ function summarizeLoadPreferences(
   return parts.length === 0 ? null : parts.join(" · ");
 }
 
+const capabilityHostOf = (environmentId: EnvironmentPresentation["environmentId"]) =>
+  readCachedCapabilities(environmentId)?.capabilities?.host;
+
 export function LoadBalancingSettings({
   environments,
 }: {
@@ -58,11 +60,29 @@ export function LoadBalancingSettings({
   const settings = useClientSettings((current) => ({
     loadBalancingEnabled: current.loadBalancingEnabled,
     loadBalancingWeights: current.loadBalancingWeights,
+    loadBalancingHostWeights: current.loadBalancingHostWeights,
   }));
   const settingsHydrated = useClientSettingsHydrated();
   const gt = useGT();
   const m = useMessages();
   const items = preferences.map((entry) => ({ ...entry, label: m(entry.label) }));
+  const mergedHostWeights = mergeLoadBalancingHostWeights(
+    settings.loadBalancingHostWeights,
+    environments,
+    settings.loadBalancingWeights,
+    capabilityHostOf,
+  );
+  const needsHostWeightSync =
+    settingsHydrated &&
+    settings.loadBalancingEnabled &&
+    environments.length >= 2 &&
+    !sameHostWeights(settings.loadBalancingHostWeights, mergedHostWeights);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Monotonically syncs newly resolved host labels into client-settings.json for headless ship-queue routing.
+  useEffect(() => {
+    if (!needsHostWeightSync) return;
+    updateClientSettings({ loadBalancingHostWeights: mergedHostWeights });
+  }, [mergedHostWeights, needsHostWeightSync]);
 
   if (environments.length < 2) return null;
 
@@ -81,7 +101,12 @@ export function LoadBalancingSettings({
           aria-label={gt`Automatically balance load`}
           checked={settings.loadBalancingEnabled}
           disabled={!settingsHydrated}
-          onCheckedChange={(loadBalancingEnabled) => updateClientSettings({ loadBalancingEnabled })}
+          onCheckedChange={(loadBalancingEnabled) =>
+            updateClientSettings({
+              loadBalancingEnabled,
+              ...(loadBalancingEnabled ? { loadBalancingHostWeights: mergedHostWeights } : {}),
+            })
+          }
         />
       }
     >
@@ -106,11 +131,18 @@ export function LoadBalancingSettings({
             disabled={!settingsHydrated || !settings.loadBalancingEnabled}
             onValueChange={(value) => {
               if (value === null) return;
+              const nextWeights = {
+                ...settings.loadBalancingWeights,
+                [environment.environmentId]: value,
+              };
               updateClientSettings({
-                loadBalancingWeights: {
-                  ...settings.loadBalancingWeights,
-                  [environment.environmentId]: value,
-                },
+                loadBalancingWeights: nextWeights,
+                loadBalancingHostWeights: mergeLoadBalancingHostWeights(
+                  settings.loadBalancingHostWeights,
+                  environments,
+                  nextWeights,
+                  capabilityHostOf,
+                ),
               });
             }}
           >

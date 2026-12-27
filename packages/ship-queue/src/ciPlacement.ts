@@ -7,6 +7,7 @@ import {
   readCiHostEntries,
   type CiHostEntry,
 } from "./ciHosts.ts";
+import { readCiHostPreferences } from "./ciHostPreferences.ts";
 import {
   routeCiJob,
   type ActiveRouteLease,
@@ -128,6 +129,8 @@ export function manifestCiPlacer(options: {
   readonly manifestPath?: string | undefined;
   readonly telemetry?: FleetTelemetryProvider | undefined;
   readonly deps?: HostExecDeps | undefined;
+  readonly t3StateDir?: string | undefined;
+  readonly hostWeights?: ReadonlyMap<string, number> | undefined;
 }): CiPlacer {
   return async ({ decl, services, activeLeases, excludeHosts }) => {
     const loaded = loadCiHostsManifest({ overridePath: options.manifestPath });
@@ -164,6 +167,9 @@ export function manifestCiPlacer(options: {
     const pins = excluded ? [] : unmatchedExactPins(requiredTools, manifest, probesByHost);
     if (pins.length > 0) return { kind: "fail", reason: pins.join("; ") };
     const telemetry = options.telemetry ?? (await sampleHostTelemetry(hosts, options.deps));
+    const hostWeights =
+      options.hostWeights ??
+      readCiHostPreferences(manifest.hosts, { t3StateDir: options.t3StateDir });
     const routed = routeCiJob({
       queueRoot: options.queueRoot,
       manifest,
@@ -175,6 +181,7 @@ export function manifestCiPlacer(options: {
       nowEpochSec: Math.floor((options.deps?.nowMs?.() ?? Date.now()) / 1000),
       localOnly: decl.ciLocalOnly,
       excludeHosts,
+      hostWeights,
     });
     if (routed.kind === "unqualified") return { kind: "fail", reason: routed.reason };
     if (routed.kind !== "routed") return { kind: "wait", reason: routed.reason };

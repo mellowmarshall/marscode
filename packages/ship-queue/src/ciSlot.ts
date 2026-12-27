@@ -194,7 +194,7 @@ function enforceLocalSlotBudget(input: {
     readonly key: string;
     readonly leaseFile: string;
     readonly targetDir: string;
-    readonly hasTarget: boolean;
+    readonly targetBytes: number;
     readonly lastUsedMs: number;
     readonly locked: boolean;
   }> = [];
@@ -203,10 +203,10 @@ function enforceLocalSlotBudget(input: {
     if (!entry.isDirectory()) continue;
     const slotRoot = NodePath.join(input.slotsRoot, entry.name);
     const targetDir = NodePath.join(slotRoot, "target");
-    const hasTarget = NodeFS.existsSync(targetDir);
+    if (!NodeFS.existsSync(targetDir)) continue;
     const leaseFile = NodePath.join(slotRoot, "slot-0.lease");
-    const slotBytes = directoryBytesSync(slotRoot);
-    totalBytes += slotBytes;
+    const targetBytes = directoryBytesSync(targetDir);
+    totalBytes += targetBytes;
     const lease = readLocalLease(leaseFile);
     const locked =
       entry.name === input.activeRepoKey || isLeaseActive(lease, input.nowSec, input.ttlSec);
@@ -215,7 +215,7 @@ function enforceLocalSlotBudget(input: {
       lastUsedMs = NodeFS.statSync(NodePath.join(slotRoot, ".last-used")).mtimeMs;
     } catch {
       try {
-        lastUsedMs = NodeFS.statSync(hasTarget ? targetDir : slotRoot).mtimeMs;
+        lastUsedMs = NodeFS.statSync(targetDir).mtimeMs;
       } catch {
         lastUsedMs = 0;
       }
@@ -224,22 +224,21 @@ function enforceLocalSlotBudget(input: {
       key: entry.name,
       leaseFile,
       targetDir,
-      hasTarget,
+      targetBytes,
       lastUsedMs,
       locked,
     });
   }
   if (totalBytes <= input.hostBudgetBytes) return;
   const evictable = slots
-    .filter((slot) => !slot.locked && slot.hasTarget)
+    .filter((slot) => !slot.locked)
     .toSorted((a, b) => a.lastUsedMs - b.lastUsedMs);
   for (const slot of evictable) {
     if (totalBytes <= input.hostBudgetBytes) break;
     // Re-check lease right before eviction so a concurrent claimer is never clobbered.
     if (isLeaseActive(readLocalLease(slot.leaseFile), input.nowSec, input.ttlSec)) continue;
-    const targetBytes = directoryBytesSync(slot.targetDir);
     removeDirForceSync(slot.targetDir);
-    totalBytes -= targetBytes;
+    totalBytes -= slot.targetBytes;
   }
 }
 

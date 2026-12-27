@@ -12,20 +12,16 @@ function parsePositiveInt(raw: string | undefined): number | null {
 
 /**
  * Effective worker upper bound for the CI receipt's `durationMs >= sum(checks)/parallel` check.
- * Honors `ship-queue`'s adaptive `SHIP_QUEUE_CI_WORKERS` / `SHIP_QUEUE_CI_CORES` budget so repos
- * opting into adaptive concurrency (with `ci.parallel: "auto"` or a numeric baseline) are never
- * penalized for running faster on idle high-core hosts.
+ * Explicit numeric `ci.parallel` keeps its declared bound untouched; `ci.parallel: "auto"` uses
+ * `ship-queue`'s assigned `SHIP_QUEUE_CI_WORKERS` budget (or host CPU count on local dev runs).
  */
 export function effectiveReceiptParallel(
   settings: Readonly<Record<string, unknown>>,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): number {
-  const envWorkers = parsePositiveInt(env.SHIP_QUEUE_CI_WORKERS);
-  const envCores = parsePositiveInt(env.SHIP_QUEUE_CI_CORES);
-  const envBudget = Math.max(envWorkers ?? 0, envCores ?? 0);
-
   if (settings.parallel === "auto") {
-    if (envBudget >= 1) return Math.max(2, envBudget);
+    const envWorkers = parsePositiveInt(env.SHIP_QUEUE_CI_WORKERS);
+    if (envWorkers !== null) return envWorkers;
     return Math.max(2, Math.min(MAX_PARALLEL, NodeOS.availableParallelism()));
   }
   if (
@@ -33,8 +29,7 @@ export function effectiveReceiptParallel(
     Number.isFinite(settings.parallel) &&
     settings.parallel >= 1
   ) {
-    const declared = Math.min(MAX_PARALLEL, Math.floor(settings.parallel));
-    return declared >= 2 ? Math.max(declared, envBudget) : 1;
+    return Math.min(MAX_PARALLEL, Math.floor(settings.parallel));
   }
   return 1;
 }
