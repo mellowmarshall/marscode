@@ -55,6 +55,7 @@ export function defaultPassDeps(io: SubcommandIo, deps: ShipQueueDeps): PassDeps
         worktree: input.worktree,
         base: input.baseSha,
         output: input.output,
+        effectiveWorkers: input.effectiveWorkers,
       });
       for (const line of verdict.lines) io.stdout(`  ${line}\n`);
       return verdict.ok ? { verdict: "pass" } : { verdict: "fail", reason: verdict.reason };

@@ -612,6 +612,8 @@ exit 0
       stepTree: "/tmp/base",
       dataRoot: "/tmp/data",
       hostIpcFactor: 0.45,
+      ciCores: 14,
+      ciWorkers: 7,
     };
     const localEnv = buildLocalStepEnv({
       mode: "ci",
@@ -619,12 +621,16 @@ exit 0
       baseEnv: { PATH: "/usr/bin:/bin" },
     });
     expect(localEnv.PLAYBOOK_HOST_IPC_FACTOR).toBe("0.45");
+    expect(localEnv.SHIP_QUEUE_CI_CORES).toBe("14");
+    expect(localEnv.SHIP_QUEUE_CI_WORKERS).toBe("7");
     const nonCiEnv = buildLocalStepEnv({
       mode: "stage",
       ctx: stepCtx,
       baseEnv: { PATH: "/usr/bin:/bin" },
     });
     expect(nonCiEnv.PLAYBOOK_HOST_IPC_FACTOR).toBeUndefined();
+    expect(nonCiEnv.SHIP_QUEUE_CI_CORES).toBeUndefined();
+    expect(nonCiEnv.SHIP_QUEUE_CI_WORKERS).toBeUndefined();
 
     const remoteScript = buildRemoteStepScript({
       remoteWorktree: "/tmp/remote-wt",
@@ -633,15 +639,25 @@ exit 0
       cmdline: "scripts/ci.sh",
     });
     expect(remoteScript).toContain("PLAYBOOK_HOST_IPC_FACTOR='0.45'");
+    expect(remoteScript).toContain("SHIP_QUEUE_CI_CORES='14'");
+    expect(remoteScript).toContain("SHIP_QUEUE_CI_WORKERS='7'");
 
-    // Hosts that omit ipc_factor still export PLAYBOOK_HOST_IPC_FACTOR=1 so ship_ci_env cannot spoof it.
-    const defaultCtx = { ...stepCtx, hostIpcFactor: undefined };
+    // Hosts that omit ipc_factor or budgets still export PLAYBOOK_HOST_IPC_FACTOR=1 and empty
+    // SHIP_QUEUE_CI_CORES/WORKERS so ship_ci_env cannot spoof them.
+    const defaultCtx = {
+      ...stepCtx,
+      hostIpcFactor: undefined,
+      ciCores: undefined,
+      ciWorkers: undefined,
+    };
     const defaultLocalEnv = buildLocalStepEnv({
       mode: "ci",
       ctx: defaultCtx,
       baseEnv: { PATH: "/usr/bin:/bin" },
     });
     expect(defaultLocalEnv.PLAYBOOK_HOST_IPC_FACTOR).toBe("1");
+    expect(defaultLocalEnv.SHIP_QUEUE_CI_CORES).toBe("");
+    expect(defaultLocalEnv.SHIP_QUEUE_CI_WORKERS).toBe("");
     const defaultRemoteScript = buildRemoteStepScript({
       remoteWorktree: "/tmp/remote-wt",
       remoteDataRootDeclared: "~/Dev-data",
@@ -649,6 +665,8 @@ exit 0
       cmdline: "scripts/ci.sh",
     });
     expect(defaultRemoteScript).toContain("PLAYBOOK_HOST_IPC_FACTOR='1'");
+    expect(defaultRemoteScript).toContain("SHIP_QUEUE_CI_CORES=''");
+    expect(defaultRemoteScript).toContain("SHIP_QUEUE_CI_WORKERS=''");
 
     expect(effectiveCiTimeoutMs(450_000, 0.45)).toBe(1_000_000);
     expect(effectiveCiTimeoutMs(450_000, 0.05)).toBe(450_000);

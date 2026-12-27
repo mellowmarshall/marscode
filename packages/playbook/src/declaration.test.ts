@@ -360,4 +360,10 @@ describe("retired playbook 7 settings", () => {
     };
     expect(parseDeclarationText(JSON.stringify(decl)).errors).toEqual([]);
   });
+
+  it("accepts ci.parallel: 'auto' and refuses arbitrary non-'auto' strings", () => {
+    expect(validateDeclaration(evidenceDeclaration({}, { parallel: "auto" }))).toEqual([]);
+    const bad = validateDeclaration(evidenceDeclaration({}, { parallel: "unlimited" }));
+    expect(bad.some((e) => e.includes("ci.parallel"))).toBe(true);
+  });
 });

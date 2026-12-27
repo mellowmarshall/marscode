@@ -20,8 +20,8 @@ const OVERRIDABLE = new Set(["ci_unselected", "ci_unmeasured", "ci_serial"]);
 
 /** The change's own ci block, read from its tree: what the run is judged by. */
 interface OwnCiBlock {
-  /** ci.parallel when it is an integer of 2 or more, else null. */
-  readonly parallel: number | null;
+  /** ci.parallel when it is an integer of 2 or more, or `"auto"`, else null. */
+  readonly parallel: number | "auto" | null;
   /** ci.select when it is one line, trimmed; "" when none. */
   readonly select: string;
   readonly always: ReadonlyArray<string>;
@@ -41,8 +41,21 @@ function ciBlockOf(text: string): Record<string, unknown> | null {
   }
 }
 
-function adoptedParallel(v: unknown): number | null {
+function adoptedParallel(v: unknown): number | "auto" | null {
+  if (v === "auto") return "auto";
   return typeof v === "number" && Number.isInteger(v) && v >= 2 ? v : null;
+}
+
+function resolvedJudgeParallel(
+  declared: number | "auto",
+  effectiveWorkers: number | undefined,
+): number {
+  if (declared !== "auto") return declared;
+  return typeof effectiveWorkers === "number" &&
+    Number.isInteger(effectiveWorkers) &&
+    effectiveWorkers >= 1
+    ? effectiveWorkers
+    : 2;
 }
 
 function ownCiBlock(worktree: string): OwnCiBlock {
@@ -167,6 +180,7 @@ export async function judgeCiRun(input: {
   worktree: string;
   base: string;
   output: string;
+  effectiveWorkers?: number | undefined;
   overrideOk?: boolean;
 }): Promise<
   | { readonly ok: true; readonly lines: ReadonlyArray<string> }
@@ -197,12 +211,13 @@ export async function judgeCiRun(input: {
     );
     return failed(lines, "ci_unmeasured", input.runId, overrideOk);
   }
+  const judgeParallel = resolvedJudgeParallel(own.parallel, input.effectiveWorkers);
   // The judge's own fault: a named reason, never an empty one, and never overridden.
   let fault: string;
   try {
     const record = new CiRun(stageLines(input.output));
     if (record.fault === null) {
-      const verdict = judgeRun(record, own.parallel, expect, own.always);
+      const verdict = judgeRun(record, judgeParallel, expect, own.always);
       if (verdict.ok) return { ok: true, lines: [...lines, ...verdict.lines] };
       return failed([...lines, ...verdict.lines], verdict.reason, input.runId, overrideOk);
     }

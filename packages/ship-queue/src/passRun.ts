@@ -20,6 +20,7 @@ import { passAttested, passReportOf } from "./passOutput.ts";
 import { planCiServices } from "./ciServicesPlan.ts";
 import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
 import { resolveJobDynamicCiTools } from "./ciStepsPrep.ts";
+import { computeLocalCiWorkerBudget } from "./ciWorkerBudget.ts";
 import { createPassClaim, writePassRecord } from "./passRecord.ts";
 import { loadPassRepo, passGitOf, type PassRepo } from "./passRepo.ts";
 import {
@@ -242,6 +243,8 @@ async function runPassStep(
       }
     }
     const branch = (await passGitOut(g, repo.wt, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? "";
+    const localBudget = computeLocalCiWorkerBudget();
+    const selfIpcFactor = hosts.entries.find((h) => h.name === self)?.ipc_factor;
     let stepCtx: StepJobContext = {
       jobId: "pass-run",
       repo: repo.slug,
@@ -258,6 +261,9 @@ async function runPassStep(
       dataRoot,
       worktreeRoot: decl.worktreeRoot || undefined,
       ciEnvFile: decl.ciEnv || undefined,
+      hostIpcFactor: selfIpcFactor,
+      ciCores: localBudget.cores,
+      ciWorkers: localBudget.workers,
     };
     if (stage !== "deploy") {
       const dynamicTools = await resolveJobDynamicCiTools({
@@ -338,6 +344,7 @@ async function runPassStep(
         baseSha: repo.baseSha,
         pinRef,
         output,
+        effectiveWorkers: localBudget.workers,
       });
       if (verdict.verdict === "fail") {
         why = `the run failed the CI rules: ${verdict.reason} (PLAYBOOK §14)`;

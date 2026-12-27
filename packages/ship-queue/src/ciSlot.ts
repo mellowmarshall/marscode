@@ -96,19 +96,28 @@ function directoryBytesSync(dir: string): number {
 
 interface ParsedLease {
   readonly jobId: string;
-  readonly pid: number;
+  readonly pid: number | null;
   readonly startedSec: number;
 }
 
 function readLocalLease(leaseFile: string): ParsedLease | null {
   try {
     const raw = NodeFS.readFileSync(leaseFile, "utf8").trim();
-    const [jobId, pidRaw, startedRaw] = raw.split(/\s+/);
-    if (!jobId || !pidRaw || !startedRaw) return null;
-    const pid = Number.parseInt(pidRaw, 10);
-    const startedSec = Number.parseInt(startedRaw, 10);
-    if (!Number.isFinite(pid) || !Number.isFinite(startedSec)) return null;
-    return { jobId, pid, startedSec };
+    const parts = raw.split(/\s+/);
+    if (parts.length < 2) return null;
+    const jobId = parts[0];
+    if (!jobId) return null;
+    if (parts.length >= 3) {
+      if (!/^\d+$/.test(parts[1]!) || !/^\d+$/.test(parts[2]!)) return null;
+      const pid = Number.parseInt(parts[1]!, 10);
+      const startedSec = Number.parseInt(parts[2]!, 10);
+      if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(startedSec)) return null;
+      return { jobId, pid, startedSec };
+    }
+    if (!/^\d+$/.test(parts[1]!)) return null;
+    const startedSec = Number.parseInt(parts[1]!, 10);
+    if (!Number.isFinite(startedSec)) return null;
+    return { jobId, pid: null, startedSec };
   } catch {
     return null;
   }
@@ -117,7 +126,11 @@ function readLocalLease(leaseFile: string): ParsedLease | null {
 function isLeaseActive(lease: ParsedLease | null, nowSec: number, ttlSec: number): boolean {
   if (!lease) return false;
   if (nowSec - lease.startedSec > ttlSec) return false;
-  return isPidAlive(lease.pid);
+  return lease.pid === null ? true : isPidAlive(lease.pid);
+}
+
+function isOwnLease(lease: ParsedLease | null, jobId: string, pid: number): boolean {
+  return lease !== null && lease.jobId === jobId && lease.pid === pid;
 }
 
 function tryClaimLocalLease(
@@ -153,6 +166,23 @@ function tryClaimLocalLease(
   return false;
 }
 
+function enforceActiveLocalSlotCap(input: {
+  readonly slotsRoot: string;
+  readonly activeRepoKey: string;
+  readonly maxSlotBytes: number;
+  readonly canWipeActive?: (() => boolean) | undefined;
+}): void {
+  const activeSlotRoot = NodePath.join(input.slotsRoot, input.activeRepoKey);
+  const activeTarget = NodePath.join(activeSlotRoot, "target");
+  if (
+    NodeFS.existsSync(activeTarget) &&
+    directoryBytesSync(activeSlotRoot) > input.maxSlotBytes &&
+    (input.canWipeActive?.() ?? true)
+  ) {
+    removeDirForceSync(activeTarget);
+  }
+}
+
 function enforceLocalSlotBudget(input: {
   readonly slotsRoot: string;
   readonly activeRepoKey: string;
@@ -160,11 +190,9 @@ function enforceLocalSlotBudget(input: {
   readonly hostBudgetBytes: number;
   readonly nowSec: number;
   readonly ttlSec: number;
+  readonly canWipeActive?: (() => boolean) | undefined;
 }): void {
-  const activeTarget = NodePath.join(input.slotsRoot, input.activeRepoKey, "target");
-  if (NodeFS.existsSync(activeTarget) && directoryBytesSync(activeTarget) > input.maxSlotBytes) {
-    removeDirForceSync(activeTarget);
-  }
+  enforceActiveLocalSlotCap(input);
   let entries: NodeFS.Dirent[];
   try {
     entries = NodeFS.readdirSync(input.slotsRoot, { withFileTypes: true });
@@ -173,8 +201,9 @@ function enforceLocalSlotBudget(input: {
   }
   const slots: Array<{
     readonly key: string;
+    readonly leaseFile: string;
     readonly targetDir: string;
-    readonly bytes: number;
+    readonly targetBytes: number;
     readonly lastUsedMs: number;
     readonly locked: boolean;
   }> = [];
@@ -184,9 +213,10 @@ function enforceLocalSlotBudget(input: {
     const slotRoot = NodePath.join(input.slotsRoot, entry.name);
     const targetDir = NodePath.join(slotRoot, "target");
     if (!NodeFS.existsSync(targetDir)) continue;
-    const bytes = directoryBytesSync(targetDir);
-    totalBytes += bytes;
-    const lease = readLocalLease(NodePath.join(slotRoot, "slot-0.lease"));
+    const leaseFile = NodePath.join(slotRoot, "slot-0.lease");
+    const targetBytes = directoryBytesSync(targetDir);
+    totalBytes += targetBytes;
+    const lease = readLocalLease(leaseFile);
     const locked =
       entry.name === input.activeRepoKey || isLeaseActive(lease, input.nowSec, input.ttlSec);
     let lastUsedMs = 0;
@@ -199,7 +229,14 @@ function enforceLocalSlotBudget(input: {
         lastUsedMs = 0;
       }
     }
-    slots.push({ key: entry.name, targetDir, bytes, lastUsedMs, locked });
+    slots.push({
+      key: entry.name,
+      leaseFile,
+      targetDir,
+      targetBytes,
+      lastUsedMs,
+      locked,
+    });
   }
   if (totalBytes <= input.hostBudgetBytes) return;
   const evictable = slots
@@ -207,8 +244,10 @@ function enforceLocalSlotBudget(input: {
     .toSorted((a, b) => a.lastUsedMs - b.lastUsedMs);
   for (const slot of evictable) {
     if (totalBytes <= input.hostBudgetBytes) break;
+    // Re-check lease right before eviction so a concurrent claimer is never clobbered.
+    if (isLeaseActive(readLocalLease(slot.leaseFile), input.nowSec, input.ttlSec)) continue;
     removeDirForceSync(slot.targetDir);
-    totalBytes -= slot.bytes;
+    totalBytes -= slot.targetBytes;
   }
 }
 
@@ -262,8 +301,21 @@ export function acquireLocalCiTargetSlot(input: {
       mode: "slot-0",
       cargoTargetDir: paths.targetDir,
       release: () => {
-        const current = readLocalLease(paths.leaseFile);
-        if (current && current.jobId === input.jobId && current.pid === pid) {
+        const owns = () => isOwnLease(readLocalLease(paths.leaseFile), input.jobId, pid);
+        if (!owns()) return;
+        try {
+          const releaseNowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
+          NodeFS.writeFileSync(paths.lastUsedFile, `${releaseNowSec}\n`);
+          enforceActiveLocalSlotCap({
+            slotsRoot: paths.slotsRoot,
+            activeRepoKey: input.repoKey,
+            maxSlotBytes,
+            canWipeActive: owns,
+          });
+        } catch {
+          // Best-effort post-job cap maintenance; always release the lease if still owned.
+        }
+        if (owns()) {
           try {
             NodeFS.unlinkSync(paths.leaseFile);
           } catch {

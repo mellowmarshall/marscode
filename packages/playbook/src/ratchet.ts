@@ -289,11 +289,19 @@ function ciProblems(
   }
   checkScopedExceptions("ci.exceptions", oldCi.exceptions, nextCi.exceptions, { problems });
   checkAddedCiPrivileges(oldCi, nextCi, problems);
-  if (typeof oldCi.parallel === "number") {
+  if (oldCi.parallel === "auto") {
+    if (nextCi.parallel === undefined) {
+      problems.push('ci.parallel removed: "auto" -> undefined (§14.2)');
+    } else if (nextCi.parallel !== "auto") {
+      problems.push(`ci.parallel changed from "auto" to ${show(nextCi.parallel)} (§14.2)`);
+    }
+  } else if (typeof oldCi.parallel === "number") {
     if (nextCi.parallel === undefined) {
       problems.push(`ci.parallel removed: ${oldCi.parallel} -> undefined (§14.2)`);
     } else if (typeof nextCi.parallel === "number" && nextCi.parallel < oldCi.parallel) {
       problems.push(`ci.parallel lowered: ${oldCi.parallel} -> ${nextCi.parallel} (§14.2)`);
+    } else if (typeof nextCi.parallel !== "number" && nextCi.parallel !== "auto") {
+      problems.push(`ci.parallel changed: ${oldCi.parallel} -> ${show(nextCi.parallel)} (§14.2)`);
     }
   }
   checkCiCaps(oldCi, nextCi, problems);

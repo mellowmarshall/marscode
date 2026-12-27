@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { validateCiHostsManifest } from "./ciHosts.ts";
+import { readCiHostPreferences } from "./ciHostPreferences.ts";
 import { HOST_LOAD_SH, manifestCiPlacer, sampleHostTelemetry } from "./ciPlacement.ts";
 import {
   checkPlaywrightNeeds,
@@ -18,9 +19,11 @@ import {
   isParkedJobReady,
   readInMemoryNodeLoads,
   routeCiJob,
+  selectRouteTarget,
   type FleetNodeTelemetrySample,
   type FleetTelemetryProvider,
 } from "./ciRouter.ts";
+import { computeCiWorkerBudget } from "./ciWorkerBudget.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import { checkCiHosts, isHostOff, setCiHostAvailability } from "./hostProbe.ts";
 import { resolveHostSyncPaths, syncCiHostPayload } from "./hostProvision.ts";
@@ -812,6 +815,374 @@ describe("host probe, availability, and MarsCode payload sync", () => {
       kind: "unqualified",
       reason: "ci_no_local_host",
       lacksByHost: {},
+    });
+  });
+
+  it("routes by MarsCode Load Balancing host preferences and free cores, keeping loaded primary dev hosts free while preserving Fleet CI toggles", async () => {
+    const queueRoot = mkTempDir("sq-route-pref-");
+    const t3StateDir = mkTempDir("sq-t3-state-");
+    const manifest = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        {
+          name: "dev-16",
+          ssh: null,
+          role: "ci",
+          priority: 4,
+          data_root: "~/data",
+        },
+        {
+          name: "worker-8",
+          ssh: "worker-8.example",
+          role: "ci",
+          priority: 4,
+          data_root: "~/data",
+        },
+        {
+          name: "worker-20",
+          ssh: "worker-20.example",
+          role: "ci",
+          priority: 2,
+          data_root: "~/data",
+        },
+        {
+          name: "laptop-10-linux",
+          ssh: "laptop-10-linux.example",
+          role: "ci",
+          priority: 2,
+          on: "laptop-10",
+          data_root: "~/data",
+        },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+      },
+    }).manifest!;
+    const manifestPath = NodePath.join(queueRoot, "ci-hosts.json");
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest));
+    // Matches MarsCode Load Balancing settings: worker-20 & worker-8 Prefer (100), dev-16 & laptop-10 Normal (50).
+    NodeFS.writeFileSync(
+      NodePath.join(t3StateDir, "client-settings.json"),
+      JSON.stringify({
+        loadBalancingEnabled: true,
+        loadBalancingHostWeights: {
+          "dev-16": 50,
+          "worker-20": 100,
+          "worker-8": 100,
+          "laptop-10": 50,
+        },
+      }),
+    );
+    const hostWeights = readCiHostPreferences(manifest.hosts, { t3StateDir });
+    expect(hostWeights.get("dev-16")).toBe(50);
+    expect(hostWeights.get("worker-20")).toBe(100);
+    expect(hostWeights.get("worker-8")).toBe(100);
+    expect(hostWeights.get("laptop-10-linux")).toBe(50);
+
+    const nowSec = 1_700_000_500;
+    const ts = "2023-11-14T22:21:30Z";
+    const probes = {
+      "dev-16": { __os: "linux", __arch: "x86_64", git: "2.45.0" },
+      "worker-8": { __os: "linux", __arch: "x86_64", git: "2.45.0" },
+      "worker-20": { __os: "linux", __arch: "x86_64", git: "2.45.0" },
+      "laptop-10-linux": { __os: "linux", __arch: "x86_64", git: "2.45.0" },
+    };
+    const mkNode = (name: string, cpus: number, pct: number): FleetNodeTelemetrySample => ({
+      host: { name, cpus, cpu_pct: pct, cpu_hist: [pct, pct], ts },
+      status: "ok",
+      power: "ac",
+    });
+
+    // Prefer (100) 20-core worker beats everyone (100*16=1600 vs 50*16=800 vs 100*8=800).
+    const first = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry: {
+        getNodesMap: () => ({
+          "dev-16": mkNode("dev-16", 16, 0),
+          "worker-8": mkNode("worker-8", 8, 0),
+          "worker-20": mkNode("worker-20", 20, 20),
+          "laptop-10": mkNode("laptop-10", 10, 0),
+        }),
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      probesByHost: probes,
+      requiredTools: ["git"],
+      activeLeases: [],
+      nowEpochSec: nowSec,
+      recordSelection: false,
+      hostWeights,
+    });
+    expect(first.kind).toBe("routed");
+    if (first.kind === "routed") expect(first.target.host).toBe("worker-20");
+
+    // When worker-20 is active (full) and dev-16 is idle (50*16=800, 16 free), dev-16 beats idle
+    // worker-8 (100*8=800, 8 free) on the free-core tie-breaker.
+    const idleDevBeatsSmallWorker = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry: {
+        getNodesMap: () => ({
+          "dev-16": mkNode("dev-16", 16, 0),
+          "worker-8": mkNode("worker-8", 8, 0),
+          "worker-20": mkNode("worker-20", 20, 20),
+          "laptop-10": mkNode("laptop-10", 10, 0),
+        }),
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      probesByHost: probes,
+      requiredTools: ["git"],
+      activeLeases: [{ jobId: "j1", host: "worker-20", routedAtSec: nowSec - 10, ciDone: false }],
+      nowEpochSec: nowSec,
+      recordSelection: false,
+      hostWeights,
+    });
+    expect(idleDevBeatsSmallWorker.kind).toBe("routed");
+    if (idleDevBeatsSmallWorker.kind === "routed") {
+      expect(idleDevBeatsSmallWorker.target.host).toBe("dev-16");
+    }
+
+    // When dev-16 is under local thread load (4/16 busy -> 50*12=600), CI goes to idle worker-8
+    // (100*8=800) instead of piling onto dev-16.
+    const loadedDevOffloadsToWorker = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry: {
+        getNodesMap: () => ({
+          "dev-16": mkNode("dev-16", 16, 25),
+          "worker-8": mkNode("worker-8", 8, 0),
+          "worker-20": mkNode("worker-20", 20, 20),
+          "laptop-10": mkNode("laptop-10", 10, 0),
+        }),
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      probesByHost: probes,
+      requiredTools: ["git"],
+      activeLeases: [{ jobId: "j1", host: "worker-20", routedAtSec: nowSec - 10, ciDone: false }],
+      nowEpochSec: nowSec,
+      recordSelection: false,
+      hostWeights,
+    });
+    expect(loadedDevOffloadsToWorker.kind).toBe("routed");
+    if (loadedDevOffloadsToWorker.kind === "routed") {
+      expect(loadedDevOffloadsToWorker.target.host).toBe("worker-8");
+    }
+
+    // When both workers are busy and dev-16 is heavily loaded (7/16 -> 50*9=450), CI overflows to laptop-10 (50*10=500).
+    const heavyDevOffloadsToLaptop = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry: {
+        getNodesMap: () => ({
+          "dev-16": mkNode("dev-16", 16, 43.75),
+          "worker-8": mkNode("worker-8", 8, 50),
+          "worker-20": mkNode("worker-20", 20, 60),
+          "laptop-10": mkNode("laptop-10", 10, 0),
+        }),
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      probesByHost: probes,
+      requiredTools: ["git"],
+      activeLeases: [
+        { jobId: "j1", host: "worker-20", routedAtSec: nowSec - 10, ciDone: false },
+        { jobId: "j2", host: "worker-8", routedAtSec: nowSec - 10, ciDone: false },
+      ],
+      nowEpochSec: nowSec,
+      recordSelection: false,
+      hostWeights,
+    });
+    expect(heavyDevOffloadsToLaptop.kind).toBe("routed");
+    if (heavyDevOffloadsToLaptop.kind === "routed") {
+      expect(heavyDevOffloadsToLaptop.target.host).toBe("laptop-10-linux");
+    }
+
+    // Manual only (0) maps to weight 1 rather than excluding a CI-enabled host (Fleet toggles control eligibility).
+    NodeFS.writeFileSync(
+      NodePath.join(t3StateDir, "client-settings.json"),
+      JSON.stringify({
+        loadBalancingEnabled: true,
+        loadBalancingHostWeights: { "dev-16": 0, "worker-8": 25 },
+      }),
+    );
+    const manualWeights = readCiHostPreferences(manifest.hosts, { t3StateDir });
+    expect(manualWeights.get("dev-16")).toBe(1);
+    expect(manualWeights.get("worker-8")).toBe(25);
+    const manualStillRoutes = selectRouteTarget({
+      manifest,
+      queueRoot,
+      candidates: [{ name: "dev-16", kind: "local", busy: 0, cores: 16, active: 0, limit: 8 }],
+      hostWeights: manualWeights,
+    });
+    expect(manualStillRoutes.kind).toBe("selected");
+    if (manualStillRoutes.kind === "selected") {
+      expect(manualStillRoutes.target.host).toBe("dev-16");
+    }
+
+    // When Load Balancing is disabled in client-settings.json, readCiHostPreferences returns empty (all Normal 50).
+    NodeFS.writeFileSync(
+      NodePath.join(t3StateDir, "client-settings.json"),
+      JSON.stringify({
+        loadBalancingEnabled: false,
+        loadBalancingHostWeights: { "worker-20": 100 },
+      }),
+    );
+    expect(readCiHostPreferences(manifest.hosts, { t3StateDir }).size).toBe(0);
+
+    // Default "local" manifest entries match localHostname, and user@host.example SSH aliases match short hostnames.
+    NodeFS.writeFileSync(
+      NodePath.join(t3StateDir, "client-settings.json"),
+      JSON.stringify({
+        loadBalancingEnabled: true,
+        loadBalancingHostWeights: { "my-dev-box": 25, "ci-box": 100 },
+      }),
+    );
+    const aliasWeights = readCiHostPreferences(
+      [
+        { name: "local", ssh: null },
+        { name: "remote-1", ssh: "ci@ci-box.example.com" },
+      ],
+      { t3StateDir, localHostname: "my-dev-box.local" },
+    );
+    expect(aliasWeights.get("local")).toBe(25);
+    expect(aliasWeights.get("remote-1")).toBe(100);
+
+    // A young "local" fallback lease marks the manifest's ssh:null host (dev-16) as full during settle window.
+    const localLeaseBlocksDev = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry: {
+        getNodesMap: () => ({
+          "dev-16": mkNode("dev-16", 16, 0),
+          "worker-8": mkNode("worker-8", 8, 0),
+        }),
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      probesByHost: probes,
+      requiredTools: ["git"],
+      activeLeases: [{ jobId: "j-local", host: "local", routedAtSec: nowSec - 10, ciDone: false }],
+      nowEpochSec: nowSec,
+      recordSelection: false,
+      hostWeights,
+    });
+    expect(localLeaseBlocksDev.kind).toBe("routed");
+    if (localLeaseBlocksDev.kind === "routed") {
+      expect(localLeaseBlocksDev.target.host).toBe("worker-8");
+    }
+
+    // When all hosts are saturated (full), weighted projected share beats lower-capacity hosts without inversion.
+    const allFull = selectRouteTarget({
+      manifest,
+      queueRoot,
+      candidates: [
+        { name: "worker-8", kind: "remote", busy: 4, cores: 8, active: 2, limit: 4 },
+        { name: "worker-20", kind: "remote", busy: 10, cores: 20, active: 2, limit: 10 },
+        { name: "dev-16", kind: "local", busy: 8, cores: 16, active: 2, limit: 8 },
+      ],
+      hostWeights,
+    });
+    expect(allFull.kind).toBe("selected");
+    if (allFull.kind === "selected") {
+      expect(allFull.target.host).toBe("worker-20");
+      expect(allFull.target.verdict).toBe("full");
+    }
+
+    // Fractional or non-finite inputs from direct selectRouteTarget callers never throw BigInt errors.
+    const fractionalFull = selectRouteTarget({
+      manifest,
+      queueRoot,
+      candidates: [
+        { name: "worker-8", kind: "remote", busy: 4.5, cores: 8.2, active: 1.5, limit: 4 },
+        { name: "worker-20", kind: "remote", busy: 10.7, cores: 20.4, active: 1.2, limit: 10 },
+      ],
+      hostWeights,
+    });
+    expect(fractionalFull.kind).toBe("selected");
+    if (fractionalFull.kind === "selected") expect(fractionalFull.target.host).toBe("worker-20");
+
+    // manifestCiPlacer reads t3StateDir preferences and attaches load-aware workerBudget.
+    NodeFS.writeFileSync(
+      NodePath.join(t3StateDir, "client-settings.json"),
+      JSON.stringify({
+        loadBalancingEnabled: true,
+        loadBalancingHostWeights: { "dev-16": 50, "worker-20": 100, "worker-8": 100 },
+      }),
+    );
+    const probeOut = "__os\tlinux\n__arch\tx86_64\ngit\t2.45.0\n";
+    const placer = manifestCiPlacer({
+      queueRoot,
+      manifestPath,
+      t3StateDir,
+      telemetry: {
+        getNodesMap: () => ({
+          "dev-16": mkNode("dev-16", 16, 18.75),
+          "worker-8": mkNode("worker-8", 8, 12.5),
+          "worker-20": mkNode("worker-20", 20, 20),
+        }),
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      deps: {
+        nowMs: () => nowSec * 1000,
+        runLocal: async () => ({ exitCode: 0, stdout: probeOut, stderr: "" }),
+        runRemote: async () => ({ exitCode: 0, stdout: probeOut, stderr: "" }),
+      },
+    });
+    const placed = await placer({
+      jobId: "j-budget",
+      decl: parseShipDeclaration("ship_repo=demo\n"),
+      activeLeases: [],
+    });
+    expect(placed.kind).toBe("remote");
+    if (placed.kind === "remote") {
+      expect(placed.host.name).toBe("worker-20");
+      expect(placed.workerBudget).toEqual({ cores: 14, workers: 7 });
+      expect(placed.note).toContain("budget 14 cores / 7 workers");
+    }
+  });
+
+  it("computes bounded 2..N load- and contention-aware CI worker budgets across device sizes", () => {
+    // Idle large hosts scale up while preserving a small OS reserve.
+    expect(computeCiWorkerBudget({ cores: 20, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 18,
+      workers: 9,
+    });
+    expect(computeCiWorkerBudget({ cores: 16, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 14,
+      workers: 7,
+    });
+    expect(computeCiWorkerBudget({ cores: 8, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 7,
+      workers: 3,
+    });
+    expect(computeCiWorkerBudget({ cores: 4, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 4,
+      workers: 2,
+    });
+
+    // Live load and concurrent active jobs scale down cleanly without dropping below 2 on multi-core hosts.
+    expect(computeCiWorkerBudget({ cores: 16, busy: 3, activeJobs: 0 })).toEqual({
+      cores: 11,
+      workers: 5,
+    });
+    expect(computeCiWorkerBudget({ cores: 20, busy: 0, activeJobs: 1 })).toEqual({
+      cores: 9,
+      workers: 4,
+    });
+    expect(computeCiWorkerBudget({ cores: 20, busy: 18, activeJobs: 2 })).toEqual({
+      cores: 2,
+      workers: 2,
+    });
+    expect(computeCiWorkerBudget({ cores: 2, busy: 2, activeJobs: 3 })).toEqual({
+      cores: 2,
+      workers: 2,
+    });
+    // Single-core hosts clamp safely to 1, and explicit maxWorkers=1 is respected on multi-core hosts.
+    expect(computeCiWorkerBudget({ cores: 1, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 1,
+      workers: 1,
+    });
+    expect(computeCiWorkerBudget({ cores: 16, busy: 0, activeJobs: 0, maxWorkers: 1 })).toEqual({
+      cores: 14,
+      workers: 1,
     });
   });
 });

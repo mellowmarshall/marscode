@@ -354,8 +354,10 @@ describe("ship-queue pass", () => {
     const body = NodePath.join(f.tmp, "body.md");
     NodeFS.writeFileSync(body, "Closes #1\n");
     const seen: string[] = [];
+    const seenWorkers: Array<number | undefined> = [];
     const judge: PassCiRunJudge = async (input) => {
       seen.push(input.output);
+      seenWorkers.push(input.effectiveWorkers);
       return { verdict: "fail", reason: "ci_unmeasured" };
     };
     const res = await f.pass(wt, ["run", "ci", wt, body], { judgeCiRun: judge });
@@ -364,6 +366,7 @@ describe("ship-queue pass", () => {
       "pass-record ci: not recorded (the run failed the CI rules: ci_unmeasured (PLAYBOOK §14))\n",
     );
     expect(seen[0]).toContain("pass-record: complete");
+    expect(seenWorkers[0]).toBeGreaterThanOrEqual(1);
     // The deploy gate is never judged.
     expect((await f.pass(wt, ["run", "deploy"], { judgeCiRun: judge })).code).toBe(0);
     expect(f.readEvents()).toContain("dgate 0");
