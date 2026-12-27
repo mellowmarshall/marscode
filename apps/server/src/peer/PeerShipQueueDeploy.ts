@@ -17,6 +17,7 @@ import {
   withoutEphemeralTempDir,
   withoutTestOverrides,
 } from "@t3tools/ship-queue/workerLauncher";
+import { isUntrustedTempDir } from "@t3tools/ship-queue/workerNodeBinary";
 
 import { listRegisteredReposBounded, MAX_REPO_SCAN } from "./PeerShipQueuePreflight.ts";
 
@@ -56,29 +57,27 @@ function isSafeDeployWhere(where: string): boolean {
     .every((seg) => seg && seg !== "." && seg !== ".." && !seg.startsWith("-"));
 }
 
+function isTrustedExecutableFile(candidate: string): boolean {
+  if (!candidate || !NodePath.isAbsolute(candidate) || isUntrustedTempDir(candidate)) return false;
+  try {
+    const st = NodeFS.statSync(candidate);
+    if (!st.isFile()) return false;
+    NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
+    const real = NodeFS.realpathSync(candidate);
+    return Boolean(real) && !isUntrustedTempDir(real);
+  } catch {
+    return false;
+  }
+}
+
 export function resolveShipQueueBinary(): string | null {
   const localBin = NodePath.join(NodeOS.homedir(), ".local", "bin", "ship-queue");
-  try {
-    const st = NodeFS.statSync(localBin);
-    if (st.isFile()) {
-      NodeFS.accessSync(localBin, NodeFS.constants.X_OK);
-      return localBin;
-    }
-  } catch {
-    // Check PATH next.
-  }
-  for (const dir of (process.env.PATH ?? "").split(NodePath.delimiter)) {
-    if (!dir) continue;
+  if (isTrustedExecutableFile(localBin)) return localBin;
+  const cleanPath = withoutAppImageRuntime(process.env).PATH ?? "";
+  for (const dir of cleanPath.split(NodePath.delimiter)) {
+    if (!dir || isUntrustedTempDir(dir)) continue;
     const candidate = NodePath.join(dir, "ship-queue");
-    try {
-      const st = NodeFS.statSync(candidate);
-      if (st.isFile()) {
-        NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-        return candidate;
-      }
-    } catch {
-      // Keep scanning PATH.
-    }
+    if (isTrustedExecutableFile(candidate)) return candidate;
   }
   return null;
 }

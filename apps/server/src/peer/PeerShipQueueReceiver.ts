@@ -16,7 +16,7 @@ import type { ShipQueueDeps } from "@t3tools/ship-queue/types";
 import { cancelJob } from "@t3tools/ship-queue/worker";
 import {
   launchDetachedWorker,
-  resolveWorkerNodeBinary,
+  resolveSystemdScopeRunner,
   withoutAppImageRuntime,
   withoutEphemeralTempDir,
   withoutTestOverrides,
@@ -107,44 +107,87 @@ export class PeerShipQueueReceiver extends Context.Service<
   }
 >()("t3/peer/PeerShipQueueReceiver") {}
 
-function defaultStartControllerWorker(
+export function defaultStartControllerWorker(
   root: string,
   platform: NodeJS.Platform,
   jobId?: string,
+  deps?: {
+    readonly env?: NodeJS.ProcessEnv | undefined;
+    readonly launch?: typeof launchDetachedWorker | undefined;
+    readonly resolveBin?: (() => string | null) | undefined;
+  },
 ): string {
+  const baseEnv = deps?.env ?? process.env;
   const staged = readCurrentWorkerVersion(root);
   if (staged?.entryPath) {
-    const nodePath = resolveWorkerNodeBinary(process.env) ?? undefined;
-    const res = launchDetachedWorker({
-      root,
-      cliPath: staged.entryPath,
-      env: process.env,
-      isAlive: defaultDeps(root).isProcessAlive,
-      platform,
-      ...(nodePath ? { nodePath } : {}),
-      ...(jobId ? { jobId } : {}),
-    });
-    return res.kind === "spawned" ? `worker=${res.via}` : `worker=running pid=${res.pid}`;
+    try {
+      const res = (deps?.launch ?? launchDetachedWorker)({
+        root,
+        cliPath: staged.entryPath,
+        env: baseEnv,
+        isAlive: defaultDeps(root).isProcessAlive,
+        platform,
+        ...(jobId ? { jobId } : {}),
+      });
+      return res.kind === "spawned" ? `worker=${res.via}` : `worker=running pid=${res.pid}`;
+    } catch {
+      return "worker=unavailable";
+    }
   }
-  const bin = resolveShipQueueBinary();
+  const bin = (deps?.resolveBin ?? resolveShipQueueBinary)();
   if (!bin) return "worker=unavailable";
   try {
-    const env = {
+    const env: Record<string, string | undefined> = {
       ...withoutUnsafeWorkerEnv(
-        withoutEphemeralTempDir(
-          withoutTestOverrides(withoutAppImageRuntime(process.env)),
-          platform,
-        ),
+        withoutEphemeralTempDir(withoutTestOverrides(withoutAppImageRuntime(baseEnv)), platform),
       ),
       SHIP_QUEUE_ROOT: root,
     };
-    const child = NodeChildProcess.spawn(bin, ["work"], {
+    const scope = resolveSystemdScopeRunner(platform, env);
+    if (scope) {
+      env.XDG_RUNTIME_DIR = scope.runtimeDir;
+      if (scope.dbusAddress && !env.DBUS_SESSION_BUS_ADDRESS?.trim()) {
+        env.DBUS_SESSION_BUS_ADDRESS = scope.dbusAddress;
+      }
+    }
+    const workerArgv = scope
+      ? [
+          scope.bin,
+          "--user",
+          "--scope",
+          "--quiet",
+          "--collect",
+          "--description=ship-queue-worker:fallback",
+          "-p",
+          "TimeoutStopSec=5s",
+          "--",
+          bin,
+          "work",
+        ]
+      : [bin, "work"];
+    const setsid =
+      platform === "linux"
+        ? ["/usr/bin/setsid", "/bin/setsid"].find((p) => {
+            try {
+              return (
+                NodeFS.statSync(p).isFile() && (NodeFS.accessSync(p, NodeFS.constants.X_OK), true)
+              );
+            } catch {
+              return false;
+            }
+          })
+        : undefined;
+    const [command, args] = setsid
+      ? [setsid, ["--fork", ...workerArgv]]
+      : [workerArgv[0]!, workerArgv.slice(1)];
+    const child = NodeChildProcess.spawn(command, args, {
       detached: true,
       stdio: "ignore",
       env,
+      cwd: root,
     });
     child.unref();
-    return "worker=detached";
+    return scope ? "worker=systemd-scope" : "worker=detached";
   } catch {
     return "worker=unavailable";
   }

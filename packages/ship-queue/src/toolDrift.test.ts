@@ -1413,8 +1413,8 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     const repoDir = NodePath.join(tmp, "repo");
     NodeFS.mkdirSync(repoDir, { recursive: true });
     NodeFS.writeFileSync(
-      NodePath.join(repoDir, "playbook.json"),
-      JSON.stringify({ ci: { needs: ["vp"] } }),
+      NodePath.join(repoDir, ".ship-queue.conf"),
+      "ship_repo=owner/app\nship_ci_tool=vp@>=1.8.0\nship_ci_arch=x86_64\n",
     );
     writeRegistration(queueRoot, "owner/app", { primary: repoDir, remoteUrl: "git@example:o/a" });
 
@@ -1469,11 +1469,12 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
         vp: "1.8.0",
       },
     };
+    let targetVpVersion = "1.11.1";
     let nowMs = 1_800_000_000_000;
     const fake = makeFakeHostEnv(stateByHost, {
       nowMs: () => nowMs,
       onInstall: (host) => {
-        stateByHost[host]!.vp = "1.11.1";
+        stateByHost[host]!.vp = targetVpVersion;
       },
     });
 
@@ -1545,5 +1546,64 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     });
     expect(wave3.skipped).toBe(true);
     expect(wave3.skipReason).toBe("interval");
+
+    // Targeted --repo reconcile does NOT stamp global or per-host lastManifestDigest.
+    targetVpVersion = "1.12.0";
+    writeManifest(">=1.12.0");
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".ship-queue.conf"),
+      "ship_repo=owner/app\nship_ci_tool=vp@>=1.12.0\nship_ci_arch=x86_64\n",
+    );
+    nowMs += 5_000;
+    const beforeTargeted = readToolDriftReconcileState(queueRoot);
+    const targeted = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      targetRepo: "owner/app",
+      maxHostsPerPass: 3,
+      deps: fake.deps,
+    });
+    expect(targeted.attempted).toEqual(["ci-x86-1", "ci-x86-2", "ci-x86-3"]);
+    const afterTargeted = readToolDriftReconcileState(queueRoot);
+    expect(afterTargeted.lastManifestDigest).toBe(beforeTargeted.lastManifestDigest);
+    expect(afterTargeted.hosts["ci-x86-1"]?.lastManifestDigest).toBe(
+      beforeTargeted.hosts["ci-x86-1"]?.lastManifestDigest,
+    );
+
+    // An in-flight host does NOT cause 5-second spinning on reconcileDueToolDrift.
+    targetVpVersion = "1.13.0";
+    writeManifest(">=1.13.0");
+    nowMs += 5_000;
+    expect(tryClaimInFlightHost(queueRoot, "ci-x86-1")).toBe(true);
+    try {
+      const inFlightPass = await reconcileDueToolDrift({
+        queueRoot,
+        manifestPath,
+        marscodeRoot: null,
+        sweepIntervalMs: 300_000,
+        cooldownAfterSuccessMs: 600_000,
+        maxHostsPerPass: 3,
+        deps: fake.deps,
+      });
+      expect(inFlightPass.skippedInFlight).toEqual(["ci-x86-1"]);
+      expect(inFlightPass.attempted).toEqual(["ci-x86-2", "ci-x86-3"]);
+      const commandsAfterFirst = fake.commands.length;
+      nowMs += 5_000;
+      const noSpin = await reconcileDueToolDrift({
+        queueRoot,
+        manifestPath,
+        marscodeRoot: null,
+        sweepIntervalMs: 300_000,
+        cooldownAfterSuccessMs: 600_000,
+        maxHostsPerPass: 3,
+        deps: fake.deps,
+      });
+      expect(noSpin.skipped).toBe(true);
+      expect(noSpin.skipReason).toBe("interval");
+      expect(fake.commands.length).toBe(commandsAfterFirst);
+    } finally {
+      releaseInFlightHost(queueRoot, "ci-x86-1");
+    }
   });
 });

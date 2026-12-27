@@ -15,11 +15,7 @@ import { MINIMUM_RELEASE_AGE, type ExportPatchReceipt } from "./depsExportPatch.
 import { buildPinPackageRules, buildRenovateCustomManagers, validatePinsSpec } from "./pins.ts";
 import { isProcessAlive } from "./processIdentity.ts";
 import type { ProcessRunner } from "./types.ts";
-import {
-  launchDetachedWorker,
-  resolveWorkerNodeBinary,
-  withoutAppImageRuntime,
-} from "./workerLauncher.ts";
+import { launchDetachedWorker, withoutAppImageRuntime } from "./workerLauncher.ts";
 import { readCurrentWorkerVersion } from "./workerVersion.ts";
 
 const RENOVATE_TIMEOUT_MS = 30 * 60_000;
@@ -86,7 +82,6 @@ function resolveCliEntry(queueRoot: string): string {
 }
 
 export function defaultLaunchAutoDepsWorker(queueRoot: string, jobId: string): void {
-  const nodePath = resolveWorkerNodeBinary(process.env) ?? undefined;
   launchDetachedWorker({
     root: queueRoot,
     cliPath: resolveCliEntry(queueRoot),
@@ -94,7 +89,6 @@ export function defaultLaunchAutoDepsWorker(queueRoot: string, jobId: string): v
     isAlive: isProcessAlive,
     // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone ship-queue runtime has no Effect runtime.
     platform: NodeOS.platform(),
-    ...(nodePath ? { nodePath } : {}),
     jobId,
   });
 }

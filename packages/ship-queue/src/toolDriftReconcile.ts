@@ -13,11 +13,15 @@ import {
   type ToolDriftReport,
 } from "./toolDrift.ts";
 import {
-  computeManifestDigest,
+  buildProvisionFailureHostState,
+  buildProvisionSuccessHostState,
+  buildRootApprovalHostState,
+  computeEffectiveManifestDigest,
   isPermanentRootProvisionError,
   mergeAndWriteReconcileState,
   readToolDriftReconcileState,
   type HostReconcileState,
+  type HostRootMeta,
 } from "./toolDriftReconcileState.ts";
 import {
   buildHostRootGrantPlan,
@@ -130,6 +134,12 @@ export async function reconcileToolDrift(
     input.cooldownAfterSuccessMs ?? DEFAULT_SUCCESS_COOLDOWN_MS,
   );
 
+  // Snapshot the merged catalog+hosts manifest before probing so mid-probe bumps are never masked.
+  const loadedManifest = loadCiHostsManifest({ overridePath: input.manifestPath });
+  const manifest = loadedManifest.ok ? loadedManifest.manifest : undefined;
+  const manifestDigest = manifest ? computeEffectiveManifestDigest(manifest) : undefined;
+  const recordManifestDigest = input.targetRepo ? undefined : manifestDigest;
+
   const beforeRes = await checkHostsToolDrift({
     queueRoot: input.queueRoot,
     manifestPath: input.manifestPath,
@@ -152,11 +162,6 @@ export async function reconcileToolDrift(
   }
 
   const state = readToolDriftReconcileState(input.queueRoot);
-  const loadedManifest = loadCiHostsManifest({ overridePath: input.manifestPath });
-  const manifest = loadedManifest.ok ? loadedManifest.manifest : undefined;
-  const manifestDigest = computeManifestDigest(
-    (loadedManifest.ok ? loadedManifest.path : undefined) ?? input.manifestPath,
-  );
   const cachedProbes = manifest ? readCachedProbesByHost(input.queueRoot, manifest) : {};
   const updatedHosts: Record<string, HostReconcileState> = {};
   let hitHostLimit = false;
@@ -213,13 +218,6 @@ export async function reconcileToolDrift(
       }
       continue;
     }
-    if (attempted.length >= maxHosts) {
-      hitHostLimit = true;
-      if (hostDrift.rootRequiredTools.length > 0) {
-        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
-      }
-      break;
-    }
     const manifestChanged = Boolean(
       manifestDigest && prevHostState?.lastManifestDigest !== manifestDigest,
     );
@@ -235,6 +233,13 @@ export async function reconcileToolDrift(
       }
       continue;
     }
+    if (attempted.length >= maxHosts) {
+      hitHostLimit = true;
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
+      break;
+    }
     if (!tryClaimInFlightHost(input.queueRoot, hostDrift.host)) {
       skippedInFlight.push(hostDrift.host);
       if (hostDrift.rootRequiredTools.length > 0) {
@@ -243,11 +248,7 @@ export async function reconcileToolDrift(
       continue;
     }
 
-    let nextRootMeta: {
-      readonly lastRootRequestId?: string | undefined;
-      readonly lastRootRequestAtMs?: number | undefined;
-      readonly blockedRootRequestId?: string | undefined;
-    } = {
+    let nextRootMeta: HostRootMeta = {
       ...(prevHostState?.lastRootRequestId
         ? { lastRootRequestId: prevHostState.lastRootRequestId }
         : {}),
@@ -282,16 +283,7 @@ export async function reconcileToolDrift(
             lastRootRequestId: grantPlan.request.request,
             lastRootRequestAtMs: approvalAtMs,
           };
-          updatedHosts[hostDrift.host] = {
-            lastAttemptAtMs: prevHostState?.lastAttemptAtMs ?? 0,
-            consecutiveFailures: prevHostState?.consecutiveFailures ?? 0,
-            nextEligibleAtMs: prevHostState?.nextEligibleAtMs ?? 0,
-            ...(prevHostState?.lastError ? { lastError: prevHostState.lastError } : {}),
-            ...(prevHostState?.lastInstalledTools
-              ? { lastInstalledTools: prevHostState.lastInstalledTools }
-              : {}),
-            ...nextRootMeta,
-          };
+          updatedHosts[hostDrift.host] = buildRootApprovalHostState(prevHostState, nextRootMeta);
         }
         if (approval.approved && grantPlan.automatedRoot) {
           approvedRootTools = [...grantPlan.tools];
@@ -344,25 +336,15 @@ export async function reconcileToolDrift(
         if (installed.length > 0) {
           provisioned.push({ host: hostDrift.host, tools: installed });
         }
-        const clearBlocked = approvedRootTools.length > 0 || !grantPlan;
-        const successRootMeta = clearBlocked
-          ? {
-              ...(nextRootMeta.lastRootRequestId
-                ? { lastRootRequestId: nextRootMeta.lastRootRequestId }
-                : {}),
-              ...(nextRootMeta.lastRootRequestAtMs !== undefined
-                ? { lastRootRequestAtMs: nextRootMeta.lastRootRequestAtMs }
-                : {}),
-            }
-          : nextRootMeta;
-        updatedHosts[hostDrift.host] = {
-          lastAttemptAtMs: finishedAtMs,
-          consecutiveFailures: 0,
-          nextEligibleAtMs: finishedAtMs + successCooldownMs,
-          lastInstalledTools: installed,
-          ...(manifestDigest ? { lastManifestDigest: manifestDigest } : {}),
-          ...successRootMeta,
-        };
+        updatedHosts[hostDrift.host] = buildProvisionSuccessHostState({
+          prev: prevHostState,
+          finishedAtMs,
+          successCooldownMs,
+          installed,
+          recordManifestDigest,
+          clearBlocked: approvedRootTools.length > 0 || !grantPlan,
+          rootMeta: nextRootMeta,
+        });
       } else {
         const failures = (prevHostState?.consecutiveFailures ?? 0) + 1;
         const backoff = Math.min(maxBackoffMs, minBackoffMs * 2 ** (failures - 1));
@@ -376,7 +358,7 @@ export async function reconcileToolDrift(
             `PROVISION host=${hostDrift.host} root result=blocked_until_changed: ${prov.message}`,
           );
         }
-        const failedRootMeta =
+        const failedRootMeta: HostRootMeta =
           approvedRootTools.length > 0 && grantPlan
             ? {
                 lastRootRequestId: grantPlan.request.request,
@@ -386,14 +368,15 @@ export async function reconcileToolDrift(
                   : {}),
               }
             : nextRootMeta;
-        updatedHosts[hostDrift.host] = {
-          lastAttemptAtMs: finishedAtMs,
-          consecutiveFailures: failures,
-          nextEligibleAtMs: finishedAtMs + backoff,
-          lastError: prov.message,
-          ...(manifestDigest ? { lastManifestDigest: manifestDigest } : {}),
-          ...failedRootMeta,
-        };
+        updatedHosts[hostDrift.host] = buildProvisionFailureHostState({
+          prev: prevHostState,
+          finishedAtMs,
+          failures,
+          backoffMs: backoff,
+          error: prov.message,
+          recordManifestDigest,
+          rootMeta: failedRootMeta,
+        });
       }
     } finally {
       releaseInFlightHost(input.queueRoot, hostDrift.host);
@@ -404,7 +387,7 @@ export async function reconcileToolDrift(
     input.queueRoot,
     Math.max(sweepStartMs, nowFn()),
     updatedHosts,
-    hitHostLimit || skippedInFlight.length > 0 ? undefined : manifestDigest,
+    hitHostLimit ? undefined : recordManifestDigest,
   );
 
   let afterReport = beforeRes.report;
@@ -460,7 +443,11 @@ export async function reconcileDueToolDrift(
     };
   }
   const state = readToolDriftReconcileState(input.queueRoot);
-  const manifestDigest = computeManifestDigest(manifestFile);
+  const loadedManifest = loadCiHostsManifest({ overridePath: manifestFile });
+  const manifestDigest =
+    loadedManifest.ok && loadedManifest.manifest
+      ? computeEffectiveManifestDigest(loadedManifest.manifest)
+      : undefined;
   const manifestChanged = Boolean(manifestDigest && state.lastManifestDigest !== manifestDigest);
   if (
     !input.force &&

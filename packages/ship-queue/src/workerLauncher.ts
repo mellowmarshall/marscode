@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Starts version-pinned queue workers outside the caller's lifecycle: upgrades never block on draining older workers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { isAgentSessionEnvKey } from "@t3tools/host-guards/proc-identity";
 import {
@@ -16,6 +15,13 @@ import {
   pruneDeadWorkerLocks,
   type IsAlive,
 } from "./processLocks.ts";
+import {
+  isExecutableFile,
+  isTrustedWorkerNodeExecutable,
+  isUntrustedTempDir,
+  resolveWorkerNodeBinary,
+  safeRealpath,
+} from "./workerNodeBinary.ts";
 import { workerScopeDescription } from "./workerScope.ts";
 import {
   isSafeVersionId,
@@ -63,24 +69,6 @@ const WORKER_EXTRA_STRIP_KEYS = new Set([
   "T3CODE_WORKTREE_PATH",
 ]);
 
-function isUntrustedTempDir(dir: string): boolean {
-  const trimmed = dir.trim();
-  if (!trimmed || !NodePath.isAbsolute(trimmed)) return true;
-  const normalized = NodePath.posix.normalize(trimmed);
-  return ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/dev/shm"].some(
-    (p) => normalized === p || normalized.startsWith(`${p}/`),
-  );
-}
-
-function defaultIsExecutable(candidate: string): boolean {
-  try {
-    NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function defaultIsOwnedSocket(filePath: string, expectedUid?: number): boolean {
   try {
     const st = NodeFS.lstatSync(filePath);
@@ -93,7 +81,7 @@ function defaultIsOwnedSocket(filePath: string, expectedUid?: number): boolean {
 function onPath(
   binary: string,
   env: Readonly<Record<string, string | undefined>>,
-  isExecutable: (path: string) => boolean = defaultIsExecutable,
+  isExecutable: (path: string) => boolean = isExecutableFile,
 ): string | null {
   for (const dir of (env.PATH ?? "").split(NodePath.delimiter)) {
     if (!dir || isUntrustedTempDir(dir)) continue;
@@ -105,7 +93,7 @@ function onPath(
 
 function firstExecutable(
   paths: ReadonlyArray<string>,
-  isExecutable: (path: string) => boolean = defaultIsExecutable,
+  isExecutable: (path: string) => boolean = isExecutableFile,
 ): string | null {
   for (const candidate of paths) {
     if (isExecutable(candidate)) return candidate;
@@ -123,68 +111,6 @@ const APPIMAGE_RUNTIME_KEYS = [
   "ELECTRON_RUN_AS_NODE",
 ] as const;
 const MOUNT_PATH_LIST_KEYS = ["PATH", "XDG_DATA_DIRS", "GSETTINGS_SCHEMA_DIR"] as const;
-const TRUSTED_NODE_EXE_RE = /^(?:node|bun)(?:\.exe)?$/i;
-
-function safeRealpath(filePath: string): string {
-  try {
-    return NodeFS.realpathSync(filePath);
-  } catch {
-    return filePath;
-  }
-}
-
-function isTrustedWorkerNodeExecutable(
-  filePath: string | undefined,
-  isExecutable: (path: string) => boolean,
-  realpath: (path: string) => string,
-): filePath is string {
-  if (!filePath || !NodePath.isAbsolute(filePath) || isUntrustedTempDir(filePath)) return false;
-  if (!TRUSTED_NODE_EXE_RE.test(NodePath.basename(filePath))) return false;
-  if (!isExecutable(filePath)) return false;
-  const resolved = realpath(filePath);
-  return (
-    Boolean(resolved) &&
-    !isUntrustedTempDir(resolved) &&
-    TRUSTED_NODE_EXE_RE.test(NodePath.basename(resolved))
-  );
-}
-
-/**
- * Resolves a host `node`/`bun` executable outside `/tmp` and AppImage mounts for detached workers.
- * Inside an Electron AppImage server (`process.execPath === "/tmp/.mount_.../t3code"`), falling
- * back to `process.execPath` spawns a worker that `marscode-host-guard` rejects as untrusted.
- */
-export function resolveWorkerNodeBinary(
-  env: Readonly<Record<string, string | undefined>>,
-  options?: {
-    readonly execPath?: string | undefined;
-    readonly homeDir?: string | undefined;
-    readonly isExecutable?: ((path: string) => boolean) | undefined;
-    readonly realpath?: ((path: string) => string) | undefined;
-  },
-): string | null {
-  const isExecutable = options?.isExecutable ?? defaultIsExecutable;
-  const realpath = options?.realpath ?? safeRealpath;
-  const execPath = options?.execPath ?? process.execPath;
-  if (isTrustedWorkerNodeExecutable(execPath, isExecutable, realpath)) {
-    return execPath;
-  }
-  const home = options?.homeDir ?? NodeOS.homedir();
-  if (home) {
-    const ciNode = NodePath.join(home, ".local", "share", "ship-queue-ci", "node", "bin", "node");
-    if (isTrustedWorkerNodeExecutable(ciNode, isExecutable, realpath)) {
-      return ciNode;
-    }
-  }
-  const cleanEnv = withoutAppImageRuntime(env);
-  const pathNode = onPath("node", cleanEnv, isExecutable);
-  if (pathNode && isTrustedWorkerNodeExecutable(pathNode, isExecutable, realpath)) {
-    return pathNode;
-  }
-  return firstExecutable(["/usr/local/bin/node", "/usr/bin/node"], (candidate) =>
-    isTrustedWorkerNodeExecutable(candidate, isExecutable, realpath),
-  );
-}
 
 /**
  * The caller's env without the AppImage MarsCode runs from. The worker outlives MarsCode: once a
@@ -303,7 +229,7 @@ export function resolveSystemdScopeRunner(
   const isOwnedSocket =
     options?.isOwnedSocket ??
     (options?.existsSync ? (p: string) => options.existsSync!(p) : defaultIsOwnedSocket);
-  const isExecutable = options?.isExecutable ?? defaultIsExecutable;
+  const isExecutable = options?.isExecutable ?? isExecutableFile;
   const uid = options?.uid ?? (typeof process.getuid === "function" ? process.getuid() : undefined);
   const candidates: string[] = [];
   if (uid !== undefined) {
@@ -423,7 +349,12 @@ export function launchDetachedWorker(input: LaunchInput): LaunchResult {
     };
   }
 
-  const node = input.nodePath ?? resolveWorkerNodeBinary(input.env);
+  const node =
+    input.nodePath !== undefined
+      ? isTrustedWorkerNodeExecutable(input.nodePath, isExecutableFile, safeRealpath)
+        ? input.nodePath
+        : null
+      : resolveWorkerNodeBinary(input.env);
   if (!node) {
     throw new Error(
       "Refused to launch ship-queue worker: no trusted host node binary found outside temporary/AppImage mounts",

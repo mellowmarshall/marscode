@@ -9,7 +9,6 @@ import { watcherBlock } from "@t3tools/ship-queue/cli";
 import {
   git,
   gitOut,
-  gitPlain,
   isAncestor,
   resolveBaseBranch,
   revParse,
@@ -427,7 +426,7 @@ export async function handlePeerSubmit(input: {
       return { httpStatus: 200, exitCode: 0, stdout, stderr, jobId: res.id };
     } finally {
       NodeFS.rmSync(bundlePath, { force: true });
-      await gitPlain(deps.run, primary, ["update-ref", "-d", tempRef]).catch(() => {});
+      await git(deps.run, primary, ["update-ref", "-d", tempRef]).catch(() => {});
       if (createdPreflight) {
         await git(deps.run, primary, ["worktree", "remove", "--force", preflightWt]).catch(
           () => {},

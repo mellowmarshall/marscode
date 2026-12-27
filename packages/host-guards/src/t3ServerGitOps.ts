@@ -376,6 +376,8 @@ function isT3ServerHooklessCheckout(sub: ReadonlyArray<string>, isPrimary: boole
   return hasDetach && refs === 1;
 }
 
+const PEER_BUNDLE_TEMP_REF_RE = /^refs\/remotes\/peer-bundle\/[0-9a-f]{12}$/;
+
 function isT3ServerHooklessUpdateRef(sub: ReadonlyArray<string>, repo: RepoInfo): boolean {
   const args = sub.slice(1);
   const isDelete = args[0] === "-d";
@@ -385,6 +387,9 @@ function isT3ServerHooklessUpdateRef(sub: ReadonlyArray<string>, repo: RepoInfo)
     return false;
   }
   const ref = rest[0] ?? "";
+  if (isDelete && PEER_BUNDLE_TEMP_REF_RE.test(ref)) {
+    return true;
+  }
   if (ref.startsWith("refs/t3code/handoff/")) {
     return ref.length > "refs/t3code/handoff/".length && !ref.includes("..");
   }
