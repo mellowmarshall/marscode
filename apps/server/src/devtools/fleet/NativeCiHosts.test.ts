@@ -748,6 +748,27 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
     }>;
     expect(panelTools2.find((t) => t.name === "uv")?.range).toBe(">=0.91.0");
     expect(panelTools2.find((t) => t.name === "uv")?.state).toBe("missing");
+
+    // Host goes unreachable later -> advancing origin/main must NEVER resurrect it from pre-outage .probe!
+    const probePath = hostProbeFilePath(queueRoot, "local");
+    const preOutageSec = Math.floor(Date.parse("2026-12-27T12:00:00.000Z") / 1000);
+    NodeFS.utimesSync(probePath, preOutageSec, preOutageSec);
+    NodeFS.writeFileSync(
+      stateFile,
+      JSON.stringify({
+        schema: 1,
+        at: "2026-12-27T12:05:00.000Z",
+        manifest: manifestPath,
+        hosts: [{ name: "local", ssh: null, reached: false, probed_at: null, tools: [] }],
+      }),
+      "utf8",
+    );
+    writeCatalog("0.92.0");
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "uv 0.92.0"]);
+    git(["update-ref", "refs/remotes/origin/main", git(["rev-parse", "HEAD"])]);
+
+    expect(ciHosts.getPanel().report?.hosts[0]?.reached).toBe(false);
   });
 
   effectIt.effect(

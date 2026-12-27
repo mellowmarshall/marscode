@@ -175,10 +175,16 @@ export function reconcileHostsReport(input: {
       Boolean(loaded.catalogFingerprint) &&
       probe !== null &&
       probe.__catalog_fp !== loaded.catalogFingerprint;
+    const reportOverridesOlderProbe =
+      existing?.reached === false &&
+      Number.isFinite(existingMs) &&
+      probeMtime !== null &&
+      probeMtime <= existingMs;
     const hasNewerProbe =
       fullManifest !== null &&
       probeMtime !== null &&
       probe !== null &&
+      !reportOverridesOlderProbe &&
       (!existing ||
         !Number.isFinite(existingMs) ||
         probeMtime > existingMs ||

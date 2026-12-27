@@ -1,7 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Fast MarsCode CLI/guards sync to remote CI hosts and pre-route lag reconciliation.
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+
+import { canonicalConfigHomeDir } from "@t3tools/guard-protocol/config-home";
 
 import { loadCiHostsManifest, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
 import { withHostMaintenanceLock } from "./hostMaintenanceLock.ts";
@@ -111,12 +112,18 @@ export async function reconcileMarscodeToolsOnHost(input: {
       };
 }
 
-/** Resolves the local MarsCode primary repository if present on this host. */
+/**
+ * Resolves the local MarsCode primary repository if present on this host. Uses
+ * `canonicalConfigHomeDir(env)` when `homeDir` is omitted so forged `HOME` cannot redirect a worker.
+ */
 export function resolveMarscodePrimary(
   env: Readonly<Record<string, string | undefined>> = process.env,
-  homeDir: string = NodeOS.homedir(),
+  homeDir?: string,
 ): string | null {
-  const candidates = [env.MARSCODE_ROOT?.trim(), NodePath.join(homeDir, "Dev", "marscode")].filter(
+  const envRoot = env.MARSCODE_ROOT?.trim();
+  if (homeDir === undefined && env.VITEST && !envRoot) return null;
+  const resolvedHome = homeDir ?? canonicalConfigHomeDir(env);
+  const candidates = [envRoot, NodePath.join(resolvedHome, "Dev", "marscode")].filter(
     (p): p is string => Boolean(p),
   );
   for (const dir of candidates) {
@@ -217,7 +224,7 @@ async function runEnsureRemoteHostCurrent(input: {
   const marscodeRoot =
     input.marscodeRoot !== undefined
       ? input.marscodeRoot
-      : resolveMarscodePrimary(process.env, input.deps?.homeDir ?? NodeOS.homedir());
+      : resolveMarscodePrimary(process.env, input.deps?.homeDir);
   if (!marscodeRoot) return { status: "skipped", reason: "no local marscode checkout" };
 
   const targetSha = await resolveTargetPayloadSha(marscodeRoot, input.sourceRef, input.deps);
@@ -248,7 +255,7 @@ async function runEnsureRemoteHostCurrent(input: {
     }
     const bundleCacheDir = payloadBundleCacheDir(
       loaded.manifest.hosts,
-      input.deps?.homeDir ?? NodeOS.homedir(),
+      input.deps?.homeDir ?? canonicalConfigHomeDir(process.env),
     );
     if (!bundleCacheDir) {
       return { status: "skipped", reason: "manifest has no local host for bundle cache" };

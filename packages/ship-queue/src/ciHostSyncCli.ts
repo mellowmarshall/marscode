@@ -55,10 +55,10 @@ export async function runHostsSyncSubcommand(input: {
   const explicitRef = refIdx >= 0 ? rest[refIdx + 1] : undefined;
   const marscodeRoot = explicitSource || io.cwd;
   const sourceRef = explicitRef || "HEAD";
+  const useExplicitCatalog = !exceptionsOnly && Boolean(explicitSource || explicitRef);
   const loaded = loadCiHostsManifest({
     overridePath: manifestPath,
-    ...(!exceptionsOnly && explicitSource ? { marscodeRoot: explicitSource } : {}),
-    ...(!exceptionsOnly && explicitRef ? { sourceRef: explicitRef } : {}),
+    ...(useExplicitCatalog ? { marscodeRoot, sourceRef } : {}),
     homeDir: hostDeps?.homeDir,
   });
   if (!loaded.ok || !loaded.manifest) {
@@ -150,9 +150,21 @@ export async function runHostsSyncSubcommand(input: {
           }
         }
         if (reconcileMarscode) {
+          const syncedManifest = res.sha
+            ? loadCiHostsManifest({
+                overridePath: manifestPath,
+                marscodeRoot,
+                sourceRef: res.sha,
+                homeDir: hostDeps?.homeDir,
+              })
+            : null;
+          if (syncedManifest && (!syncedManifest.ok || !syncedManifest.manifest)) {
+            io.stderr(`ship-queue hosts sync: ${syncedManifest.errors.join("; ")}\n`);
+            return false;
+          }
           const rec = await reconcileMarscodeToolsOnHost({
             host,
-            manifest: loaded.manifest!,
+            manifest: syncedManifest?.manifest ?? loaded.manifest!,
             onProgress: (line) => io.stdout(`${line}\n`),
             deps: hostDeps,
           });
