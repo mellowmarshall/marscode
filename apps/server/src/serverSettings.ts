@@ -445,11 +445,13 @@ export class ServerSettingsService extends Context.Service<
       instance: ProviderInstanceConfig,
     ) => Effect.Effect<boolean, ServerSettingsError>;
 
-    readonly provisionMcpServer?: (
-      name: McpServerName,
-      server: McpServerConfig,
-      options?: { readonly eager?: boolean | undefined },
-    ) => Effect.Effect<boolean, ServerSettingsError>;
+    readonly provisionMcpServers?: (
+      entries: ReadonlyArray<{
+        readonly name: McpServerName;
+        readonly server: McpServerConfig;
+        readonly eager?: boolean | undefined;
+      }>,
+    ) => Effect.Effect<ReadonlyArray<McpServerName>, ServerSettingsError>;
 
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
     readonly updateProjectMcpServer: (
@@ -570,35 +572,49 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         );
       }).pipe(Effect.map(() => applied));
     },
-    provisionMcpServer: (name, server, options) => {
-      let applied = false;
-      return updateTestSettings((currentSettings) => {
-        if (
-          Object.hasOwn(currentSettings.mcpServers, name) ||
-          currentSettings.autoProvisionedMcpServerNames.includes(name) ||
-          isManagedSettingPath(managedPolicy, "mcpServers") ||
-          isManagedSettingPath(managedPolicy, "autoProvisionedMcpServerNames")
-        ) {
-          return Effect.succeed(currentSettings);
-        }
-        applied = true;
-        const shouldAddEager =
-          options?.eager === true &&
-          !currentSettings.eagerMcpServers.includes(name) &&
-          !isManagedSettingPath(managedPolicy, "eagerMcpServers");
-        return Effect.succeed({
-          ...currentSettings,
-          mcpServers: {
-            ...currentSettings.mcpServers,
-            [name]: server,
-          },
-          autoProvisionedMcpServerNames: [...currentSettings.autoProvisionedMcpServerNames, name],
-          ...(shouldAddEager
-            ? { eagerMcpServers: [...currentSettings.eagerMcpServers, name] }
-            : {}),
-        });
-      }).pipe(Effect.map(() => applied));
-    },
+    provisionMcpServers: (entries) =>
+      Effect.suspend(() => {
+        if (entries.length === 0) return Effect.succeed<ReadonlyArray<McpServerName>>([]);
+        let applied: Array<McpServerName> = [];
+        return updateTestSettings((currentSettings) => {
+          applied = [];
+          if (
+            isManagedSettingPath(managedPolicy, "mcpServers") ||
+            isManagedSettingPath(managedPolicy, "autoProvisionedMcpServerNames")
+          ) {
+            return Effect.succeed(currentSettings);
+          }
+          const nextServers: Record<string, McpServerConfig> = { ...currentSettings.mcpServers };
+          const nextAutoProvisioned = [...currentSettings.autoProvisionedMcpServerNames];
+          const autoSet = new Set<string>(nextAutoProvisioned);
+          const nextEager = [...currentSettings.eagerMcpServers];
+          const eagerSet = new Set<string>(nextEager);
+          const eagerLocked = isManagedSettingPath(managedPolicy, "eagerMcpServers");
+          for (const entry of entries) {
+            if (Object.hasOwn(nextServers, entry.name) || autoSet.has(entry.name)) continue;
+            nextServers[entry.name] = entry.server;
+            nextAutoProvisioned.push(entry.name);
+            autoSet.add(entry.name);
+            applied.push(entry.name);
+            if (
+              entry.eager === true &&
+              entry.server.transport.type === "stdio" &&
+              !eagerLocked &&
+              !eagerSet.has(entry.name)
+            ) {
+              nextEager.push(entry.name);
+              eagerSet.add(entry.name);
+            }
+          }
+          if (applied.length === 0) return Effect.succeed(currentSettings);
+          return Effect.succeed({
+            ...currentSettings,
+            mcpServers: nextServers as ServerSettings["mcpServers"],
+            autoProvisionedMcpServerNames: nextAutoProvisioned,
+            eagerMcpServers: nextEager,
+          });
+        }).pipe(Effect.map(() => applied));
+      }),
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
@@ -2167,37 +2183,53 @@ const make = Effect.gen(function* () {
         { skipWhenSameRef: true },
       ).pipe(Effect.map(() => applied));
     },
-    provisionMcpServer: (name, server, options) => {
-      let applied = false;
-      return updateAndPersistSettings(
-        {},
-        (current) => {
-          if (
-            Object.hasOwn(current.mcpServers, name) ||
-            current.autoProvisionedMcpServerNames.includes(name) ||
-            isManagedSettingPath(managedPolicy, "mcpServers") ||
-            isManagedSettingPath(managedPolicy, "autoProvisionedMcpServerNames")
-          ) {
-            return Effect.succeed(current);
-          }
-          applied = true;
-          const shouldAddEager =
-            options?.eager === true &&
-            !current.eagerMcpServers.includes(name) &&
-            !isManagedSettingPath(managedPolicy, "eagerMcpServers");
-          return Effect.succeed({
-            ...current,
-            mcpServers: {
-              ...current.mcpServers,
-              [name]: server,
-            },
-            autoProvisionedMcpServerNames: [...current.autoProvisionedMcpServerNames, name],
-            ...(shouldAddEager ? { eagerMcpServers: [...current.eagerMcpServers, name] } : {}),
-          });
-        },
-        { skipWhenSameRef: true },
-      ).pipe(Effect.map(() => applied));
-    },
+    provisionMcpServers: (entries) =>
+      Effect.suspend(() => {
+        if (entries.length === 0) return Effect.succeed<ReadonlyArray<McpServerName>>([]);
+        let applied: Array<McpServerName> = [];
+        return updateAndPersistSettings(
+          {},
+          (current) => {
+            applied = [];
+            if (
+              isManagedSettingPath(managedPolicy, "mcpServers") ||
+              isManagedSettingPath(managedPolicy, "autoProvisionedMcpServerNames")
+            ) {
+              return Effect.succeed(current);
+            }
+            const nextServers: Record<string, McpServerConfig> = { ...current.mcpServers };
+            const nextAutoProvisioned = [...current.autoProvisionedMcpServerNames];
+            const autoSet = new Set<string>(nextAutoProvisioned);
+            const nextEager = [...current.eagerMcpServers];
+            const eagerSet = new Set<string>(nextEager);
+            const eagerLocked = isManagedSettingPath(managedPolicy, "eagerMcpServers");
+            for (const entry of entries) {
+              if (Object.hasOwn(nextServers, entry.name) || autoSet.has(entry.name)) continue;
+              nextServers[entry.name] = entry.server;
+              nextAutoProvisioned.push(entry.name);
+              autoSet.add(entry.name);
+              applied.push(entry.name);
+              if (
+                entry.eager === true &&
+                entry.server.transport.type === "stdio" &&
+                !eagerLocked &&
+                !eagerSet.has(entry.name)
+              ) {
+                nextEager.push(entry.name);
+                eagerSet.add(entry.name);
+              }
+            }
+            if (applied.length === 0) return Effect.succeed(current);
+            return Effect.succeed({
+              ...current,
+              mcpServers: nextServers as ServerSettings["mcpServers"],
+              autoProvisionedMcpServerNames: nextAutoProvisioned,
+              eagerMcpServers: nextEager,
+            });
+          },
+          { skipWhenSameRef: true },
+        ).pipe(Effect.map(() => applied));
+      }),
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),

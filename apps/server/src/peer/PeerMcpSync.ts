@@ -25,6 +25,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
@@ -141,12 +142,24 @@ const makeReceiver = Effect.gen(function* () {
       const locked =
         isManagedSettingPath(serverSettings.managedPolicy, "mcpServers") ||
         isManagedSettingPath(serverSettings.managedPolicy, "autoProvisionedMcpServerNames");
-      if (locked) {
+      if (locked || serverSettings.provisionMcpServers === undefined) {
+        return { applied: [], skipped: uniqueEntries.map((entry) => entry.name) };
+      }
+
+      const currentSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      const existingNames = new Set<string>([
+        ...Object.keys(currentSettings?.mcpServers ?? {}),
+        ...(currentSettings?.autoProvisionedMcpServerNames ?? []),
+      ]);
+      const candidates = uniqueEntries.filter((entry) => !existingNames.has(entry.name));
+      if (candidates.length === 0) {
         return { applied: [], skipped: uniqueEntries.map((entry) => entry.name) };
       }
 
       const prepared = yield* Effect.forEach(
-        uniqueEntries,
+        candidates,
         Effect.fnUntraced(function* (entry) {
           const sanitizedTransport = sanitizeIncomingMcpTransport(
             entry.transport,
@@ -180,27 +193,33 @@ const makeReceiver = Effect.gen(function* () {
         { concurrency: COMMAND_CHECK_CONCURRENCY },
       );
 
-      const applied: Array<McpServerName> = [];
-      const skipped: Array<McpServerName> = [];
-
+      const toProvision: Array<{
+        readonly name: McpServerName;
+        readonly server: McpServerConfig;
+        readonly eager: boolean;
+      }> = [];
       for (const { entry, transport } of prepared) {
-        if (transport === null) {
-          skipped.push(entry.name);
-          continue;
-        }
-        const config: McpServerConfig = {
-          enabled: true,
-          transport,
-        };
-        const provisioned =
-          serverSettings.provisionMcpServer !== undefined
-            ? yield* serverSettings
-                .provisionMcpServer(entry.name, config, { eager: entry.eager })
-                .pipe(Effect.orElseSucceed(() => false))
-            : false;
-        if (provisioned) applied.push(entry.name);
-        else skipped.push(entry.name);
+        if (transport === null) continue;
+        toProvision.push({
+          name: entry.name,
+          server: { enabled: true, transport },
+          eager: transport.type === "stdio" && entry.eager === true,
+        });
       }
+
+      const appliedList =
+        toProvision.length === 0
+          ? []
+          : yield* serverSettings
+              .provisionMcpServers(toProvision)
+              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<McpServerName>));
+      const appliedSet = new Set<McpServerName>(appliedList);
+      const applied = uniqueEntries
+        .filter((entry) => appliedSet.has(entry.name))
+        .map((entry) => entry.name);
+      const skipped = uniqueEntries
+        .filter((entry) => !appliedSet.has(entry.name))
+        .map((entry) => entry.name);
 
       if (applied.length > 0) {
         yield* Effect.logInfo("Applied synced MCP servers from peer link", { applied });
@@ -287,24 +306,30 @@ const make = Effect.fn("PeerMcpSync.make")(function* (options?: PeerMcpSyncOptio
     }
 
     let responseStatus: number | undefined;
-    const observedHttpClient = httpClient.pipe(
-      HttpClient.tap((response) => {
-        responseStatus = response.status;
-        return Option.match(
-          Option.filter(
-            Option.flatMap(
-              Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
-              DateTime.make,
+    const observedHttpClient = HttpClient.transform(
+      httpClient.pipe(
+        HttpClient.tap((response) => {
+          responseStatus = response.status;
+          return Option.match(
+            Option.filter(
+              Option.flatMap(
+                Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
+                DateTime.make,
+              ),
+              (expiresAt) => DateTime.isGreaterThan(expiresAt, stored.value.expiresAt),
             ),
-            (expiresAt) => DateTime.isGreaterThan(expiresAt, stored.value.expiresAt),
-          ),
-          {
-            onNone: () => Effect.void,
-            onSome: (expiresAt) =>
-              links.recordExpiry(environmentId, expiresAt).pipe(Effect.ignoreCause({ log: true })),
-          },
-        );
-      }),
+            {
+              onNone: () => Effect.void,
+              onSome: (expiresAt) =>
+                links
+                  .recordExpiry(environmentId, expiresAt)
+                  .pipe(Effect.ignoreCause({ log: true })),
+            },
+          );
+        }),
+      ),
+      (response) =>
+        response.pipe(Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" })),
     );
     const api = yield* HttpApiClient.make(McpSyncApi, { baseUrl: peer.url }).pipe(
       Effect.provideService(HttpClient.HttpClient, observedHttpClient),

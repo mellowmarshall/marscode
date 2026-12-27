@@ -8,16 +8,76 @@ import type {
 } from "@t3tools/contracts/agentTools";
 import type { PeerLinkMcpSyncEntry } from "@t3tools/contracts/peerLink";
 import type { ServerSettings } from "@t3tools/contracts/settings";
+import { normalizeHostname } from "@t3tools/shared/hostClassification";
 import type * as Path from "effect/Path";
 
 export const MAX_SYNC_MCP_SERVERS = 64;
 
+const PLAIN_ENV_REF = /^\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
+const PLAIN_HEADER_REF = /^(?:(?:Bearer|Basic|Token) )?\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
+const NON_EMPTY_ENV_FALLBACK_REF = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*:-([^}]+)\}/;
+
+const SENSITIVE_HTTP_HEADERS: ReadonlySet<string> = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+  "x-api-key",
+  "api-key",
+  "x-auth-token",
+  "x-access-token",
+]);
+
+const SENSITIVE_ENV_NAME =
+  /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|COOKIE|SESSION|DSN|CONNECTION_STRING)(?:$|_)/i;
+
+const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:$/;
+const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
+
+function hasParentTraversal(rawPath: string): boolean {
+  return rawPath.split(/[\\/]+/).some((segment) => segment === "..");
+}
+
+function isPortableStdioCommand(command: string): boolean {
+  const trimmed = command.trim();
+  if (trimmed.length === 0 || trimmed !== command || trimmed.includes("\0")) return false;
+  if (trimmed === "." || trimmed === "..") return false;
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    const rest = trimmed
+      .slice(2)
+      .replace(/[\\/]+/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    return rest.length > 0 && !hasParentTraversal(rest);
+  }
+  if (trimmed.startsWith("~")) return false;
+  if (trimmed.startsWith("/") || WINDOWS_ABSOLUTE_PATH.test(trimmed)) {
+    return !hasParentTraversal(trimmed);
+  }
+  return !trimmed.includes("/") && !trimmed.includes("\\");
+}
+
 export function normalizeHomePrefix(value: string, homeDir: string): string {
   const trimmedHome = homeDir.replace(/[\\/]+$/, "");
-  if (trimmedHome.length === 0) return value;
+  if (trimmedHome.length === 0 || WINDOWS_DRIVE_ROOT.test(trimmedHome)) return value;
+  const isWindowsHome = WINDOWS_ABSOLUTE_PATH.test(homeDir);
+  if (isWindowsHome) {
+    const normHome = trimmedHome.replaceAll("\\", "/");
+    const normVal = value.replaceAll("\\", "/");
+    const lowerHome = normHome.toLowerCase();
+    const lowerVal = normVal.toLowerCase();
+    if (lowerVal === lowerHome) return "~";
+    if (lowerVal.startsWith(`${lowerHome}/`)) {
+      const rest = normVal.slice(normHome.length + 1).replace(/^\/+/, "");
+      return rest.length === 0 ? "~" : `~/${rest}`;
+    }
+    return value;
+  }
   if (value === trimmedHome) return "~";
   if (value.startsWith(`${trimmedHome}/`) || value.startsWith(`${trimmedHome}\\`)) {
-    const rest = value.slice(trimmedHome.length + 1).replaceAll("\\", "/");
+    const rest = value
+      .slice(trimmedHome.length + 1)
+      .replaceAll("\\", "/")
+      .replace(/^\/+/, "");
     return rest.length === 0 ? "~" : `~/${rest}`;
   }
   return value;
@@ -40,34 +100,110 @@ export function expandSyncHomePath(
   return value;
 }
 
-function isLoopbackOrUnsupportedHttpUrl(rawUrl: string): boolean {
+function parseIpv4Octets(host: string): readonly [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part))) return null;
+  const nums = parts.map(Number);
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+}
+
+function isHostLocalIpv4(octets: readonly [number, number, number, number]): boolean {
+  return octets[0] === 0 || octets[0] === 127 || (octets[0] === 169 && octets[1] === 254);
+}
+
+function parseIpv6Hextets(host: string): readonly number[] | null {
+  if (!host.includes(":")) return null;
+  let normalized = host;
+  const lastColon = normalized.lastIndexOf(":");
+  const tailPart = normalized.slice(lastColon + 1);
+  if (tailPart.includes(".")) {
+    const ipv4 = parseIpv4Octets(tailPart);
+    if (ipv4 === null) return null;
+    const high = ((ipv4[0] << 8) | ipv4[1]).toString(16);
+    const low = ((ipv4[2] << 8) | ipv4[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+  const halves = normalized.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves[1] ? halves[1].split(":") : [];
+  if ([...head, ...tail].some((part) => !/^[\da-f]{1,4}$/.test(part))) return null;
+  const missing = 8 - head.length - tail.length;
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null;
+  return [...head, ...Array.from({ length: missing }, () => "0"), ...tail].map((part) =>
+    Number.parseInt(part, 16),
+  );
+}
+
+function isHostLocalIpv6(hextets: readonly number[]): boolean {
+  const leadingFiveZero = hextets.slice(0, 5).every((part) => part === 0);
+  if (leadingFiveZero && hextets[5] === 0) {
+    if (hextets[6] === 0 && (hextets[7] === 0 || hextets[7] === 1)) return true;
+    const compatIpv4: readonly [number, number, number, number] = [
+      hextets[6]! >>> 8,
+      hextets[6]! & 0xff,
+      hextets[7]! >>> 8,
+      hextets[7]! & 0xff,
+    ];
+    return isHostLocalIpv4(compatIpv4);
+  }
+  if (leadingFiveZero && hextets[5] === 0xffff) {
+    const mappedIpv4: readonly [number, number, number, number] = [
+      hextets[6]! >>> 8,
+      hextets[6]! & 0xff,
+      hextets[7]! >>> 8,
+      hextets[7]! & 0xff,
+    ];
+    return isHostLocalIpv4(mappedIpv4);
+  }
+  return (hextets[0]! & 0xffc0) === 0xfe80;
+}
+
+function isSyncableHttpUrl(rawUrl: string): boolean {
+  if (NON_EMPTY_ENV_FALLBACK_REF.test(rawUrl)) return false;
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
   } catch {
-    return true;
+    return false;
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host === "0.0.0.0" ||
-    host === "::" ||
-    host === "::1" ||
-    /^127\./.test(host) ||
-    host.startsWith("::ffff:127.") ||
-    host.startsWith("::ffff:7f")
-  );
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username !== "" || parsed.password !== "") return false;
+  const host = normalizeHostname(parsed.hostname);
+  if (host.length === 0 || host === "localhost" || host.endsWith(".localhost")) return false;
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4 !== null) return !isHostLocalIpv4(ipv4);
+  const ipv6 = parseIpv6Hextets(host);
+  if (ipv6 !== null) return !isHostLocalIpv6(ipv6);
+  return true;
 }
 
 function sanitizePortableVariables(
   variables: ReadonlyArray<McpServerVariable>,
+  kind: "env" | "header",
   transformValue: (value: string) => string | null,
 ): ReadonlyArray<McpServerVariable> | null {
   const sanitized: Array<McpServerVariable> = [];
   for (const variable of variables) {
     if (variable.sensitive || variable.valueRedacted === true || variable.storedAs !== undefined) {
+      return null;
+    }
+    if (NON_EMPTY_ENV_FALLBACK_REF.test(variable.value)) return null;
+    const trimmedName = variable.name.trim();
+    if (kind === "header") {
+      if (
+        SENSITIVE_HTTP_HEADERS.has(trimmedName.toLowerCase()) &&
+        variable.value !== "" &&
+        !PLAIN_HEADER_REF.test(variable.value)
+      ) {
+        return null;
+      }
+    } else if (
+      SENSITIVE_ENV_NAME.test(trimmedName) &&
+      variable.value !== "" &&
+      !PLAIN_ENV_REF.test(variable.value)
+    ) {
       return null;
     }
     const nextValue = transformValue(variable.value);
@@ -85,11 +221,15 @@ function sanitizePortableOAuth(
   oauth: McpServerOAuth | undefined,
 ): McpServerOAuth | null | undefined {
   if (oauth === undefined) return undefined;
+  if (NON_EMPTY_ENV_FALLBACK_REF.test(oauth.clientId)) return null;
+  if (oauth.issuer !== undefined && !isSyncableHttpUrl(oauth.issuer)) return null;
+  if (oauth.tokenEndpoint !== undefined && !isSyncableHttpUrl(oauth.tokenEndpoint)) return null;
   const secret = oauth.clientSecret;
   if (secret !== undefined) {
     if (secret.sensitive || secret.valueRedacted === true || secret.storedAs !== undefined) {
       return null;
     }
+    if (secret.value !== "" && !PLAIN_ENV_REF.test(secret.value)) return null;
   }
   return {
     clientId: oauth.clientId,
@@ -111,19 +251,27 @@ function sanitizeOutgoingTransport(
   homeDir: string,
 ): McpServerTransport | null {
   if (transport.type === "stdio") {
-    const env = sanitizePortableVariables(transport.env, (value) =>
+    if (
+      NON_EMPTY_ENV_FALLBACK_REF.test(transport.command) ||
+      transport.args.some((arg) => NON_EMPTY_ENV_FALLBACK_REF.test(arg))
+    ) {
+      return null;
+    }
+    const command = normalizeHomePrefix(transport.command, homeDir);
+    if (!isPortableStdioCommand(command)) return null;
+    const env = sanitizePortableVariables(transport.env, "env", (value) =>
       normalizeHomePrefix(value, homeDir),
     );
     if (env === null) return null;
     return {
       type: "stdio",
-      command: normalizeHomePrefix(transport.command, homeDir),
+      command,
       args: transport.args.map((arg) => normalizeHomePrefix(arg, homeDir)),
       env,
     };
   }
-  if (isLoopbackOrUnsupportedHttpUrl(transport.url)) return null;
-  const headers = sanitizePortableVariables(transport.headers, (value) => value);
+  if (!isSyncableHttpUrl(transport.url)) return null;
+  const headers = sanitizePortableVariables(transport.headers, "header", (value) => value);
   if (headers === null) return null;
   const oauth = sanitizePortableOAuth(transport.oauth);
   if (oauth === null) return null;
@@ -141,15 +289,22 @@ export function sanitizeIncomingMcpTransport(
   pathService: Pick<Path.Path, "join">,
 ): McpServerTransport | null {
   if (transport.type === "stdio") {
+    if (
+      NON_EMPTY_ENV_FALLBACK_REF.test(transport.command) ||
+      transport.args.some((arg) => NON_EMPTY_ENV_FALLBACK_REF.test(arg))
+    ) {
+      return null;
+    }
+    if (!isPortableStdioCommand(transport.command)) return null;
     const command = expandSyncHomePath(transport.command, homeDir, pathService);
-    if (command === null || command.trim().length === 0) return null;
+    if (command === null || !isPortableStdioCommand(command)) return null;
     const args: Array<string> = [];
     for (const arg of transport.args) {
       const expanded = expandSyncHomePath(arg, homeDir, pathService);
       if (expanded === null) return null;
       args.push(expanded);
     }
-    const env = sanitizePortableVariables(transport.env, (value) =>
+    const env = sanitizePortableVariables(transport.env, "env", (value) =>
       expandSyncHomePath(value, homeDir, pathService),
     );
     if (env === null) return null;
@@ -160,8 +315,8 @@ export function sanitizeIncomingMcpTransport(
       env,
     } satisfies McpStdioTransport;
   }
-  if (isLoopbackOrUnsupportedHttpUrl(transport.url)) return null;
-  const headers = sanitizePortableVariables(transport.headers, (value) => value);
+  if (!isSyncableHttpUrl(transport.url)) return null;
+  const headers = sanitizePortableVariables(transport.headers, "header", (value) => value);
   if (headers === null) return null;
   const oauth = sanitizePortableOAuth(transport.oauth);
   if (oauth === null) return null;

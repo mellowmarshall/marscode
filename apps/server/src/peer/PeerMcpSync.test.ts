@@ -21,6 +21,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import type { McpClientSession } from "../auth/EnvironmentAuth.ts";
@@ -56,7 +57,7 @@ const fakePeerCaller = (access: McpClientSession["access"] = "full-access"): Mcp
   peerLink: true,
 });
 
-it("collectSyncableMcpServers keeps enabled portable non-secret servers and normalizes home paths", () => {
+it("collectSyncableMcpServers keeps enabled portable non-secret servers and filters plaintext secrets, loopback URLs, and relative commands", () => {
   const entries = collectSyncableMcpServers(
     {
       mcpServers: {
@@ -81,6 +82,35 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and norm
             env: [{ name: "SECRET_KEY", value: "top-secret", sensitive: true }],
           },
         },
+        [McpServerName.make("plaintext-token-stdio")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/gh-mcp",
+            args: [],
+            env: [
+              { name: "GITHUB_PERSONAL_ACCESS_TOKEN", value: "ghp_plaintext123", sensitive: false },
+            ],
+          },
+        },
+        [McpServerName.make("fallback-secret-stdio")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/fb-mcp",
+            args: [],
+            env: [{ name: "API_TOKEN", value: "${API_TOKEN:-sk_fallback}", sensitive: false }],
+          },
+        },
+        [McpServerName.make("relative-cmd-stdio")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "./repo-script.sh",
+            args: [],
+            env: [],
+          },
+        },
         [McpServerName.make("disabled-stdio")]: {
           enabled: false,
           transport: {
@@ -95,17 +125,90 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and norm
           transport: {
             type: "http",
             url: "https://mcp.example.com/v1",
-            headers: [{ name: "X-Client", value: "desktop", sensitive: false }],
-            oauth: { clientId: "public-client" },
+            headers: [
+              { name: "X-Client", value: "desktop", sensitive: false },
+              { name: "Authorization", value: "Bearer ${MCP_TOKEN}", sensitive: false },
+            ],
+            oauth: {
+              clientId: "public-client",
+              issuer: "https://auth.example.com",
+              tokenEndpoint: "https://auth.example.com/token",
+              clientSecret: { value: "${OAUTH_CLIENT_SECRET}", sensitive: false },
+            },
+          },
+        },
+        [McpServerName.make("public-mapped-ipv6")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "http://[::ffff:7f0:1]:8787/mcp",
+            headers: [],
+          },
+        },
+        [McpServerName.make("userinfo-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://user:secret@mcp.example.com/v1",
+            headers: [],
+          },
+        },
+        [McpServerName.make("plaintext-auth-header")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/auth",
+            headers: [{ name: "Authorization", value: "Bearer sk-live-12345", sensitive: false }],
+          },
+        },
+        [McpServerName.make("plaintext-oauth-secret")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/oauth",
+            headers: [],
+            oauth: {
+              clientId: "cid",
+              clientSecret: { value: "cs_live_plaintext", sensitive: false },
+            },
+          },
+        },
+        [McpServerName.make("loopback-oauth-issuer")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/oauth",
+            headers: [],
+            oauth: {
+              clientId: "cid",
+              issuer: "http://127.0.0.1:9999",
+              tokenEndpoint: "https://admin:pass@localhost:9999/token",
+            },
           },
         },
         [McpServerName.make("loopback-v4")]: {
           enabled: true,
           transport: { type: "http", url: "http://127.0.0.1:8787/mcp", headers: [] },
         },
-        [McpServerName.make("loopback-localhost")]: {
+        [McpServerName.make("loopback-zero-net")]: {
           enabled: true,
-          transport: { type: "http", url: "http://localhost:8787/mcp", headers: [] },
+          transport: { type: "http", url: "http://0.0.0.1:8787/mcp", headers: [] },
+        },
+        [McpServerName.make("loopback-link-local-v4")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://169.254.169.254/mcp", headers: [] },
+        },
+        [McpServerName.make("loopback-link-local-v6")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://[fe80::1]:8787/mcp", headers: [] },
+        },
+        [McpServerName.make("loopback-dot")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://localhost.:8787/mcp", headers: [] },
+        },
+        [McpServerName.make("loopback-sub-dot")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://api.localhost.:8787/mcp", headers: [] },
         },
         [McpServerName.make("loopback-v6")]: {
           enabled: true,
@@ -115,6 +218,14 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and norm
           enabled: true,
           transport: { type: "http", url: "http://[::ffff:127.0.0.1]:8787/mcp", headers: [] },
         },
+        [McpServerName.make("loopback-mapped-zero")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://[::ffff:0.0.0.0]:8787/mcp", headers: [] },
+        },
+        [McpServerName.make("loopback-compat-v6")]: {
+          enabled: true,
+          transport: { type: "http", url: "http://[::127.0.0.1]:8787/mcp", headers: [] },
+        },
         [McpServerName.make("secret-http")]: {
           enabled: true,
           transport: {
@@ -123,20 +234,8 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and norm
             headers: [{ name: "Authorization", value: "", sensitive: true, valueRedacted: true }],
           },
         },
-        [McpServerName.make("secret-oauth")]: {
-          enabled: true,
-          transport: {
-            type: "http",
-            url: "https://mcp.example.com/oauth",
-            headers: [],
-            oauth: {
-              clientId: "cid",
-              clientSecret: { value: "shh", sensitive: true },
-            },
-          },
-        },
       },
-      eagerMcpServers: ["local-search"],
+      eagerMcpServers: ["local-search", "remote-http"],
     },
     "/home/alice",
   );
@@ -156,12 +255,28 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and norm
       eager: true,
     },
     {
+      name: McpServerName.make("public-mapped-ipv6"),
+      transport: {
+        type: "http",
+        url: "http://[::ffff:7f0:1]:8787/mcp",
+        headers: [],
+      },
+    },
+    {
       name: McpServerName.make("remote-http"),
       transport: {
         type: "http",
         url: "https://mcp.example.com/v1",
-        headers: [{ name: "X-Client", value: "desktop", sensitive: false }],
-        oauth: { clientId: "public-client" },
+        headers: [
+          { name: "X-Client", value: "desktop", sensitive: false },
+          { name: "Authorization", value: "Bearer ${MCP_TOKEN}", sensitive: false },
+        ],
+        oauth: {
+          clientId: "public-client",
+          issuer: "https://auth.example.com",
+          tokenEndpoint: "https://auth.example.com/token",
+          clientSecret: { value: "${OAUTH_CLIENT_SECRET}", sensitive: false },
+        },
       },
     },
   ]);
@@ -169,35 +284,79 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and norm
   expect(normalizeHomePrefix("C:\\Users\\alice\\.local\\bin\\tool.exe", "C:\\Users\\alice")).toBe(
     "~/.local/bin/tool.exe",
   );
+  expect(normalizeHomePrefix("C:/Users/Alice/.local/bin/tool.exe", "C:\\Users\\Alice")).toBe(
+    "~/.local/bin/tool.exe",
+  );
+  expect(normalizeHomePrefix("c:\\users\\alice\\.local\\bin\\tool.exe", "C:\\Users\\Alice")).toBe(
+    "~/.local/bin/tool.exe",
+  );
+  expect(normalizeHomePrefix("C:\\Windows\\System32\\cmd.exe", "C:\\")).toBe(
+    "C:\\Windows\\System32\\cmd.exe",
+  );
   expect(normalizeHomePrefix("/opt/tool", "/")).toBe("/opt/tool");
 });
 
-it.effect("expands ~/ paths safely on receiver and rejects traversal and loopback URLs", () =>
-  Effect.gen(function* () {
-    const pathService = yield* Path.Path;
-    expect(expandSyncHomePath("~/.local/bin/tool", "/Users/bob", pathService)).toBe(
-      pathService.join("/Users/bob", ".local", "bin", "tool"),
-    );
-    expect(expandSyncHomePath("~/.local/../../etc/passwd", "/Users/bob", pathService)).toBeNull();
-    expect(
-      sanitizeIncomingMcpTransport(
-        { type: "stdio", command: "~/.local/../bin/tool", args: [], env: [] },
-        "/Users/bob",
-        pathService,
-      ),
-    ).toBeNull();
-    expect(
-      sanitizeIncomingMcpTransport(
-        { type: "http", url: "http://sub.localhost:9000/mcp", headers: [] },
-        "/Users/bob",
-        pathService,
-      ),
-    ).toBeNull();
-  }).pipe(Effect.provide(NodeServices.layer)),
+it.effect(
+  "expands ~/ paths safely on receiver and rejects relative commands, traversal, and loopback URLs",
+  () =>
+    Effect.gen(function* () {
+      const pathService = yield* Path.Path;
+      expect(expandSyncHomePath("~/.local/bin/tool", "/Users/bob", pathService)).toBe(
+        pathService.join("/Users/bob", ".local", "bin", "tool"),
+      );
+      expect(expandSyncHomePath("~/.local/../../etc/passwd", "/Users/bob", pathService)).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          { type: "stdio", command: "~/.local/../bin/tool", args: [], env: [] },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          { type: "stdio", command: "./repo-script.sh", args: [], env: [] },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          { type: "stdio", command: "../bin/tool", args: [], env: [] },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          { type: "stdio", command: "~other/bin/tool", args: [], env: [] },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          { type: "http", url: "http://sub.localhost.:9000/mcp", headers: [] },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "http",
+            url: "https://mcp.example.com/v1",
+            headers: [],
+            oauth: { clientId: "cid", issuer: "http://127.0.0.1:9999" },
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect(
-  "receiver expands ~/ against receiver home, falls back to ~/.local/bin for bare commands, and honors managed locks",
+  "receiver expands ~/ against receiver home, falls back to ~/.local/bin, ignores HTTP eager, skips no-op writes, and honors managed locks",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -213,25 +372,37 @@ it.effect(
         yield* fs.writeFileString(bareTool, "#!/bin/sh\nexit 0\n");
         yield* fs.chmod(bareTool, 0o755);
 
-        const settingsLayer = ServerSettings.layerTest({});
+        const baseSettingsLayer = ServerSettings.layerTest({});
+        const settingsCtx = yield* Layer.build(baseSettingsLayer);
+        const realSettings = Context.get(settingsCtx, ServerSettings.ServerSettingsService);
+        let provisionBatchCalls = 0;
+        const countedSettings = ServerSettings.ServerSettingsService.of({
+          ...realSettings,
+          provisionMcpServers: (entries) => {
+            provisionBatchCalls += 1;
+            return realSettings.provisionMcpServers!(entries);
+          },
+        });
+
         const receiverCtx = yield* PeerMcpSync.layerReceiver.pipe(
-          Layer.provideMerge(settingsLayer),
+          Layer.provide(Layer.succeed(ServerSettings.ServerSettingsService, countedSettings)),
           Layer.provide(Layer.succeed(HostProcess.HomeDirectory, receiverHome)),
           Layer.provide(Layer.succeed(HostProcess.Environment, { PATH: "/nonexistent" })),
           Layer.build,
         );
         const receiver = Context.get(receiverCtx, PeerMcpSync.PeerMcpSyncReceiver);
-        const settings = Context.get(receiverCtx, ServerSettings.ServerSettingsService);
 
         const homeName = McpServerName.make("home-search");
         const bareName = McpServerName.make("bare-search");
+        const httpName = McpServerName.make("remote-http");
         const missingName = McpServerName.make("missing-search");
-        const res = yield* receiver.apply(fakePeerCaller(), {
+        const payload = {
           servers: [
             {
               name: homeName,
+              eager: true,
               transport: {
-                type: "stdio",
+                type: "stdio" as const,
                 command: "~/.local/bin/search-mcp",
                 args: ["serve", "--data", "~/.cache/search"],
                 env: [],
@@ -240,27 +411,39 @@ it.effect(
             {
               name: bareName,
               transport: {
-                type: "stdio",
+                type: "stdio" as const,
                 command: "bare-mcp",
                 args: ["serve"],
                 env: [],
               },
             },
             {
+              name: httpName,
+              eager: true,
+              transport: {
+                type: "http" as const,
+                url: "https://mcp.example.com/v1",
+                headers: [],
+              },
+            },
+            {
               name: missingName,
               transport: {
-                type: "stdio",
+                type: "stdio" as const,
                 command: "~/.local/bin/does-not-exist",
                 args: [],
                 env: [],
               },
             },
           ],
-        });
+        };
 
-        expect(res.applied).toEqual([homeName, bareName]);
+        const res = yield* receiver.apply(fakePeerCaller(), payload);
+        expect(res.applied).toEqual([homeName, bareName, httpName]);
         expect(res.skipped).toEqual([missingName]);
-        const stored = yield* settings.getSettings;
+        expect(provisionBatchCalls).toBe(1);
+
+        const stored = yield* realSettings.getSettings;
         expect(stored.mcpServers[homeName]).toEqual({
           enabled: true,
           transport: {
@@ -279,6 +462,13 @@ it.effect(
             env: [],
           },
         });
+        expect(stored.eagerMcpServers).toEqual([homeName]);
+
+        const noopRes = yield* receiver.apply(fakePeerCaller(), {
+          servers: payload.servers.slice(0, 3),
+        });
+        expect(noopRes).toEqual({ applied: [], skipped: [homeName, bareName, httpName] });
+        expect(provisionBatchCalls).toBe(1);
 
         const lockedPolicy: ManagedPolicySummary = {
           organization: "Example Corp",
@@ -463,6 +653,58 @@ it.effect(
         expect(browserStatus).toBe(403);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("sends outbound peer MCP sync requests with redirect: manual", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const peer = yield* serveSpoke();
+      const remoteName = McpServerName.make("remote-http");
+      const hubSettingsLayer = ServerSettings.layerTest({
+        mcpServers: {
+          [remoteName]: {
+            enabled: true,
+            transport: { type: "http", url: "https://mcp.example.com/v1", headers: [] },
+          },
+        },
+      });
+      const linking = yield* Layer.build(
+        layerLinkingEnvironment(hub, undefined, undefined, hubSettingsLayer),
+      );
+      const links = Context.get(linking, PeerLinks.PeerLinks);
+      const observedRedirects: Array<string | undefined> = [];
+      const inspectingClient = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          const init = yield* Effect.serviceOption(FetchHttpClient.RequestInit);
+          if (request.url.includes("/api/peer-link/mcp-sync")) {
+            observedRedirects.push(Option.isSome(init) ? init.value.redirect : undefined);
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ applied: [], skipped: [] }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }),
+      );
+
+      yield* linkTo(links, peer, "full-access");
+      const syncCtx = yield* PeerMcpSync.makeLayer({
+        pendingRetryInterval: "1 hour",
+        periodicSyncInterval: "6 hours",
+      }).pipe(
+        Layer.provide(Layer.succeedContext(linking)),
+        Layer.provide(Layer.succeed(HttpClient.HttpClient, inspectingClient)),
+        Layer.build,
+      );
+      const sync = Context.get(syncCtx, PeerMcpSync.PeerMcpSync);
+
+      yield* sync.syncNow;
+      expect(observedRedirects.length).toBeGreaterThan(0);
+      expect(observedRedirects.every((mode) => mode === "manual")).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("automatically pushes newly added MCP servers on debounced settings changes", () =>
