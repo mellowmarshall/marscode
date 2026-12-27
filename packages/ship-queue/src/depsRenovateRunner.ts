@@ -195,7 +195,7 @@ export async function runSinglePassRenovate(input: {
       minimumReleaseAgeBehaviour: "timestamp-required",
       internalChecksFilter: "strict",
       osvVulnerabilityAlerts: true,
-      vulnerabilityAlerts: { enabled: true, minimumReleaseAge: null },
+      vulnerabilityAlerts: { enabled: true, minimumReleaseAge: MINIMUM_RELEASE_AGE },
       groupName: "approved dependency update",
       separateMajorMinor: false,
       baseDir: NodePath.join(work, "base"),

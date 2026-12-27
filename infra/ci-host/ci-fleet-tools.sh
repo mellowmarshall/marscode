@@ -24,12 +24,12 @@ dest="$HOME/.local/share/ship-queue-ci/bin"
 # TOOL PLATFORM -> "URL SHA256 MEMBER"
 release() {
   case "$1 $2" in
-    "fly Linux x86_64") echo "https://github.com/superfly/flyctl/releases/download/v0.4.117/flyctl_0.4.117_Linux_x86_64.tar.gz fe4ec2dbd1d125578e2902f70931fca6670e325cfb658706324492d681986f2c flyctl" ;;
-    "fly Linux aarch64") echo "https://github.com/superfly/flyctl/releases/download/v0.4.117/flyctl_0.4.117_Linux_arm64.tar.gz 2f7371ba710b62c0dd44aa2890e9e3cc2859b67cba948e5f2dc251146db62cb8 flyctl" ;;
-    "fly Darwin arm64") echo "https://github.com/superfly/flyctl/releases/download/v0.4.117/flyctl_0.4.117_macOS_arm64.tar.gz 9004d6ef13d0a1469be36c5c15416351e014d731dd9a9e0c12269cf02c778682 flyctl" ;;
-    "hcloud Linux x86_64") echo "https://github.com/hetznercloud/cli/releases/download/v1.70.2/hcloud-linux-amd64.tar.gz b844bd28240112b0254183ba5266d0a0f59a6167c196636936459755efb88050 hcloud" ;;
-    "hcloud Linux aarch64") echo "https://github.com/hetznercloud/cli/releases/download/v1.70.2/hcloud-linux-arm64.tar.gz 05820ba0e3141b212c7cff036d1bd7cd35843e96d7033c2036ffe76253ebbea8 hcloud" ;;
-    "hcloud Darwin arm64") echo "https://github.com/hetznercloud/cli/releases/download/v1.70.2/hcloud-darwin-arm64.tar.gz bdf2dd7e199a30f9096c0b5b2c7d4f6c4d5d6c9599bbe1f3a067cbf9c007634f hcloud" ;;
+    "fly Linux x86_64") echo "https://github.com/superfly/flyctl/releases/download/v0.5.38/flyctl_0.5.38_Linux_x86_64.tar.gz 14803c114f6fa127b84040e674bb59c59a0b02a6c4b028de522a6a7530ed3940 flyctl" ;;
+    "fly Linux aarch64") echo "https://github.com/superfly/flyctl/releases/download/v0.5.38/flyctl_0.5.38_Linux_arm64.tar.gz 4cc1a32741acc4cb566857b9d7edb2c852040fd969a3d12119b67bdde9de74c4 flyctl" ;;
+    "fly Darwin arm64") echo "https://github.com/superfly/flyctl/releases/download/v0.5.38/flyctl_0.5.38_macOS_arm64.tar.gz 52f08b87e008aba3f8fc2a7ee5487d0f0b76d21e1bc23ce6b2b7528c2ff9ded0 flyctl" ;;
+    "hcloud Linux x86_64") echo "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-linux-amd64.tar.gz 5b2fa697a333166b316444524d0e3763c9f94240d079acdef9519666c6a74a10 hcloud" ;;
+    "hcloud Linux aarch64") echo "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-linux-arm64.tar.gz 679a7a1bf8b59d4a4c4228e0f9c7ef59c0f2e5e85fd9d12a52fba3687a89ff24 hcloud" ;;
+    "hcloud Darwin arm64") echo "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-darwin-arm64.tar.gz d29d66796fb8f85055cac6e9c164bdb0503309127e795f156db9cf24b08c11db hcloud" ;;
     "op Linux x86_64") echo "https://cache.agilebits.com/dist/1P/op2/pkg/v2.41.0/op_linux_amd64_v2.41.0.zip 498bbaa154f0d90749325a14e04488fcd84930a426ae92ebf421d2a7d793a80a op" ;;
     "op Linux aarch64") echo "https://cache.agilebits.com/dist/1P/op2/pkg/v2.41.0/op_linux_arm64_v2.41.0.zip bc4ac99201909f96f67e7a89601dbf5388f991aca53120db6fc3f1666dff706b op" ;;
     "op Darwin arm64") echo "https://cache.agilebits.com/dist/1P/op2/pkg/v2.41.0/op_darwin_arm64_v2.41.0.zip 83da93b6d90726ac5111ce4f6993a9504ee420b7a299b9d145041886cd13c6ca op" ;;

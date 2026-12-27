@@ -52,7 +52,7 @@ function atomicWriteJson(filePath: string, value: unknown): void {
 
 function assertUpdateReleaseAge(updates: ReadonlyArray<ExportedDepUpdate>, nowMs: number): void {
   for (const update of updates) {
-    if (update.isVulnerabilityAlert === true || update.updateType === "pinDigest") continue;
+    if (update.updateType === "pinDigest") continue;
     const rawTs = typeof update.releaseTimestamp === "string" ? update.releaseTimestamp.trim() : "";
     const parsedMs = rawTs ? Date.parse(rawTs) : Number.NaN;
     if (!Number.isFinite(parsedMs)) {

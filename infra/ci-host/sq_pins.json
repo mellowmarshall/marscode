@@ -27,7 +27,8 @@
           "darwin-arm64": "'Darwin arm64')"
         }
       },
-      "no_floor": "its range is * on purpose: a distribution's gitleaks build prints no version (the manifest's gitleaks note), so no floor could judge a host"
+      "no_floor": "its range is * on purpose: a distribution's gitleaks build prints no version (the manifest's gitleaks note), so no floor could judge a host",
+      "major": true
     },
     {
       "name": "squawk",
@@ -57,7 +58,8 @@
       },
       "floor": {
         "tools": ["squawk"]
-      }
+      },
+      "major": true
     },
     {
       "name": "shellcheck",
@@ -87,7 +89,8 @@
       },
       "floor": {
         "tools": ["shellcheck"]
-      }
+      },
+      "major": true
     },
     {
       "name": "osv-scanner",
@@ -116,7 +119,8 @@
       },
       "floor": {
         "tools": ["osv-scanner"]
-      }
+      },
+      "major": true
     },
     {
       "name": "ffmpeg",
@@ -203,6 +207,35 @@
       }
     },
     {
+      "name": "go",
+      "file": "infra/ci-host/ci-hosts.json",
+      "lines": ["go"],
+      "datasource": "golang-version",
+      "depName": "go",
+      "major": true,
+      "match": "\"go\": \\{[^\\n]*?ci-go\\.sh\\\\\" (?<currentValue>[0-9]+\\.[0-9]+(?:\\.[0-9]+)?) ",
+      "assets": {
+        "linux-x64": "https://dl.google.com/go/go{v}.linux-amd64.tar.gz",
+        "linux-arm64": "https://dl.google.com/go/go{v}.linux-arm64.tar.gz",
+        "darwin-arm64": "https://dl.google.com/go/go{v}.darwin-arm64.tar.gz"
+      },
+      "sums": {
+        "kind": "sidecar",
+        "suffix": ".sha256"
+      },
+      "writer": {
+        "kind": "words",
+        "keys": {
+          "linux-x64": "linux-x64",
+          "linux-arm64": "linux-arm64",
+          "darwin-arm64": "darwin-arm64"
+        }
+      },
+      "floor": {
+        "tools": ["go"]
+      }
+    },
+    {
       "name": "uv",
       "file": "infra/ci-host/ci-hosts.json",
       "lines": ["uv"],
@@ -225,7 +258,8 @@
           "linux-arm64": "linux-arm64",
           "darwin-arm64": "darwin-arm64"
         }
-      }
+      },
+      "major": true
     },
     {
       "name": "python",
@@ -293,7 +327,8 @@
       },
       "floor": {
         "tools": ["rust"]
-      }
+      },
+      "major": true
     },
     {
       "name": "cargo",
@@ -311,7 +346,8 @@
       },
       "floor": {
         "tools": ["cargo"]
-      }
+      },
+      "major": true
     },
     {
       "name": "cargo-audit",
@@ -350,7 +386,8 @@
       },
       "floor": {
         "tools": ["semgrep"]
-      }
+      },
+      "major": true
     },
     {
       "name": "rustup",
@@ -375,7 +412,8 @@
           "linux-arm64": "aarch64-unknown-linux-gnu",
           "darwin-arm64": "aarch64-apple-darwin"
         }
-      }
+      },
+      "major": true
     },
     {
       "name": "jdk",
@@ -522,7 +560,8 @@
       },
       "floor": {
         "tools": ["fly"]
-      }
+      },
+      "major": true
     },
     {
       "name": "hcloud",
@@ -556,7 +595,8 @@
       },
       "floor": {
         "tools": ["hcloud"]
-      }
+      },
+      "major": true
     },
     {
       "name": "doppler",
@@ -589,7 +629,8 @@
       },
       "floor": {
         "tools": ["doppler"]
-      }
+      },
+      "major": true
     },
     {
       "name": "vp",
@@ -618,7 +659,8 @@
       },
       "floor": {
         "tools": ["vp"]
-      }
+      },
+      "major": true
     },
     {
       "name": "versitygw",
@@ -647,7 +689,8 @@
       },
       "floor": {
         "tools": ["versitygw"]
-      }
+      },
+      "major": true
     }
   ],
   "unmanaged": [
@@ -711,6 +754,7 @@
     "pnpm": "npm checks the package's integrity; its registry signatures need the npm CLI (npm audit signatures)",
     "fly": "flyctl's release publishes checksums and no signature",
     "vp": "the release publishes vp-checksums.txt and no GPG signature of it",
-    "versitygw": "the release publishes checksums.txt and no signature of it"
+    "versitygw": "the release publishes checksums.txt and no signature of it",
+    "go": "dl.google.com/go publishes per-archive .sha256 sidecars and no GPG signature"
   }
 }
