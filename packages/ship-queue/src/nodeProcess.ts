@@ -29,6 +29,7 @@ interface KillTargetSet {
 const activeChildren = new Set<ActiveChild>();
 let cleanupInstalled = false;
 let shuttingDown = false;
+let shutdownExitCode = 143;
 
 function listProcessTable(): ReadonlyArray<ProcessTableRow> {
   if (process.platform === "win32") return [];
@@ -182,13 +183,14 @@ function handleTerminationSignal(signal: "SIGTERM" | "SIGINT"): void {
   const hasOtherHandlers = process.listeners(signal).some((fn) => fn !== ownHandler);
   if (hasOtherHandlers || shuttingDown) return;
   shuttingDown = true;
+  shutdownExitCode = signal === "SIGINT" ? 130 : 143;
 
   const entries = [...activeChildren];
   const targets: KillTargetSet = { pids: new Set(), pgids: new Set() };
   mergeDescendantTargets(targets, seedsOf(entries));
   killTargetSet(targets, "SIGTERM", entries);
 
-  const exitCode = signal === "SIGINT" ? 130 : 143;
+  const exitCode = shutdownExitCode;
   const finish = () => {
     mergeDescendantTargets(targets, seedsOf(entries));
     killTargetSet(targets, "SIGKILL", entries);
@@ -235,6 +237,9 @@ function trackActiveChild(entry: ActiveChild): () => void {
 }
 
 export const nodeProcessRunner: ProcessRunner = (input) => {
+  if (shuttingDown) {
+    return new Promise(() => {});
+  }
   if (input.supervise) {
     return runSupervisedSpawn({ ...input, supervise: input.supervise });
   }
@@ -294,6 +299,7 @@ export const nodeProcessRunner: ProcessRunner = (input) => {
     child.on("error", (error) => {
       clearTimers();
       untrack();
+      if (shuttingDown) return;
       reject(error);
     });
     child.on("close", (code, signal) => {
@@ -303,6 +309,7 @@ export const nodeProcessRunner: ProcessRunner = (input) => {
         killTargetSet(timeoutTargets, "SIGKILL", [entry]);
       }
       untrack();
+      if (shuttingDown) return;
       const stderrText = Buffer.concat(err).toString("utf8");
       const timeoutNote = timedOut
         ? `${stderrText && !stderrText.endsWith("\n") ? "\n" : ""}ship-queue: process timed out after ${input.timeoutMs}ms\n`

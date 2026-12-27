@@ -1074,9 +1074,47 @@ process.stdout.write(JSON.stringify({ exitCode: out.exitCode, sawSigterm }) + "\
     expect(drainRes.code).toBe(0);
     expect(drainRes.stdout).toContain('{"exitCode":0,"sawSigterm":true}');
     expect(NodeFS.readFileSync(drainDone, "utf8")).toBe("completed");
+
+    // Cancelling installer #1 must NEVER allow installer #2 to launch during the shutdown window.
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      const seqWork = mkTempDir(`sq-no-second-${signal.toLowerCase()}-`);
+      const firstReady = NodePath.join(seqWork, "first-ready");
+      const secondRan = NodePath.join(seqWork, "second-ran");
+      const seqHelper = NodePath.join(seqWork, "seq-parent.mjs");
+      NodeFS.writeFileSync(
+        seqHelper,
+        `import * as NodeFS from "node:fs";
+import { nodeProcessRunner } from ${JSON.stringify(`file://${runnerPath}`)};
+const readyFile = ${JSON.stringify(firstReady)};
+const watcher = NodeFS.watch(${JSON.stringify(seqWork)}, () => {
+  if (NodeFS.existsSync(readyFile)) {
+    watcher.close();
+    process.stdout.write("READY\\n");
+  }
+});
+await nodeProcessRunner({
+  command: "bash",
+  args: ["-c", 'printf ready > "$1"; sleep 10', "--", readyFile],
+  cwd: ${JSON.stringify(seqWork)},
+  timeoutMs: 60000,
+});
+await nodeProcessRunner({
+  command: "bash",
+  args: ["-c", 'printf ran > "$1"', "--", ${JSON.stringify(secondRan)}],
+  cwd: ${JSON.stringify(seqWork)},
+  timeoutMs: 60000,
+});
+`,
+        "utf8",
+      );
+      const seqRes = await runParentUntilReadyAndSignal(seqHelper, seqWork, signal);
+      expect(seqRes.code).toBe(signal === "SIGINT" ? 130 : 143);
+      expect(NodeFS.existsSync(firstReady)).toBe(true);
+      expect(NodeFS.existsSync(secondRan)).toBe(false);
+    }
   });
 
-  it("direct provisionCiHost pins moving sourceRef to the loaded catalog SHA and clears stale local success stamps on failure", async () => {
+  it("direct provisionCiHost pins moving sourceRef to the loaded catalog SHA and clears stale local and remote stamps on both swap and same-SHA refresh failures", async () => {
     const { root: marscodeRoot, sha: sha1 } = makeFakeMarscodeRepo();
     const work = mkTempDir("sq-direct-prov-stamp-");
     const queueRoot = NodePath.join(work, "queue");
@@ -1181,6 +1219,61 @@ process.stdout.write(JSON.stringify({ exitCode: out.exitCode, sawSigterm }) + "\
       deps,
     });
     expect(recovered).toEqual({ status: "synced", sha: sha1 });
+    expect(await readRemoteReconciledSha(host, deps)).toBe(sha1);
+
+    // Same-SHA refresh (`syncPayloadIfStale: true`) skips payload upload, yet a failed tool refresh
+    // must still clear BOTH the local success stamp and remote .marscode-reconciled-sha.
+    failPlaybook = true;
+    const sameShaRefresh = await provisionCiHost({
+      queueRoot,
+      hostName: "remote-a",
+      manifestPath,
+      marscodeRoot,
+      sourceRef: sha1,
+      syncPayloadIfStale: true,
+      allowRoot: false,
+      deps,
+    });
+    expect(sameShaRefresh.ok).toBe(false);
+    expect(await readRemotePayloadSha(host, deps)).toBe(sha1);
+    expect(await readRemoteReconciledSha(host, deps)).toBeNull();
+
+    // Fresh queue must NOT see "current", and original queue must recover after cooldown.
+    failPlaybook = false;
+    nowMs += FAILED_RETRY_COOLDOWN_MS + 1;
+    const freshRecovery = await ensureRemoteHostCurrent({
+      queueRoot: mkTempDir("sq-same-sha-fresh-q-"),
+      host,
+      log: () => {},
+      manifestPath,
+      marscodeRoot,
+      sourceRef: sha1,
+      nowMs,
+      deps,
+    });
+    expect(freshRecovery).toEqual({ status: "synced", sha: sha1 });
+    expect(await readRemoteReconciledSha(host, deps)).toBe(sha1);
+
+    // Clear remote reconciled SHA again to prove the original queue's stamp is NOT stuck at already_checked.
+    NodeFS.rmSync(
+      NodePath.join(
+        remoteHome,
+        ".local/share/ship-queue-ci/marscode-ci-host",
+        REMOTE_RECONCILED_SHA_FILE,
+      ),
+      { force: true },
+    );
+    const origRecovery = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: () => {},
+      manifestPath,
+      marscodeRoot,
+      sourceRef: sha1,
+      nowMs,
+      deps,
+    });
+    expect(origRecovery).toEqual({ status: "synced", sha: sha1 });
     expect(await readRemoteReconciledSha(host, deps)).toBe(sha1);
   });
 });

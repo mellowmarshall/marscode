@@ -290,6 +290,23 @@ export async function writeRemoteReconciledSha(
   return Boolean(res && res.exitCode === 0);
 }
 
+/**
+ * Clears `REMOTE_RECONCILED_SHA_FILE` under `"$d.lock"` before refreshing MarsCode tools in-place
+ * on an already-unpacked payload directory.
+ */
+export async function clearRemoteReconciledSha(
+  host: CiHostEntry,
+  deps?: HostExecDeps,
+): Promise<boolean> {
+  const script = [
+    `d="${REMOTE_PAYLOAD_DIR}"`,
+    `clear_stamp() { rm -f "$d/${REMOTE_RECONCILED_SHA_FILE}"; }`,
+    'if [ -d "$d" ] && command -v flock >/dev/null 2>&1; then (flock -w 120 9 && clear_stamp) 9>"$d.lock"; else clear_stamp; fi',
+  ].join("; ");
+  const res = await execOnHost(host, script, deps, { timeoutMs: 15_000 }).catch(() => null);
+  return Boolean(res && res.exitCode === 0);
+}
+
 /** Resolves the target MarsCode commit SHA (`sourceRef`, or `origin/main` falling back to `HEAD`). */
 export async function resolveTargetPayloadSha(
   marscodeRoot: string,
