@@ -175,6 +175,11 @@ function hasPlaintextCredentialArgs(args: ReadonlyArray<string>): boolean {
     const arg = args[i]!;
     if (hasPlaintextCredentialUri(arg)) return true;
     if (!arg.startsWith("-")) continue;
+    if (arg.startsWith("-H") && arg.length > 2) {
+      const attached = arg[2] === "=" ? arg.slice(3) : arg.slice(2);
+      if (isPlaintextCredentialHeaderSpec(attached)) return true;
+      continue;
+    }
     const eqIndex = arg.indexOf("=");
     if (eqIndex > 0) {
       const flag = arg.slice(0, eqIndex).replace(/^-+/, "");
@@ -185,10 +190,6 @@ function hasPlaintextCredentialArgs(args: ReadonlyArray<string>): boolean {
       if (isHeaderFlag(flag) && isPlaintextCredentialHeaderSpec(value)) {
         return true;
       }
-      continue;
-    }
-    if (arg.startsWith("-H") && arg.length > 2) {
-      if (isPlaintextCredentialHeaderSpec(arg.slice(2))) return true;
       continue;
     }
     const flag = arg.replace(/^-+/, "");

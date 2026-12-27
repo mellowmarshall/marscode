@@ -7,7 +7,7 @@ export const SENSITIVE_CREDENTIAL_KEY =
   /(?:^|[_-])(?:key|keys|token|tokens|secret|secrets|password|passwords|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth|authorization|credential|credentials|cookie|cookies|session|dsn|connection[_-]?string|sig|signature|jwt|pat|bearer)(?:$|[_-])|(?:api|access|private|auth)Key|(?:access|refresh|auth|bearer|client)Token|clientSecret/i;
 
 const INLINE_CREDENTIAL_URI = /[a-z][a-z0-9+.-]*:\/\/[^/\s]*@/i;
-const URI_CANDIDATE_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s,'"]+/gi;
+const URI_SCHEME_START = /[a-z][a-z0-9+.-]*:\/\//gi;
 
 function parseIpv4Octets(host: string): readonly [number, number, number, number] | null {
   const parts = host.split(".");
@@ -89,13 +89,22 @@ function hasLiteralUrlParamsOrHash(parsed: URL): boolean {
 export function hasPlaintextCredentialUri(raw: string): boolean {
   if (INLINE_CREDENTIAL_URI.test(raw)) return true;
   if (!raw.includes("://")) return false;
-  for (const match of raw.matchAll(URI_CANDIDATE_PATTERN)) {
-    try {
-      const parsed = new URL(match[0]);
-      if (parsed.username !== "" || parsed.password !== "") return true;
-      if (hasLiteralUrlParamsOrHash(parsed)) return true;
-    } catch {
-      continue;
+  for (const token of raw.split(/[\s'"<>]+/)) {
+    if (!token.includes("://")) continue;
+    const starts = [...token.matchAll(URI_SCHEME_START)].map((match) => match.index);
+    if (starts.length === 0) continue;
+    for (let i = 0; i < starts.length; i += 1) {
+      const start = starts[i]!;
+      const end = starts[i + 1] ?? token.length;
+      const slice = token.slice(start, end).replace(/[,;)]+$/u, "");
+      if (!slice.includes("@") && !slice.includes("?") && !slice.includes("#")) continue;
+      try {
+        const parsed = new URL(slice);
+        if (parsed.username !== "" || parsed.password !== "") return true;
+        if (hasLiteralUrlParamsOrHash(parsed)) return true;
+      } catch {
+        return true;
+      }
     }
   }
   return false;

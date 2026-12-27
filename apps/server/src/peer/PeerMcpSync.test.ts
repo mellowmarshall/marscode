@@ -153,6 +153,24 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
             env: [],
           },
         },
+        [McpServerName.make("arg-attached-cookie-eq")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["-HCookie: sid=plaintext"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-comma-url-token")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/proxy-mcp",
+            args: ["https://example.com/a,b?token=plaintext"],
+            env: [],
+          },
+        },
         [McpServerName.make("arg-uri-creds")]: {
           enabled: true,
           transport: {
@@ -520,6 +538,30 @@ it.effect(
             type: "stdio",
             command: "~/.local/bin/tool",
             args: ["-HAuthorization: Bearer SECRET"],
+            env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/tool",
+            args: ["-HCookie: sid=plaintext"],
+            env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/tool",
+            args: ["https://example.com/a,b?token=plaintext"],
             env: [],
           },
           "/Users/bob",
