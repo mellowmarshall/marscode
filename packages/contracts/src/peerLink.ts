@@ -1,9 +1,7 @@
 import * as Schema from "effect/Schema";
 
-import { McpServerName, McpServerTransport } from "./agentTools.ts";
 import { AuthEnvironmentScope, AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
-import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 /**
  * A link from this environment to another one (the peer). This environment
@@ -267,63 +265,6 @@ export const PeerLinkClientPairingCredential = Schema.Struct({
   expiresAt: Schema.DateTimeUtc,
 });
 export type PeerLinkClientPairingCredential = typeof PeerLinkClientPairingCredential.Type;
-
-export const PeerLinkProviderSyncEntry = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  driver: ProviderDriverKind,
-  displayName: Schema.optionalKey(TrimmedNonEmptyString),
-  accentColor: Schema.optionalKey(TrimmedNonEmptyString),
-  config: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-});
-export type PeerLinkProviderSyncEntry = typeof PeerLinkProviderSyncEntry.Type;
-
-export const PeerLinkProviderSyncRequest = Schema.Struct({
-  providers: Schema.Array(PeerLinkProviderSyncEntry).check(Schema.isMaxLength(64)),
-});
-export type PeerLinkProviderSyncRequest = typeof PeerLinkProviderSyncRequest.Type;
-
-export const PeerLinkProviderSyncResponse = Schema.Struct({
-  applied: Schema.Array(ProviderInstanceId),
-  skipped: Schema.Array(ProviderInstanceId),
-});
-export type PeerLinkProviderSyncResponse = typeof PeerLinkProviderSyncResponse.Type;
-
-export const PeerLinkMcpSyncEntry = Schema.Struct({
-  name: McpServerName,
-  transport: McpServerTransport,
-  eager: Schema.optionalKey(Schema.Boolean),
-});
-export type PeerLinkMcpSyncEntry = typeof PeerLinkMcpSyncEntry.Type;
-
-export const PeerLinkMcpSyncRequest = Schema.Struct({
-  servers: Schema.Array(PeerLinkMcpSyncEntry).check(Schema.isMaxLength(64)),
-});
-export type PeerLinkMcpSyncRequest = typeof PeerLinkMcpSyncRequest.Type;
-
-export const PeerLinkMcpSyncResponse = Schema.Struct({
-  applied: Schema.Array(McpServerName),
-  skipped: Schema.Array(McpServerName),
-});
-export type PeerLinkMcpSyncResponse = typeof PeerLinkMcpSyncResponse.Type;
-
-export const PeerLinkAgentConfigFile = Schema.Struct({
-  path: TrimmedNonEmptyString,
-  content: Schema.String,
-  mtimeMs: Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0)),
-  linkTarget: Schema.optionalKey(TrimmedNonEmptyString),
-});
-export type PeerLinkAgentConfigFile = typeof PeerLinkAgentConfigFile.Type;
-
-export const PeerLinkAgentConfigSyncRequest = Schema.Struct({
-  files: Schema.Array(PeerLinkAgentConfigFile).check(Schema.isMaxLength(256)),
-});
-export type PeerLinkAgentConfigSyncRequest = typeof PeerLinkAgentConfigSyncRequest.Type;
-
-export const PeerLinkAgentConfigSyncResponse = Schema.Struct({
-  applied: Schema.Array(TrimmedNonEmptyString),
-  skipped: Schema.Array(TrimmedNonEmptyString),
-});
-export type PeerLinkAgentConfigSyncResponse = typeof PeerLinkAgentConfigSyncResponse.Type;
 
 /**
  * The user's answer to an agent asking to link an environment. The pairing

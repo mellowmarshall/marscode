@@ -39,6 +39,8 @@ const ALL_KNOWN_DEVTOOLS_ROUTES = [
   "/guards/grants",
   "/guards/grants/g-1/revoke",
   "/guards/modal-stats",
+  "/host-state",
+  "/host-state/sync",
   "/jobs",
   "/jobs/events",
   "/jobs/cerno:1/cancel",

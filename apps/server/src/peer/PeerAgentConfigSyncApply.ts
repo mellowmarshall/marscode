@@ -1,4 +1,4 @@
-import type { PeerLinkAgentConfigFile } from "@t3tools/contracts/peerLink";
+import type { HostStateAgentConfigFile } from "@t3tools/contracts/hostState";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,13 +14,14 @@ import {
   isValidRuleLinkTarget,
   MAX_COMPANION_DOCS,
   MAX_SYNC_AGENT_CONFIG_FILES,
+  MAX_SYNC_FILE_BYTES,
   MAX_SYNC_SKILL_BYTES,
   MAX_SYNC_TOTAL_BYTES,
   normalizeSyncMtimeMs,
   skillKeyOf,
 } from "./PeerAgentConfigSyncRules.ts";
 
-function entryPriority(entry: PeerLinkAgentConfigFile): number {
+function entryPriority(entry: HostStateAgentConfigFile): number {
   const classified = classifyAgentConfigPath(entry.path);
   if (classified === null) return 99;
   switch (classified.kind) {
@@ -53,6 +54,7 @@ const readLocalAllowedCompanionDocs = Effect.fn(
     }
     const statInfo = yield* fs.stat(resolved).pipe(Effect.orElseSucceed(() => null));
     if (statInfo === null || statInfo.type !== "File") continue;
+    if (statInfo.size > BigInt(MAX_SYNC_FILE_BYTES)) continue;
     const content = yield* fs.readFileString(resolved).pipe(Effect.orElseSucceed(() => null));
     if (content === null) continue;
     for (const doc of extractReferencedCompanionDocs(content)) {
@@ -203,7 +205,7 @@ const atomicCreateSymlink = Effect.fn("PeerAgentConfigSyncApply.atomicCreateSyml
 export const applyIncomingAgentConfigFiles = Effect.fn(
   "PeerAgentConfigSyncApply.applyIncomingAgentConfigFiles",
 )(function* (input: {
-  readonly files: ReadonlyArray<PeerLinkAgentConfigFile>;
+  readonly files: ReadonlyArray<HostStateAgentConfigFile>;
   readonly homeDir: string;
   readonly platform: NodeJS.Platform;
   readonly nowMs?: number;
@@ -217,7 +219,7 @@ export const applyIncomingAgentConfigFiles = Effect.fn(
   const { homeDir, platform } = input;
   const nowMs = input.nowMs ?? (yield* Clock.currentTimeMillis);
 
-  const deduped: Array<PeerLinkAgentConfigFile> = [];
+  const deduped: Array<HostStateAgentConfigFile> = [];
   const seen = new Set<string>();
   for (const entry of input.files.slice(0, MAX_SYNC_AGENT_CONFIG_FILES)) {
     if (seen.has(entry.path)) continue;
@@ -264,6 +266,7 @@ export const applyIncomingAgentConfigFiles = Effect.fn(
     pathService,
   );
   const activeSkillManifests = new Set<string>();
+  const localSkillManifestCache = new Map<string, boolean>();
   const appliedSet = new Set<string>();
 
   for (const entry of ordered) {
@@ -281,18 +284,22 @@ export const applyIncomingAgentConfigFiles = Effect.fn(
     if (classified.kind === "skill-file" && !classified.isSkillManifest) {
       const key = skillKeyOf(classified);
       if (!activeSkillManifests.has(key)) {
-        const localSkillDir = pathService.join(
-          homeDir,
-          ...classified.root.split("/"),
-          classified.skillName,
-        );
-        const hasManifest = yield* hasLocalSkillManifest(
-          localSkillDir,
-          realHome,
-          platform,
-          fs,
-          pathService,
-        );
+        let hasManifest = localSkillManifestCache.get(key);
+        if (hasManifest === undefined) {
+          const localSkillDir = pathService.join(
+            homeDir,
+            ...classified.root.split("/"),
+            classified.skillName,
+          );
+          hasManifest = yield* hasLocalSkillManifest(
+            localSkillDir,
+            realHome,
+            platform,
+            fs,
+            pathService,
+          );
+          localSkillManifestCache.set(key, hasManifest);
+        }
         if (!hasManifest) continue;
       }
     }
@@ -342,8 +349,14 @@ export const applyIncomingAgentConfigFiles = Effect.fn(
         existingResolved = resolvedTarget;
         if (resolvedTarget !== null) {
           const targetStat = yield* fs.stat(resolvedTarget).pipe(Effect.orElseSucceed(() => null));
-          // Fail closed on symlinks to directories or unreadable targets.
-          if (targetStat === null || targetStat.type !== "File") continue;
+          // Fail closed on symlinks to directories, oversized files, or unreadable targets.
+          if (
+            targetStat === null ||
+            targetStat.type !== "File" ||
+            targetStat.size > BigInt(MAX_SYNC_FILE_BYTES)
+          ) {
+            continue;
+          }
           const readLocal = yield* fs
             .readFileString(resolvedTarget)
             .pipe(Effect.orElseSucceed(() => null));
@@ -358,7 +371,8 @@ export const applyIncomingAgentConfigFiles = Effect.fn(
           localContent = readLocal;
         }
       } else if (lstatInfo.type === "File") {
-        // Fail closed on unreadable existing regular files so mtime guard is never bypassed.
+        // Fail closed on oversized or unreadable existing regular files so mtime guard is never bypassed.
+        if (lstatInfo.size > BigInt(MAX_SYNC_FILE_BYTES)) continue;
         const readLocal = yield* fs
           .readFileString(targetPath)
           .pipe(Effect.orElseSucceed(() => null));
@@ -398,6 +412,8 @@ export const applyIncomingAgentConfigFiles = Effect.fn(
           : null;
       const canonicalContent =
         canonicalReal !== null &&
+        canonicalLstat !== null &&
+        canonicalLstat.size <= BigInt(MAX_SYNC_FILE_BYTES) &&
         (existingTargetReal === null || canonicalReal !== existingTargetReal) &&
         isPathWithinRoot(canonicalReal, realHome, platform, pathService.sep)
           ? yield* fs.readFileString(canonicalReal).pipe(Effect.orElseSucceed(() => null))
@@ -409,6 +425,7 @@ export const applyIncomingAgentConfigFiles = Effect.fn(
         }
         if (
           lstatInfo === null ||
+          (lstatInfo.type === "SymbolicLink" && existingResolved === null) ||
           localContent === entry.content ||
           (localMtimeMs >= 0 && incomingMtimeMs > localMtimeMs)
         ) {

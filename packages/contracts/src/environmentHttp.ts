@@ -101,16 +101,8 @@ import {
   EnvironmentSpeechStatus,
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
-import {
-  PeerLinkAgentConfigSyncRequest,
-  PeerLinkAgentConfigSyncResponse,
-  PeerLinkClientPairingCredential,
-  PeerLinkClientPairingRequest,
-  PeerLinkMcpSyncRequest,
-  PeerLinkMcpSyncResponse,
-  PeerLinkProviderSyncRequest,
-  PeerLinkProviderSyncResponse,
-} from "./peerLink.ts";
+import { PeerLinkHostStateSyncRequest, PeerLinkHostStateSyncResponse } from "./hostState.ts";
+import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
   OrchestrationV2ShellHttpSnapshot,
@@ -1200,34 +1192,10 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
     }),
   )
   .add(
-    HttpApiEndpoint.post("providerSync", "/api/peer-link/provider-sync", {
+    HttpApiEndpoint.post("hostStateSync", "/api/peer-link/host-state-sync", {
       headers: OptionalBearerHeaders,
-      payload: PeerLinkProviderSyncRequest,
-      success: PeerLinkProviderSyncResponse,
-      error: [
-        EnvironmentHttpUnauthorizedError,
-        EnvironmentHttpForbiddenError,
-        EnvironmentHttpInternalServerError,
-      ],
-    }),
-  )
-  .add(
-    HttpApiEndpoint.post("mcpSync", "/api/peer-link/mcp-sync", {
-      headers: OptionalBearerHeaders,
-      payload: PeerLinkMcpSyncRequest,
-      success: PeerLinkMcpSyncResponse,
-      error: [
-        EnvironmentHttpUnauthorizedError,
-        EnvironmentHttpForbiddenError,
-        EnvironmentHttpInternalServerError,
-      ],
-    }),
-  )
-  .add(
-    HttpApiEndpoint.post("agentConfigSync", "/api/peer-link/agent-config-sync", {
-      headers: OptionalBearerHeaders,
-      payload: PeerLinkAgentConfigSyncRequest,
-      success: PeerLinkAgentConfigSyncResponse,
+      payload: PeerLinkHostStateSyncRequest,
+      success: PeerLinkHostStateSyncResponse,
       error: [
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,

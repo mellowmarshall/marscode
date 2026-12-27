@@ -1,11 +1,11 @@
-import type { PeerLinkAgentConfigFile } from "@t3tools/contracts/peerLink";
+import type { HostStateAgentConfigFile } from "@t3tools/contracts/hostState";
 
 export const MAX_SYNC_AGENT_CONFIG_FILES = 256;
 export const MAX_SYNC_FILE_BYTES = 64 * 1024;
 export const MAX_SYNC_SKILL_BYTES = 256 * 1024;
 export const MAX_SYNC_TOTAL_BYTES = 768 * 1024;
-// Keep serialized JSON safely below server API_MAX_BODY_BYTES (1 MiB).
-export const MAX_SYNC_WIRE_BYTES = 900 * 1024;
+// Keep full HostStateSyncRequest JSON safely below server API_MAX_BODY_BYTES (1 MiB).
+export const MAX_SYNC_WIRE_BYTES = 820 * 1024;
 export const MAX_COMPANION_DOCS = 16;
 export const MAX_SCAN_ENTRIES = 10_000;
 export const MAX_SUBPATH_DEPTH = 4;
@@ -227,28 +227,8 @@ export function isPathWithinRoot(
   return target === root || target.startsWith(prefix);
 }
 
-export function entryWireBytes(entry: PeerLinkAgentConfigFile): number {
+export function entryWireBytes(entry: HostStateAgentConfigFile): number {
   return Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
-}
-
-export function areAgentConfigFilesEqual(
-  left: ReadonlyArray<PeerLinkAgentConfigFile>,
-  right: ReadonlyArray<PeerLinkAgentConfigFile>,
-): boolean {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i += 1) {
-    const a = left[i]!;
-    const b = right[i]!;
-    if (
-      a.path !== b.path ||
-      a.mtimeMs !== b.mtimeMs ||
-      a.linkTarget !== b.linkTarget ||
-      a.content !== b.content
-    ) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export function skillKeyOf(

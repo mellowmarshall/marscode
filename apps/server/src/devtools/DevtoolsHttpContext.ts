@@ -110,6 +110,7 @@ export function requiredScopesForJsonRoute(
     isGuardPrivilegedRoute(method, subPath) ||
     (method === "POST" &&
       (subPath === "/config" ||
+        subPath === "/host-state/sync" ||
         subPath === "/reaper/policy" ||
         subPath === "/reaper/proposals/decide" ||
         subPath === "/storage/review" ||
@@ -136,6 +137,7 @@ export function requiredScopesForJsonRoute(
     method === "GET" &&
     (subPath === "/config" ||
       subPath === "/config/fleet" ||
+      subPath === "/host-state" ||
       subPath === "/review-stats" ||
       subPath === "/review-threads/verify" ||
       subPath === "/stats/cerno" ||

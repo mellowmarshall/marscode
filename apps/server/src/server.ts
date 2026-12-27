@@ -128,9 +128,9 @@ import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
-import * as PeerAgentConfigSync from "./peer/PeerAgentConfigSync.ts";
-import * as PeerMcpSync from "./peer/PeerMcpSync.ts";
-import * as PeerProviderSync from "./peer/PeerProviderSync.ts";
+import * as HostStateStore from "./peer/HostStateStore.ts";
+import * as HostStateSync from "./peer/HostStateSync.ts";
+import * as HostStateSyncReceiver from "./peer/HostStateSyncReceiver.ts";
 import * as PeerShipQueueProxy from "./peer/PeerShipQueueProxy.ts";
 import * as PeerShipQueueReceiver from "./peer/PeerShipQueueReceiver.ts";
 import * as ShipQueuePeerHttp from "./peer/shipQueueHttp.ts";
@@ -1068,12 +1068,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(
         PeerClientPairingHttp.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(
-              PeerClientPairing.layerIssuer,
-              PeerProviderSync.layerReceiver,
-              PeerMcpSync.layerReceiver,
-              PeerAgentConfigSync.layerReceiver,
-            ),
+            Layer.mergeAll(PeerClientPairing.layerIssuer, HostStateSyncReceiver.layerReceiver),
           ),
         ),
       ),
@@ -1129,9 +1124,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
-  Layer.effectDiscard(PeerProviderSync.PeerProviderSync),
-  Layer.effectDiscard(PeerMcpSync.PeerMcpSync),
-  Layer.effectDiscard(PeerAgentConfigSync.PeerAgentConfigSync),
+  Layer.effectDiscard(HostStateSync.HostStateSync),
   Layer.effectDiscard(PeerShipQueueProxy.PeerShipQueueProxy),
   Layer.effectDiscard(ProviderAuthKeepAlive.ProviderAuthKeepAlive),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
@@ -1176,11 +1169,13 @@ const layerMakeRoutes = Layer.mergeAll(
         PeerForwarding.layer,
         PeerThreadRelay.layer,
         PeerClientPairing.layer,
-        PeerProviderSync.layer,
-        PeerMcpSync.layer,
-        PeerAgentConfigSync.layer,
+        HostStateSync.layer,
         PeerShipQueueProxy.layerProxy,
-      ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
+      ).pipe(
+        Layer.provideMerge(PeerMcpClient.layer),
+        Layer.provideMerge(PeerLinks.layer),
+        Layer.provideMerge(HostStateStore.layerHostStateStore),
+      ),
     ),
   )
   .pipe(

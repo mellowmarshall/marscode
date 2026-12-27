@@ -98,6 +98,11 @@ export interface ResolvedPeerLink {
   readonly capabilities: ExecutionEnvironmentCapabilities;
 }
 
+/** Outcome of resolving one stored peer link in a single batched database read. */
+export type ResolvedPeerLinkOutcome =
+  | { readonly ok: true; readonly peer: ResolvedPeerLink }
+  | { readonly ok: false; readonly link: PeerLink; readonly error: PeerLinkError };
+
 /** What a link's session is called in the peer's Connections, before this environment's label. */
 export const LINK_CLIENT_NAME_PREFIX = "T3 Code · ";
 
@@ -135,6 +140,15 @@ export class PeerLinks extends Context.Service<
     readonly resolve: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<ResolvedPeerLink, PeerLinkError>;
+    /**
+     * Reads all stored peer link rows in ONE query, filters in memory, and resolves matching peers
+     * with bounded concurrency (eliminating N+1 database reads during fleet sync).
+     */
+    readonly resolveAll?: (options?: {
+      readonly access?: AuthMcpClientAccess | undefined;
+      readonly environmentIds?: ReadonlySet<EnvironmentId> | undefined;
+      readonly concurrency?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<ResolvedPeerLinkOutcome>, PeerLinkError>;
     /** Records the outcome of a call, so listing shows whether the peer answered last time. */
     readonly recordOutcome: (
       environmentId: EnvironmentId,
@@ -893,82 +907,143 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const resolveFromRow = Effect.fn("PeerLinks.resolveFromRow")(function* (
+    initialRow: PeerLinkRow,
+    initialLink: PeerLink,
+  ) {
+    const environmentId = initialLink.environmentId;
+    const notLinked = new PeerLinkError({
+      reason: "unknown_link",
+      message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
+    });
+    let row = initialRow;
+    let link = initialLink;
+    let stored: Option.Option<Uint8Array> = Option.none();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
+        return yield* new PeerLinkError({
+          reason: "expired",
+          message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
+        });
+      }
+      stored = yield* secrets.get(row.secret_name).pipe(Effect.catch(failStorage));
+      if (Option.isSome(stored)) break;
+      const latest = yield* readRow(environmentId);
+      // An unlink between the two reads removes the row before its secret.
+      if (Option.isNone(latest)) return yield* notLinked;
+      // A concurrent link renewal rotates the secret_name and removes the previous secret.
+      if (latest.value.secret_name !== row.secret_name) {
+        row = latest.value;
+        link = yield* toLink(row);
+        continue;
+      }
+      return yield* new PeerLinkError({
+        reason: "unknown_link",
+        message: `The link to ${link.label} lost its credential. Link it again.`,
+      });
+    }
+    if (Option.isNone(stored)) {
+      return yield* new PeerLinkError({
+        reason: "unknown_link",
+        message: `The link to ${link.label} lost its credential. Link it again.`,
+      });
+    }
+    // The token goes only to an address that still answers as this peer,
+    // so one that now answers as another machine never receives it. The
+    // addresses race, so a silent one never delays one that answers.
+    const answered =
+      link.urls.length === 0
+        ? Option.none()
+        : yield* Effect.raceAll(
+            link.urls.map((url) =>
+              answersAs(url, environmentId).pipe(
+                Effect.flatMap(Effect.fromOption),
+                Effect.map((peer) => ({ url, peer })),
+              ),
+            ),
+          ).pipe(Effect.option);
+    if (Option.isNone(answered)) {
+      return yield* LinkedPeerSilent.at(link);
+    }
+    const { url, peer } = answered.value;
+    // A link made before the peer had to fence linked work, or a peer moved
+    // back to such a version, would carry work past those limits.
+    if (!linkLimitsHold(peer)) {
+      return yield* new PeerLinkError({
+        reason: "incompatible",
+        message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
+      });
+    }
+    return {
+      link: yield* withLabel(link, peer.label),
+      url,
+      token: new TextDecoder().decode(stored.value),
+      capabilities: peer.capabilities,
+    };
+  });
+
   const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
     function* (environmentId) {
       if (disabled !== undefined) {
         return yield* new PeerLinkError({ reason: "disabled", message: disabled });
       }
-      const notLinked = new PeerLinkError({
-        reason: "unknown_link",
-        message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
-      });
-      let row = yield* readRow(environmentId);
-      if (Option.isNone(row)) return yield* notLinked;
-      let link = yield* toLink(row.value);
-      let stored: Option.Option<Uint8Array> = Option.none();
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now)) {
-          return yield* new PeerLinkError({
-            reason: "expired",
-            message: `The link to ${link.label} expired. Link it again with a new pairing code from ${link.label}.`,
-          });
-        }
-        stored = yield* secrets.get(row.value.secret_name).pipe(Effect.catch(failStorage));
-        if (Option.isSome(stored)) break;
-        const latest = yield* readRow(environmentId);
-        // An unlink between the two reads removes the row before its secret.
-        if (Option.isNone(latest)) return yield* notLinked;
-        // A concurrent link renewal rotates the secret_name and removes the previous secret.
-        if (latest.value.secret_name !== row.value.secret_name) {
-          row = latest;
-          link = yield* toLink(row.value);
-          continue;
-        }
+      const row = yield* readRow(environmentId);
+      if (Option.isNone(row)) {
         return yield* new PeerLinkError({
           reason: "unknown_link",
-          message: `The link to ${link.label} lost its credential. Link it again.`,
+          message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
         });
       }
-      if (Option.isNone(stored)) {
-        return yield* new PeerLinkError({
-          reason: "unknown_link",
-          message: `The link to ${link.label} lost its credential. Link it again.`,
-        });
-      }
-      // The token goes only to an address that still answers as this peer,
-      // so one that now answers as another machine never receives it. The
-      // addresses race, so a silent one never delays one that answers.
-      const answered =
-        link.urls.length === 0
-          ? Option.none()
-          : yield* Effect.raceAll(
-              link.urls.map((url) =>
-                answersAs(url, environmentId).pipe(
-                  Effect.flatMap(Effect.fromOption),
-                  Effect.map((peer) => ({ url, peer })),
-                ),
-              ),
-            ).pipe(Effect.option);
-      if (Option.isNone(answered)) {
-        return yield* LinkedPeerSilent.at(link);
-      }
-      const { url, peer } = answered.value;
-      // A link made before the peer had to fence linked work, or a peer moved
-      // back to such a version, would carry work past those limits.
-      if (!linkLimitsHold(peer)) {
-        return yield* new PeerLinkError({
-          reason: "incompatible",
-          message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
-        });
-      }
-      return {
-        link: yield* withLabel(link, peer.label),
-        url,
-        token: new TextDecoder().decode(stored.value),
-        capabilities: peer.capabilities,
-      };
+      const link = yield* toLink(row.value);
+      return yield* resolveFromRow(row.value, link);
     },
   );
+
+  const resolveAll: NonNullable<PeerLinks["Service"]["resolveAll"]> = Effect.fn(
+    "PeerLinks.resolveAll",
+  )(function* (options) {
+    if (disabled !== undefined) {
+      return yield* new PeerLinkError({ reason: "disabled", message: disabled });
+    }
+    const idList = options?.environmentIds !== undefined ? [...options.environmentIds] : undefined;
+    if (idList !== undefined && idList.length === 0) {
+      return [];
+    }
+    const access = options?.access;
+    const rows = yield* idList !== undefined && access !== undefined
+      ? sql<PeerLinkRow>`
+            SELECT * FROM peer_environment_links
+            WHERE ${sql.in("environment_id", idList)} AND access = ${access}
+            ORDER BY label, environment_id
+          `.pipe(NodeSqliteClient.readOnly, Effect.catch(failStorage))
+      : idList !== undefined
+        ? sql<PeerLinkRow>`
+              SELECT * FROM peer_environment_links
+              WHERE ${sql.in("environment_id", idList)}
+              ORDER BY label, environment_id
+            `.pipe(NodeSqliteClient.readOnly, Effect.catch(failStorage))
+        : access !== undefined
+          ? sql<PeerLinkRow>`
+                SELECT * FROM peer_environment_links
+                WHERE access = ${access}
+                ORDER BY label, environment_id
+              `.pipe(NodeSqliteClient.readOnly, Effect.catch(failStorage))
+          : readRows;
+    const matched = yield* Effect.forEach(rows, (row) =>
+      toLink(row).pipe(Effect.map((link) => ({ row, link }))),
+    );
+    return yield* Effect.forEach(
+      matched,
+      ({ row, link }) =>
+        resolveFromRow(row, link).pipe(
+          Effect.map((peer): ResolvedPeerLinkOutcome => ({ ok: true, peer })),
+          Effect.catch((error): Effect.Effect<ResolvedPeerLinkOutcome> =>
+            Effect.succeed({ ok: false, link, error }),
+          ),
+        ),
+      { concurrency: options?.concurrency ?? 4 },
+    );
+  });
 
   const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>
     DateTime.now.pipe(
@@ -1003,6 +1078,7 @@ const make = Effect.gen(function* () {
     get,
     unlink,
     resolve,
+    resolveAll,
     recordOutcome,
     recordExpiry,
     streamLinked: Stream.fromPubSub(linkedEvents),

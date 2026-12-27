@@ -1,5 +1,7 @@
-import type { PeerLinkAgentConfigFile } from "@t3tools/contracts/peerLink";
-import { compareEntryNames } from "@t3tools/shared/directoryEntries";
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded streaming directory reads prevent unbounded enumeration/sorting on large directories.
+import * as NodeFS from "node:fs";
+
+import type { HostStateAgentConfigFile } from "@t3tools/contracts/hostState";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -31,6 +33,48 @@ import {
 
 const WIRE_ENVELOPE_BYTES = 16;
 
+interface BoundedDirReadResult {
+  readonly entries: ReadonlyArray<{ readonly name: string }>;
+  readonly truncated: boolean;
+}
+
+/**
+ * Streams at most `limit` directory entries via `opendir` before sorting, ensuring directory
+ * enumeration and sorting obey a fixed work bound even on oversized directories.
+ */
+function readDirectoryBounded(
+  dirPath: string,
+  limit: number,
+): Effect.Effect<BoundedDirReadResult | null> {
+  if (limit <= 0) return Effect.succeed({ entries: [], truncated: true });
+  return Effect.promise(async () => {
+    try {
+      const dir = await NodeFS.promises.opendir(dirPath);
+      const items: Array<{ readonly name: string }> = [];
+      let truncated = false;
+      try {
+        for await (const dirent of dir) {
+          if (items.length >= limit) {
+            truncated = true;
+            break;
+          }
+          items.push({ name: dirent.name });
+        }
+      } finally {
+        await dir.close().catch(() => undefined);
+      }
+      return {
+        entries: items.toSorted((left, right) =>
+          left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+        ),
+        truncated,
+      };
+    } catch {
+      return null;
+    }
+  });
+}
+
 function toPosixRelative(
   realPath: string,
   realHome: string,
@@ -58,18 +102,23 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
   homeDir: string,
   platform: NodeJS.Platform,
   explicitNowMs?: number,
+  maxWireBytesOverride?: number,
 ): Effect.fn.Return<
-  ReadonlyArray<PeerLinkAgentConfigFile>,
+  ReadonlyArray<HostStateAgentConfigFile>,
   never,
   FileSystem.FileSystem | Path.Path
 > {
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const nowMs = explicitNowMs ?? (yield* Clock.currentTimeMillis);
+  const wireBudgetBytes =
+    maxWireBytesOverride !== undefined && Number.isFinite(maxWireBytesOverride)
+      ? Math.max(0, Math.min(Math.floor(maxWireBytesOverride), MAX_SYNC_WIRE_BYTES))
+      : MAX_SYNC_WIRE_BYTES;
   const realHome = yield* fs.realPath(homeDir).pipe(Effect.orElseSucceed(() => null));
-  if (realHome === null) return [];
+  if (realHome === null || wireBudgetBytes <= WIRE_ENVELOPE_BYTES) return [];
 
-  const files: Array<PeerLinkAgentConfigFile> = [];
+  const files: Array<HostStateAgentConfigFile> = [];
   const seenPaths = new Set<string>();
   let totalBytes = 0;
   let totalWireBytes = WIRE_ENVELOPE_BYTES;
@@ -78,13 +127,13 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
   const canFit = (rawBytes: number, wireBytes: number, additionalCount = 1) =>
     files.length + additionalCount <= MAX_SYNC_AGENT_CONFIG_FILES &&
     totalBytes + rawBytes <= MAX_SYNC_TOTAL_BYTES &&
-    totalWireBytes + wireBytes <= MAX_SYNC_WIRE_BYTES;
+    totalWireBytes + wireBytes <= wireBudgetBytes;
 
   const readConfinedFile = Effect.fnUntraced(function* (
     relPath: string,
     confinedRoot: string,
     allowRuleLinkTarget: boolean,
-  ): Effect.fn.Return<PeerLinkAgentConfigFile | null, never, never> {
+  ): Effect.fn.Return<HostStateAgentConfigFile | null, never, never> {
     const absPath = pathService.join(homeDir, ...relPath.split("/"));
     const lstatInfo = yield* fs.lstat(absPath).pipe(Effect.orElseSucceed(() => null));
     if (lstatInfo === null) return null;
@@ -117,7 +166,7 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
     };
   });
 
-  const addFile = (entry: PeerLinkAgentConfigFile): boolean => {
+  const addFile = (entry: HostStateAgentConfigFile): boolean => {
     if (seenPaths.has(entry.path)) return false;
     const rawBytes = Buffer.byteLength(entry.content, "utf8");
     const wireBytes = entryWireBytes(entry);
@@ -180,13 +229,10 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
         return;
       }
       visitedRulesDirs.add(realDir);
-      const entries = yield* fs
-        .readDirectoryEntries(realDir)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (entries === null) return;
-      for (const item of entries.toSorted(compareEntryNames)) {
-        if (remainingScanEntries <= 0) return;
-        remainingScanEntries -= 1;
+      const readRes = yield* readDirectoryBounded(realDir, remainingScanEntries);
+      if (readRes === null) return;
+      remainingScanEntries = Math.max(0, remainingScanEntries - readRes.entries.length);
+      for (const item of readRes.entries) {
         if (!isSafeSegment(item.name)) continue;
         const childRel = `${relPrefix}/${item.name}`;
         const childAbs = pathService.join(dirAbs, item.name);
@@ -210,7 +256,7 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
     root: (typeof SKILL_ROOT_PREFIXES)[number],
     skillName: string,
     skillAbs: string,
-  ): Effect.fn.Return<ReadonlyArray<PeerLinkAgentConfigFile> | null, never, never> {
+  ): Effect.fn.Return<ReadonlyArray<HostStateAgentConfigFile> | null, never, never> {
     const realSkillDir = yield* fs.realPath(skillAbs).pipe(Effect.orElseSucceed(() => null));
     if (
       realSkillDir === null ||
@@ -218,7 +264,7 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
     ) {
       return null;
     }
-    const collected: Array<PeerLinkAgentConfigFile> = [];
+    const collected: Array<HostStateAgentConfigFile> = [];
     const visitedSkillDirs = new Set<string>();
     let skillBytes = 0;
     let hasManifest = false;
@@ -226,7 +272,11 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
 
     const walk: (dirAbs: string, relPrefix: string, depth: number) => Effect.Effect<void> =
       Effect.fnUntraced(function* (dirAbs: string, relPrefix: string, depth: number) {
-        if (overflowed || depth > MAX_SUBPATH_DEPTH || remainingScanEntries <= 0) return;
+        if (overflowed || depth > MAX_SUBPATH_DEPTH) return;
+        if (remainingScanEntries <= 0) {
+          overflowed = true;
+          return;
+        }
         const realDir = yield* fs.realPath(dirAbs).pipe(Effect.orElseSucceed(() => null));
         if (
           realDir === null ||
@@ -236,13 +286,15 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
           return;
         }
         visitedSkillDirs.add(realDir);
-        const entries = yield* fs
-          .readDirectoryEntries(realDir)
-          .pipe(Effect.orElseSucceed(() => null));
-        if (entries === null) return;
-        for (const item of entries.toSorted(compareEntryNames)) {
-          if (overflowed || remainingScanEntries <= 0) return;
-          remainingScanEntries -= 1;
+        const readRes = yield* readDirectoryBounded(realDir, remainingScanEntries);
+        if (readRes === null) return;
+        remainingScanEntries = Math.max(0, remainingScanEntries - readRes.entries.length);
+        if (readRes.truncated) {
+          overflowed = true;
+          return;
+        }
+        for (const item of readRes.entries) {
+          if (overflowed) return;
           if (!isSafeSegment(item.name)) continue;
           const childRel = `${relPrefix}/${item.name}`;
           const childAbs = pathService.join(dirAbs, item.name);
@@ -280,11 +332,10 @@ export const collectSyncableAgentConfigFiles = Effect.fn(
     if (rootReal === null || !isPathWithinRoot(rootReal, realHome, platform, pathService.sep)) {
       continue;
     }
-    const entries = yield* fs.readDirectoryEntries(rootReal).pipe(Effect.orElseSucceed(() => null));
-    if (entries === null) continue;
-    for (const item of entries.toSorted(compareEntryNames)) {
-      if (remainingScanEntries <= 0) break;
-      remainingScanEntries -= 1;
+    const readRes = yield* readDirectoryBounded(rootReal, remainingScanEntries);
+    if (readRes === null) continue;
+    remainingScanEntries = Math.max(0, remainingScanEntries - readRes.entries.length);
+    for (const item of readRes.entries) {
       if (!isSafeSegment(item.name) || EXCLUDED_SKILL_NAMES.has(item.name.toLowerCase())) {
         continue;
       }

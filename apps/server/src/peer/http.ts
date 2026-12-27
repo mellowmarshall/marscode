@@ -13,10 +13,8 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import * as PeerAgentConfigSync from "./PeerAgentConfigSync.ts";
+import * as HostStateSyncReceiver from "./HostStateSyncReceiver.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
-import * as PeerMcpSync from "./PeerMcpSync.ts";
-import * as PeerProviderSync from "./PeerProviderSync.ts";
 
 // The response is a credential.
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
@@ -35,9 +33,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
     const issuer = yield* PeerClientPairing.PeerClientPairingIssuer;
-    const providerSyncReceiver = yield* PeerProviderSync.PeerProviderSyncReceiver;
-    const mcpSyncReceiver = yield* PeerMcpSync.PeerMcpSyncReceiver;
-    const agentConfigSyncReceiver = yield* PeerAgentConfigSync.PeerAgentConfigSyncReceiver;
+    const hostStateSyncReceiver = yield* HostStateSyncReceiver.HostStateSyncReceiver;
     const authenticatePeerLinkRequest = Effect.fn("environment.peerLink.authenticate")(
       function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -112,36 +108,12 @@ export const layer = HttpApiBuilder.group(
         }),
       )
       .handle(
-        "providerSync",
-        Effect.fn("environment.peerLink.providerSync")(function* (args) {
+        "hostStateSync",
+        Effect.fn("environment.peerLink.hostStateSync")(function* (args) {
           const caller = yield* authenticatePeerLinkRequest();
-          return yield* providerSyncReceiver.apply(caller, args.payload).pipe(
+          return yield* hostStateSyncReceiver.apply(caller, args.payload).pipe(
             Effect.catchTags({
-              PeerProviderSyncRefused: (error) =>
-                Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
-            }),
-          );
-        }),
-      )
-      .handle(
-        "mcpSync",
-        Effect.fn("environment.peerLink.mcpSync")(function* (args) {
-          const caller = yield* authenticatePeerLinkRequest();
-          return yield* mcpSyncReceiver.apply(caller, args.payload).pipe(
-            Effect.catchTags({
-              PeerMcpSyncRefused: (error) =>
-                Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
-            }),
-          );
-        }),
-      )
-      .handle(
-        "agentConfigSync",
-        Effect.fn("environment.peerLink.agentConfigSync")(function* (args) {
-          const caller = yield* authenticatePeerLinkRequest();
-          return yield* agentConfigSyncReceiver.apply(caller, args.payload).pipe(
-            Effect.catchTags({
-              PeerAgentConfigSyncRefused: (error) =>
+              PeerHostStateSyncRefused: (error) =>
                 Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
             }),
           );
