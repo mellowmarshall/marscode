@@ -3,5 +3,9 @@
 set -e
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-vp staged
+if [ -d "$root/node_modules/vite-plus" ]; then
+  vp staged
+else
+  printf 'pre-commit: skipping vp staged (node_modules/vite-plus absent; ship_ci runs format/lint/knip)\n' >&2
+fi
 node "$root/packages/hygiene/src/bin.ts" staged
