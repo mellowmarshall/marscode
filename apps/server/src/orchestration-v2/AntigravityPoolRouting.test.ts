@@ -991,6 +991,19 @@ describe("Orchestrator and ThreadManagement Antigravity pooling", () => {
             }),
           ];
 
+          // Changing model selection on an idle started thread keeps the active account sticky
+          // (no premature teardown before a message is sent).
+          yield* orchestrator.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make("cmd-model-set-stays-sticky"),
+            threadId,
+            modelSelection: { instanceId: AG1_ID, model: NEON },
+          });
+          assert.strictEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.providerInstanceId,
+            AG1_ID,
+          );
+
           const thirdRunning = yield* watch(
             (event) =>
               event.type === "provider-turn.updated" &&

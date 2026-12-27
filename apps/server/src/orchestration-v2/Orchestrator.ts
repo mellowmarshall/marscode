@@ -6434,34 +6434,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const providers = Option.isSome(providerRegistryOpt)
         ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
         : [];
-      if (
+      const keepActiveAntigravityInstance =
         thread.activeProviderThreadId !== null &&
         isAntigravityInstanceId(providers, thread.providerInstanceId) &&
         isAntigravityInstanceId(providers, command.modelSelection.instanceId) &&
-        (yield* antigravityPoolRouterOpt.value.isPoolingEnabled)
-      ) {
-        const hasActiveRun = yield* projectionStore
-          .getThreadRecords(command.threadId, ["runs"], {
-            runStatuses: ["preparing", "starting", "running", "waiting"],
-          })
-          .pipe(
-            Effect.map((records) => records.runs.length > 0),
-            Effect.orElseSucceed(() => false),
-          );
-        const chosen = yield* antigravityPoolRouterOpt.value.resolveStickyAccount({
-          currentInstanceId: thread.providerInstanceId,
+        (yield* antigravityPoolRouterOpt.value.isInstanceUsableForModel({
+          instanceId: thread.providerInstanceId,
           model: command.modelSelection.model,
           projectId: thread.projectId,
-          routingKey: command.commandId,
-          recordAssignment: false,
-          hasActiveRun,
-        });
-        if (chosen !== command.modelSelection.instanceId) {
+        }));
+      if (keepActiveAntigravityInstance) {
+        if (command.modelSelection.instanceId !== thread.providerInstanceId) {
           command = {
             ...command,
             modelSelection: {
               ...command.modelSelection,
-              instanceId: chosen,
+              instanceId: thread.providerInstanceId,
             },
           };
         }
@@ -9496,68 +9484,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
-    if (
-      !isAntigravityPoolHandoffCommandId(command.commandId) &&
-      Option.isSome(antigravityPoolRouterOpt)
-    ) {
-      const hasStartedProviderSession =
-        projection.thread.activeProviderThreadId !== null ||
-        projection.providerThreads.length > 0 ||
-        projection.runs.length > 0;
-      const initialSelection = command.modelSelection ?? projection.thread.modelSelection;
-      if (!hasStartedProviderSession) {
-        const routed = yield* routeAntigravitySelection(
-          initialSelection,
-          projection.thread.projectId,
-          command.commandId,
-        );
-        if (routed.instanceId !== initialSelection.instanceId) {
-          command = { ...command, modelSelection: routed };
-        }
-      } else {
-        const activeProviderThread = projection.providerThreads.find(
-          (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-        );
-        const providers = Option.isSome(providerRegistryOpt)
-          ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
-          : [];
-        if (
-          activeProviderThread !== undefined &&
-          isAntigravityInstanceId(providers, activeProviderThread.providerInstanceId) &&
-          isAntigravityInstanceId(providers, initialSelection.instanceId) &&
-          (yield* antigravityPoolRouterOpt.value.isPoolingEnabled)
-        ) {
-          const chosen = yield* antigravityPoolRouterOpt.value.resolveStickyAccount({
-            currentInstanceId: activeProviderThread.providerInstanceId,
-            model: initialSelection.model,
-            projectId: projection.thread.projectId,
-            routingKey: command.commandId,
-            hasActiveRun: projection.runs.some(isActiveRun),
-          });
-          if (chosen !== initialSelection.instanceId) {
-            command = {
-              ...command,
-              modelSelection: {
-                ...initialSelection,
-                instanceId: chosen,
-              },
-            };
-          }
-        } else {
-          const routed = yield* routeAntigravitySelection(
-            initialSelection,
-            projection.thread.projectId,
-            command.commandId,
-          );
-          if (routed.instanceId !== initialSelection.instanceId) {
-            command = { ...command, modelSelection: routed };
-          }
-        }
-      }
-    }
-    const destination = command.modelSelection ?? projection.thread.modelSelection;
-    const queuedDestination =
-      command.modelSelection === undefined ? queueTailModelSelection(projection) : destination;
     // The client chose this /compact from its own copy of the thread, which can be behind while
     // it syncs. The message it sends next goes out as it is. A /compact retried after a restart
     // already passed this check, and that message now waits behind it.
@@ -9576,35 +9502,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: projection.thread,
       });
       return;
-    }
-    // A provider switch or a steer changing models can create a new native thread.
-    // Its handoff reaches back to the last delivery on that thread.
-    if (
-      !readsWholeThread &&
-      (projection.contextTransfers.some(
-        (transfer) =>
-          transfer.targetThreadId === command.threadId &&
-          (transfer.type === "fork" || transfer.type === "merge_back"),
-      ) ||
-        [
-          askingSession ??
-            dispatchProviderThread(projection, command, command.freshContext === true),
-          projection.providerThreads.find(
-            (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-          ),
-        ].some(
-          (provider) =>
-            provider !== undefined &&
-            (provider.providerInstanceId !== destination.instanceId ||
-              provider.providerInstanceId !== queuedDestination.instanceId),
-        ) ||
-        (command.notification === undefined &&
-          command.delegatedCompletion === undefined &&
-          projection.runs.some(
-            (run) => isActiveRun(run) && !modelSelectionsEqual(run.modelSelection, destination),
-          )))
-    ) {
-      projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     }
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
@@ -9770,6 +9667,121 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? `Thread ${command.threadId} is deleted.`
             : `Thread ${command.threadId} is archived.`,
       });
+    }
+
+    if (
+      !isAntigravityPoolHandoffCommandId(command.commandId) &&
+      Option.isSome(antigravityPoolRouterOpt)
+    ) {
+      const hasStartedProviderSession =
+        projection.thread.activeProviderThreadId !== null ||
+        projection.providerThreads.length > 0 ||
+        projection.runs.length > 0;
+      const initialSelection = command.modelSelection ?? projection.thread.modelSelection;
+      if (!hasStartedProviderSession) {
+        const routed = yield* routeAntigravitySelection(
+          initialSelection,
+          projection.thread.projectId,
+          command.commandId,
+        );
+        if (routed.instanceId !== initialSelection.instanceId) {
+          command = { ...command, modelSelection: routed };
+        }
+      } else {
+        const activeProviderThread = projection.providerThreads.find(
+          (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+        );
+        const providers = Option.isSome(providerRegistryOpt)
+          ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        if (
+          activeProviderThread !== undefined &&
+          isAntigravityInstanceId(providers, activeProviderThread.providerInstanceId) &&
+          isAntigravityInstanceId(providers, initialSelection.instanceId) &&
+          (yield* antigravityPoolRouterOpt.value.isPoolingEnabled)
+        ) {
+          const skipResetUrgencySwitch =
+            projection.runs.some(isActiveRun) ||
+            askingSession !== undefined ||
+            isBufferedProviderNotification(command) ||
+            command.manualContinuationOfRunId !== undefined ||
+            command.usageLimitContinuationOfRunId !== undefined ||
+            command.restartContinuationOfRunId !== undefined ||
+            command.idleCompaction !== undefined ||
+            (yield* pendingRollback(projection.thread).pipe(mapDispatchError(command))) !==
+              undefined;
+          const chosen = yield* antigravityPoolRouterOpt.value.resolveStickyAccount({
+            currentInstanceId: activeProviderThread.providerInstanceId,
+            model: initialSelection.model,
+            projectId: projection.thread.projectId,
+            routingKey: command.commandId,
+            hasActiveRun: skipResetUrgencySwitch,
+          });
+          if (chosen !== initialSelection.instanceId) {
+            if (skipResetUrgencySwitch) {
+              // Keep queued follow-ups without explicit modelSelection following the queue tail.
+              if (command.modelSelection !== undefined) {
+                command = {
+                  ...command,
+                  modelSelection: {
+                    ...command.modelSelection,
+                    instanceId: chosen,
+                  },
+                };
+              }
+            } else {
+              command = {
+                ...command,
+                modelSelection: {
+                  ...initialSelection,
+                  instanceId: chosen,
+                },
+              };
+            }
+          }
+        } else {
+          const routed = yield* routeAntigravitySelection(
+            initialSelection,
+            projection.thread.projectId,
+            command.commandId,
+          );
+          if (routed.instanceId !== initialSelection.instanceId) {
+            command = { ...command, modelSelection: routed };
+          }
+        }
+      }
+    }
+    const destination = command.modelSelection ?? projection.thread.modelSelection;
+    const queuedDestination =
+      command.modelSelection === undefined ? queueTailModelSelection(projection) : destination;
+    // A provider switch or a steer changing models can create a new native thread.
+    // Its handoff reaches back to the last delivery on that thread.
+    if (
+      !readsWholeThread &&
+      (projection.contextTransfers.some(
+        (transfer) =>
+          transfer.targetThreadId === command.threadId &&
+          (transfer.type === "fork" || transfer.type === "merge_back"),
+      ) ||
+        [
+          askingSession ??
+            dispatchProviderThread(projection, command, command.freshContext === true),
+          projection.providerThreads.find(
+            (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+          ),
+        ].some(
+          (provider) =>
+            provider !== undefined &&
+            (provider.providerInstanceId !== destination.instanceId ||
+              provider.providerInstanceId !== queuedDestination.instanceId),
+        ) ||
+        (command.notification === undefined &&
+          command.delegatedCompletion === undefined &&
+          projection.runs.some(
+            (run) => isActiveRun(run) && !modelSelectionsEqual(run.modelSelection, destination),
+          )))
+    ) {
+      projection = yield* getProjectionWithPendingEvents(command.threadId, events);
     }
 
     if (projection.thread.lastVisitedAt === null && !isNativeMaintenanceCommand(command)) {

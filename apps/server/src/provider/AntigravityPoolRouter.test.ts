@@ -506,6 +506,96 @@ describe("antigravityPoolHandoff", () => {
           });
         }).pipe(Effect.provide(makeRouterLayer(soonerProviders, false)));
         assert.strictEqual(disabledResult, "antigravity");
+
+        // hasActiveRun keeps the current account even if it is exhausted or in cooldown.
+        const exhaustedActive = [makeAgy("antigravity", 100, 1), makeAgy("antigravity_2", 20, 2)];
+        const activeExhaustedResult = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          const keptWhenExhausted = yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: true,
+          });
+          const usableForModel = yield* router.isInstanceUsableForModel({
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+          });
+          const missingModel = yield* router.isInstanceUsableForModel({
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "does-not-exist",
+          });
+          yield* router.recordQuotaFailure({
+            instanceId: ProviderInstanceId.make("antigravity"),
+            resetAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 3_600_000)),
+          });
+          const keptWhenCooldown = yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: true,
+          });
+          return { keptWhenExhausted, usableForModel, missingModel, keptWhenCooldown };
+        }).pipe(Effect.provide(makeRouterLayer(exhaustedActive)));
+        assert.strictEqual(activeExhaustedResult.keptWhenExhausted, "antigravity");
+        assert.isTrue(activeExhaustedResult.usableForModel);
+        assert.isFalse(activeExhaustedResult.missingModel);
+        assert.strictEqual(activeExhaustedResult.keptWhenCooldown, "antigravity");
+
+        // Tier 1 (no usage limits) switches to healthy Tier 0 account.
+        const unknownVsHealthy = [
+          { ...makeAgy("antigravity", 0), usageLimits: undefined },
+          makeAgy("antigravity_2", 40, 2),
+        ];
+        const tier1Switch = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          return yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+        }).pipe(Effect.provide(makeRouterLayer(unknownVsHealthy)));
+        assert.strictEqual(tier1Switch, "antigravity_2");
+
+        // 3-account non-transitivity: agy2 (60m, 40% used), agy3 (85m, 10% used), agy1 (110m, 50% used).
+        const threeWayLayer = AntigravityPoolRouter.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ServerSettings.layerTest({
+                antigravityAccountPoolingEnabled: true,
+                providerInstances: {
+                  [ProviderInstanceId.make("antigravity")]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                    config: {},
+                  },
+                  [ProviderInstanceId.make("antigravity_2")]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                    config: {},
+                  },
+                  [ProviderInstanceId.make("antigravity_3")]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                    config: {},
+                  },
+                },
+              }),
+              makeRegistryLayer([
+                makeAgy("antigravity", 50, 110 / 60),
+                makeAgy("antigravity_2", 40, 1),
+                makeAgy("antigravity_3", 10, 85 / 60),
+              ]),
+            ),
+          ),
+        );
+        const threeWayChoice = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          return yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+        }).pipe(Effect.provide(threeWayLayer));
+        assert.strictEqual(threeWayChoice, "antigravity_2");
       }),
   );
 });
