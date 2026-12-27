@@ -44,20 +44,22 @@ function slugFromRemoteUrl(remoteUrl: string): string {
 }
 
 function readConfSlugs(dir: string): { readonly shipRepo: string; readonly shipGhRepo: string } {
-  let confText: string | null = null;
+  let shipRepo = "";
+  let shipGhRepo = "";
   for (const file of SHIP_DECLARATION_FILES) {
+    const filePath = NodePath.join(dir, file);
     try {
-      confText = NodeFS.readFileSync(NodePath.join(dir, file), "utf8");
-      break;
+      const st = NodeFS.lstatSync(filePath);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      const confText = NodeFS.readFileSync(filePath, "utf8");
+      if (!shipRepo) shipRepo = normalizeRepoSlug(SHIP_REPO_RE.exec(confText)?.[1]);
+      if (!shipGhRepo) shipGhRepo = normalizeRepoSlug(SHIP_GH_REPO_RE.exec(confText)?.[1]);
+      if (shipRepo && shipGhRepo) break;
     } catch {
       // try next candidate
     }
   }
-  if (confText === null) return { shipRepo: "", shipGhRepo: "" };
-  return {
-    shipRepo: normalizeRepoSlug(SHIP_REPO_RE.exec(confText)?.[1]),
-    shipGhRepo: normalizeRepoSlug(SHIP_GH_REPO_RE.exec(confText)?.[1]),
-  };
+  return { shipRepo, shipGhRepo };
 }
 
 function resolveQueueRoot(options?: MergePolicyOptions): string {

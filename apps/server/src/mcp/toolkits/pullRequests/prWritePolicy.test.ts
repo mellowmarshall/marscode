@@ -126,4 +126,44 @@ describe("assertMergeAllowedForRepository", () => {
         });
       }),
   );
+
+  it.effect(
+    "refuses direct merges when a symlink or empty .ship-queue.conf shadows .tree-guard.conf",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempDir("t3-pr-policy-shadow-");
+        const managedWorkspace = NodePath.join(root, "managed");
+        const queueRoot = NodePath.join(root, "empty-queue");
+        NodeFS.mkdirSync(managedWorkspace, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(managedWorkspace, ".tree-guard.conf"),
+          "ship_repo=managed-app\nship_gh_repo=example-org/managed-app\n",
+        );
+        const managedProject = makeProject(managedWorkspace, {
+          owner: "example-org",
+          name: "managed-app",
+        });
+
+        // A symlink pointing to an empty file at .ship-queue.conf cannot disable the merge guard.
+        const emptyTarget = NodePath.join(root, "empty.conf");
+        NodeFS.writeFileSync(emptyTarget, "");
+        NodeFS.symlinkSync(emptyTarget, NodePath.join(managedWorkspace, ".ship-queue.conf"));
+        const symlinkErr = yield* assertMergeAllowedForRepository(
+          managedProject,
+          "example-org/managed-app",
+          { queueRoot, exceptionsPaths: [] },
+        ).pipe(Effect.flip);
+        expect(symlinkErr.detail).toContain("example-org/managed-app");
+
+        // An empty regular .ship-queue.conf also cannot mask .tree-guard.conf slugs.
+        NodeFS.rmSync(NodePath.join(managedWorkspace, ".ship-queue.conf"));
+        NodeFS.writeFileSync(NodePath.join(managedWorkspace, ".ship-queue.conf"), "");
+        const emptyErr = yield* assertMergeAllowedForRepository(
+          managedProject,
+          "example-org/managed-app",
+          { queueRoot, exceptionsPaths: [] },
+        ).pipe(Effect.flip);
+        expect(emptyErr.detail).toContain("example-org/managed-app");
+      }),
+  );
 });
