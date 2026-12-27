@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A repo's CI turn by hand: `ci-busy` (checks or claims the repo turn for a caller PID), `ci-turn` (run a command holding it), and `ci-status`. The turn is the repo's lock a job's worker holds.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
@@ -46,6 +47,8 @@ interface CiBusyParsed {
   readonly repo?: string | undefined;
 }
 
+const DIGITS_RE = /^\d+$/;
+
 function parseCiBusyArgs(
   args: ReadonlyArray<string>,
 ):
@@ -59,19 +62,23 @@ function parseCiBusyArgs(
     if (a === "--take") {
       take = true;
     } else if (a === "--pid") {
-      const next = args[i + 1];
+      const next = args[i + 1]?.trim();
       if (!next) return { ok: false, error: "--pid requires a value" };
       pidRaw = next;
       i += 1;
     } else if (a.startsWith("--pid=")) {
-      pidRaw = a.slice("--pid=".length);
+      const val = a.slice("--pid=".length).trim();
+      if (!val) return { ok: false, error: "--pid requires a value" };
+      pidRaw = val;
     } else if (a === "--repo") {
-      const next = args[i + 1];
+      const next = args[i + 1]?.trim();
       if (!next) return { ok: false, error: "--repo requires a value" };
       repo = next;
       i += 1;
     } else if (a.startsWith("--repo=")) {
-      repo = a.slice("--repo=".length);
+      const val = a.slice("--repo=".length).trim();
+      if (!val) return { ok: false, error: "--repo requires a value" };
+      repo = val;
     } else {
       return { ok: false, error: `unknown ci-busy option '${a}'` };
     }
@@ -89,14 +96,16 @@ function runChildCommand(cmd: string, cmdArgs: ReadonlyArray<string>, io: Subcom
     io.stderr(`ship-queue: cannot run ${cmd}: ${child.error.message}\n`);
     return 127;
   }
-  return child.status ?? 128 + (child.signal ? 1 : 0);
+  if (child.status !== null) return child.status;
+  const sigNum = child.signal ? (NodeOS.constants.signals[child.signal] ?? 1) : 1;
+  return 128 + sigNum;
 }
 
 /**
  * `ci-busy [--take] [--pid PID] [--repo SLUG]`: exit 0 with the holder on stdout while anything
  * else holds the run's repo turn (refuse the run); exit 1 when the run may go. With `--take` (or
  * `SHIP_QUEUE_TURN_PID` / legacy `TREE_GUARD_RUN_PID`), a free turn is claimed for that PID until
- * it exits. Inside an active `SHIP_QUEUE_CI=1` run, always exits 1.
+ * it exits.
  */
 export async function runCiBusy(
   root: string,
@@ -109,21 +118,23 @@ export async function runCiBusy(
     io.stderr(`ship-queue: ${parsed.error}\n`);
     return 64;
   }
-  if (io.env.SHIP_QUEUE_CI === "1") return 1;
 
   const envPid = io.env.SHIP_QUEUE_TURN_PID?.trim() || io.env.TREE_GUARD_RUN_PID?.trim();
   const take = parsed.value.take || Boolean(envPid);
-  const pidStr = parsed.value.pidRaw?.trim() || envPid || String(process.ppid);
-  const pid = Number.parseInt(pidStr, 10);
+  const pidStr = parsed.value.pidRaw || envPid || String(process.ppid);
+  const pid = DIGITS_RE.test(pidStr) ? Number.parseInt(pidStr, 10) : Number.NaN;
   const start = Number.isInteger(pid) && pid > 1 ? processStartTicks(pid) : null;
   if (!start) {
     io.stderr(`ci-busy: no live run process '${pidStr}'\n`);
     return 2;
   }
   const run: ProcessIdentity = { pid, startTicks: start };
-  let slug = (parsed.value.repo ?? io.env.SHIP_QUEUE_TURN_REPO ?? io.env.TREE_GUARD_RUN_REPO ?? "")
-    .trim()
-    .toLowerCase();
+  let slug = (
+    parsed.value.repo ||
+    io.env.SHIP_QUEUE_TURN_REPO?.trim() ||
+    io.env.TREE_GUARD_RUN_REPO?.trim() ||
+    ""
+  ).toLowerCase();
   if (!slug) {
     let cwd = io.cwd;
     try {
@@ -156,7 +167,7 @@ export async function runCiBusy(
   return 0;
 }
 
-/** `ci-turn [--repo SLUG] LABEL -- CMD...`: CMD by hand under its repo's turn, refused while it is held. Re-entrant for ancestors and `SHIP_QUEUE_CI=1`. */
+/** `ci-turn [--repo SLUG] LABEL -- CMD...`: CMD by hand under its repo's turn, refused while it is held. Re-entrant for ancestor lock holders. */
 export async function runCiTurn(
   root: string,
   args: ReadonlyArray<string>,
@@ -175,9 +186,6 @@ export async function runCiTurn(
   if (!label || rest.length === 0) {
     io.stderr(usage);
     return 64;
-  }
-  if (io.env.SHIP_QUEUE_CI === "1") {
-    return runChildCommand(rest[0]!, rest.slice(1), io);
   }
   if (!slug) slug = await slugOfDir(deps, io.cwd);
   if (!slug) {

@@ -38,8 +38,9 @@ export async function readShipConfAtCommit(
 }
 
 /**
- * Fail-closed git read: returns null only when neither declaration file exists at COMMIT;
- * throws if git reports the file exists but `git show` fails.
+ * Fail-closed git read: returns null only when `git ls-tree` confirms neither declaration file
+ * exists in COMMIT's tree; throws if a file exists but is unreadable/corrupt or git cannot read
+ * the commit.
  */
 export async function readShipConfAtCommitStrict(
   run: ProcessRunner,
@@ -48,7 +49,12 @@ export async function readShipConfAtCommitStrict(
 ): Promise<ShipConfRead | null> {
   for (const file of SHIP_DECLARATION_FILES) {
     const spec = `${commit}:${file}`;
-    if ((await git(run, cwd, ["cat-file", "-e", spec])).exitCode !== 0) continue;
+    const existsRes = await git(run, cwd, ["cat-file", "-e", spec]);
+    if (existsRes.exitCode !== 0) {
+      const listed = await git(run, cwd, ["ls-tree", "--name-only", commit, "--", file]);
+      if (listed.exitCode === 0 && listed.stdout.trim() === "") continue;
+      throw new Error(`cannot read ${spec} in ${cwd}`);
+    }
     const text = await gitOut(run, cwd, ["show", spec]);
     if (text === null) throw new Error(`cannot read ${spec} in ${cwd}`);
     return { file, text };
@@ -56,11 +62,20 @@ export async function readShipConfAtCommitStrict(
   return null;
 }
 
-/** Resolves `.ship-queue.conf` in DIR first, else `.tree-guard.conf`; defaults to `.ship-queue.conf` when neither exists. */
+/**
+ * Resolves `.ship-queue.conf` in DIR first, else `.tree-guard.conf`; defaults to `.ship-queue.conf`
+ * when neither entry exists. Uses `lstatSync` so dangling/looping symlinks are selected and handled
+ * fail-closed by callers rather than silently falling back.
+ */
 export function resolveShipConfInDir(dir: string): ShipConfPathMatch {
   for (const file of SHIP_DECLARATION_FILES) {
     const candidate = NodePath.join(dir, file);
-    if (NodeFS.existsSync(candidate)) {
+    try {
+      NodeFS.lstatSync(candidate);
+      return { file, path: candidate, exists: true };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
       return { file, path: candidate, exists: true };
     }
   }

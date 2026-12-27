@@ -73,4 +73,57 @@ describe("declarationFile resolution", () => {
     expect(reloaded.changed).toBe(true);
     expect(reloaded.declaration.repo).toBe("new-repo");
   });
+
+  it("fails closed on dangling or escaping .ship-queue.conf symlinks instead of falling back to .tree-guard.conf", () => {
+    const dir = makeGitRepo();
+    NodeFS.writeFileSync(NodePath.join(dir, ".tree-guard.conf"), "ship_repo=legacy-repo\n");
+    NodeFS.symlinkSync(
+      NodePath.join(NodeOS.tmpdir(), "nonexistent-ship-queue-target"),
+      NodePath.join(dir, ".ship-queue.conf"),
+    );
+
+    const matched = resolveShipConfInDir(dir);
+    expect(matched.file).toBe(".ship-queue.conf");
+    expect(matched.exists).toBe(true);
+    const danglingLoaded = loadRepoDeclarationFromDir(dir);
+    expect(danglingLoaded.declaration.repo).toBe("");
+    expect(danglingLoaded.confPath).toBeNull();
+
+    const outside = NodePath.join(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-decl-outside-")),
+      "outside.conf",
+    );
+    tempDirs.push(NodePath.dirname(outside));
+    NodeFS.writeFileSync(outside, "ship_repo=outside-repo\n");
+    NodeFS.rmSync(NodePath.join(dir, ".ship-queue.conf"));
+    NodeFS.symlinkSync(outside, NodePath.join(dir, ".ship-queue.conf"));
+
+    const escapingLoaded = loadRepoDeclarationFromDir(dir);
+    expect(escapingLoaded.declaration.repo).toBe("");
+    expect(
+      escapingLoaded.declaration.warnings.some((w) => w.includes(".ship-queue.conf ignored")),
+    ).toBe(true);
+  });
+
+  it("readShipConfAtCommitStrict throws on unreadable commit or missing blob instead of returning null", async () => {
+    const dir = makeGitRepo();
+    NodeFS.writeFileSync(NodePath.join(dir, ".ship-queue.conf"), "ship_repo=new-repo\n");
+    NodeChildProcess.execFileSync("git", ["add", ".ship-queue.conf"], { cwd: dir });
+    NodeChildProcess.execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+
+    await expect(
+      readShipConfAtCommitStrict(runProcess, dir, "0000000000000000000000000000000000000000"),
+    ).rejects.toThrow("cannot read");
+
+    const corruptRunner: ProcessRunner = async (req) => {
+      if (req.args.includes("cat-file")) return { exitCode: 1, stdout: "", stderr: "corrupt" };
+      if (req.args.includes("ls-tree")) {
+        return { exitCode: 0, stdout: ".ship-queue.conf\n", stderr: "" };
+      }
+      return runProcess(req);
+    };
+    await expect(readShipConfAtCommitStrict(corruptRunner, dir, "HEAD")).rejects.toThrow(
+      "cannot read HEAD:.ship-queue.conf",
+    );
+  });
 });

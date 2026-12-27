@@ -77,6 +77,14 @@ function writeScaffold(
   if (existingConf.exists && !force) {
     io.stdout(`skip  ${existingConf.file}: exists (use --force to overwrite)\n`);
   } else {
+    try {
+      if (NodeFS.lstatSync(confPath).isSymbolicLink()) {
+        throw new Error(`refusing to write through symlink ${confPath}`);
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT") throw err;
+    }
     NodeFS.writeFileSync(confPath, files.conf, "utf8");
     io.stdout(`wrote ${SHIP_CONF}\n`);
   }

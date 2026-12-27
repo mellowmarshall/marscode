@@ -5,8 +5,8 @@ import * as NodeCrypto from "node:crypto";
 
 import { COMPOSE_FILES, COMPOSE_OVERRIDES, resolveComposeFiles } from "./ciNeeds.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
-import { SHIP_DECLARATION_FILES } from "./declarationFile.ts";
-import { git, gitOut } from "./gitQueries.ts";
+import { readShipConfAtCommitStrict } from "./declarationFile.ts";
+import { gitOut } from "./gitQueries.ts";
 import type { ProcessRunner } from "./types.ts";
 
 const SERVICE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -105,14 +105,18 @@ export async function planCiServices(input: {
 > {
   const { run, worktree, tip, decl } = input;
   let tipServices: ReadonlyArray<string> = [];
-  for (const file of SHIP_DECLARATION_FILES) {
-    const confSpec = `${tip}:${file}`;
-    if ((await git(run, worktree, ["cat-file", "-e", confSpec])).exitCode !== 0) continue;
-    const conf = await gitOut(run, worktree, ["show", confSpec]);
-    if (conf === null) return { ok: false, reason: `cannot read ${confSpec}` };
+  let tipConf;
+  try {
+    tipConf = await readShipConfAtCommitStrict(run, worktree, tip);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : `cannot read declaration at ${tip}`,
+    };
+  }
+  if (tipConf !== null) {
     const playbook = (await gitOut(run, worktree, ["show", `${tip}:playbook.json`])) ?? "";
-    tipServices = parseShipDeclaration(conf, playbook, file).ciServices;
-    break;
+    tipServices = parseShipDeclaration(tipConf.text, playbook, tipConf.file).ciServices;
   }
   if (decl.ciServices.length === 0 && tipServices.length === 0) return { ok: true, plan: null };
   const merged = mergeServiceLists(decl.ciServices, tipServices);

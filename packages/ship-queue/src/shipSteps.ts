@@ -7,7 +7,7 @@ import { evaluatePlaybookDeclarationApproval } from "@t3tools/playbook/checks";
 import { ciOutputPath, combinedOutput, runCiSteps, type CiStep } from "./ciSteps.ts";
 import type { RemoteStep } from "./ciRemote.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
-import { readShipConfAtCommit, readShipConfAtCommitStrict } from "./declarationFile.ts";
+import { readShipConfAtCommitStrict } from "./declarationFile.ts";
 import { declarationKeyProblems } from "./declarationKeys.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
@@ -37,6 +37,20 @@ export type StepsOutcome =
 const stepTreePath = (root: string, id: string) =>
   NodePath.join(jobDir(root, id), "work", "step-tree");
 
+async function readShipDeclarationWithText(
+  deps: ShipQueueDeps,
+  job: JobRecord,
+  commit: string,
+): Promise<{ readonly decl: ShipDeclaration; readonly confText: string } | null> {
+  const conf = await readShipConfAtCommitStrict(deps.run, job.primary, commit);
+  if (conf === null) return null;
+  const playbook = (await gitOut(deps.run, job.primary, ["show", `${commit}:playbook.json`])) ?? "";
+  return {
+    decl: parseShipDeclaration(conf.text, playbook, conf.file),
+    confText: conf.text,
+  };
+}
+
 /**
  * The declaration at COMMIT, the pull request's own rebased head: a change ships by the steps it
  * carries, so a change to the steps proves itself in its own CI. A commit with no declaration
@@ -47,10 +61,8 @@ export async function readShipDeclaration(
   job: JobRecord,
   commit: string,
 ): Promise<ShipDeclaration | null> {
-  const conf = await readShipConfAtCommitStrict(deps.run, job.primary, commit);
-  if (conf === null) return null;
-  const playbook = (await gitOut(deps.run, job.primary, ["show", `${commit}:playbook.json`])) ?? "";
-  return parseShipDeclaration(conf.text, playbook, conf.file);
+  const loaded = await readShipDeclarationWithText(deps, job, commit);
+  return loaded ? loaded.decl : null;
 }
 
 const OPEN_ISSUE_NUM_RE = /#(\d+)\b/g;
@@ -180,13 +192,13 @@ export async function runDeclaredSteps(
   job: JobRecord,
   rebase: { readonly onto: string; readonly head: string; readonly remoteTip?: string | null },
 ): Promise<StepsOutcome> {
-  const decl = await readShipDeclaration(deps, job, rebase.head);
-  if (!decl) return { kind: "pass" };
+  const loaded = await readShipDeclarationWithText(deps, job, rebase.head);
+  if (!loaded) return { kind: "pass" };
+  const { decl, confText } = loaded;
   const baseDecl = await readShipDeclaration(deps, job, rebase.onto);
   const log = (text: string) => appendLog(deps.root, job.id, text);
   // A key no phase runs fails the job: a declared step is never skipped without a word.
-  const conf = await readShipConfAtCommit(deps.run, job.primary, rebase.head);
-  const problems = declarationKeyProblems(conf?.text ?? "");
+  const problems = declarationKeyProblems(confText);
   if (problems.length > 0) {
     log(`the declaration cannot run as declared: ${problems.join("; ")}`);
     return { kind: "fail", reason: `declaration ${problems.join("; ")}` };
