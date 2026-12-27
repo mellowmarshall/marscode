@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for sq_pins.json validation, extraction, digests, and Renovate rules.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
@@ -36,6 +38,11 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     expect(vpPin?.depName).toBe("voidzero-dev/vite-plus");
 
     expect(spec.pins.find((p) => p.name === "sccache")).toBeUndefined();
+
+    const goPin = spec.pins.find((p) => p.name === "go");
+    expect(goPin).toBeDefined();
+    expect(goPin?.depName).toBe("go");
+    expect(goPin?.datasource).toBe("golang-version");
 
     const versitygwPin = spec.pins.find((p) => p.name === "versitygw");
     expect(versitygwPin).toBeDefined();
@@ -100,7 +107,7 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     const rules = buildPinPackageRules(spec);
     const forDep = (depName: string) =>
       rules.filter((r) => (r.matchDepNames as string[] | undefined)?.includes(depName));
-    expect(forDep("astral-sh/uv")).toEqual(
+    expect(forDep("pnpm")).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ matchUpdateTypes: ["major"], enabled: false }),
         expect.objectContaining({
@@ -108,10 +115,18 @@ describe("sq_pins.json specification validation, version extraction, digests, an
           matchUpdateTypes: ["minor"],
           enabled: false,
         }),
+        expect.objectContaining({ separateMinorPatch: true }),
       ]),
     );
     expect(forDep("astral-sh/uv")).toEqual(
-      expect.arrayContaining([expect.objectContaining({ separateMinorPatch: true })]),
+      expect.arrayContaining([
+        expect.objectContaining({ matchUpdateTypes: ["major", "minor"], enabled: true }),
+      ]),
+    );
+    expect(forDep("go")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ matchUpdateTypes: ["major", "minor"], enabled: true }),
+      ]),
     );
     const ffmpegPin = spec.pins.find((pin) => pin.depName === "BtbN/FFmpeg-Builds")!;
     const ffmpeg = forDep("BtbN/FFmpeg-Builds");
@@ -214,13 +229,25 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     }
 
     // Direct unit checks for all install extraction formats and exact lower-bound edge cases.
-    expect(extractPinnedInstallVersion(catalogToolchain.cargo!.install)).toBe("1.99.1");
-    expect(extractPinnedInstallVersion(catalogToolchain["cargo-audit"]!.install)).toBe("0.22.2");
-    expect(extractPinnedInstallVersion(catalogToolchain.semgrep!.install)).toBe("1.181.0");
-    expect(extractPinnedInstallVersion(catalogToolchain.squawk!.install)).toBe("2.73.0");
+    const catalogText = NodeFS.readFileSync(
+      NodePath.join(repoRoot, "infra", "ci-host", "ci-hosts.json"),
+      "utf8",
+    );
+    const pinVal = (name: string) =>
+      extractCurrentPinValue(
+        catalogText,
+        spec.pins.find((p) => p.name === name)!,
+      );
+    expect(extractPinnedInstallVersion(catalogToolchain.cargo!.install)).toBe(pinVal("cargo"));
+    expect(extractPinnedInstallVersion(catalogToolchain.go!.install)).toBe(pinVal("go"));
+    expect(extractPinnedInstallVersion(catalogToolchain["cargo-audit"]!.install)).toBe(
+      pinVal("cargo-audit"),
+    );
+    expect(extractPinnedInstallVersion(catalogToolchain.semgrep!.install)).toBe(pinVal("semgrep"));
+    expect(extractPinnedInstallVersion(catalogToolchain.squawk!.install)).toBe(pinVal("squawk"));
     expect(extractPinnedInstallVersion(catalogToolchain.ffmpeg!.install)).toBe("8.1.3");
-    expect(extractPinnedInstallVersion(catalogToolchain.biome!.install)).toBe("2.6.6");
-    expect(extractPinnedInstallVersion(catalogToolchain.pnpm!.install)).toBe("9.15.9");
+    expect(extractPinnedInstallVersion(catalogToolchain.biome!.install)).toBe(pinVal("biome"));
+    expect(extractPinnedInstallVersion(catalogToolchain.pnpm!.install)).toBe(pinVal("pnpm"));
     expect(extractPinnedInstallVersion('v="1.2.3" && echo ok')).toBe("1.2.3");
     expect(extractPinnedInstallVersion("npm install -g '@biomejs/biome@2.6.6'")).toBe("2.6.6");
     expect(extractPinnedInstallVersion("bash ci-tool.sh 1.2.3;")).toBe("1.2.3");
@@ -279,7 +306,7 @@ describe("sq_pins.json specification validation, version extraction, digests, an
       pinFilesByRel,
     );
     expect(bootstrapOnlyErrors).toHaveLength(2);
-    expect(bootstrapOnlyErrors[0]).toContain("1.99.1");
+    expect(bootstrapOnlyErrors[0]).toContain(pinVal("rust")!);
 
     expect(rangeEnforcesMinimum(">=8.0.5", "8.1")).toBe(false);
     expect(rangeEnforcesMinimum(">=8.1", "8.1")).toBe(true);
@@ -474,5 +501,115 @@ esac
       finalDefault: "1.99.1",
       setCalls: ["1.99.1"],
     });
+  });
+
+  it("ci-go.sh verifies sha256, installs go/gofmt on the data root, and preserves host-guard shims", async () => {
+    const repoRoot = NodePath.resolve(import.meta.dirname, "../../..");
+    const scriptPath = NodePath.join(repoRoot, "infra", "ci-host", "ci-go.sh");
+    const tmp = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "ci-go-")));
+    const fakeHome = NodePath.join(tmp, "home");
+    const dataRoot = NodePath.join(tmp, "data");
+    const stageRoot = NodePath.join(tmp, "stage");
+    NodeFS.mkdirSync(NodePath.join(stageRoot, "go", "bin"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(fakeHome, ".local", "bin"), { recursive: true });
+    NodeFS.mkdirSync(dataRoot, { recursive: true });
+
+    NodeFS.writeFileSync(
+      NodePath.join(stageRoot, "go", "bin", "go"),
+      '#!/usr/bin/env bash\n[ -z "${GOROOT:-}" ] || { echo "GOROOT leaked: $GOROOT" >&2; exit 2; }\n[ "${GOTOOLCHAIN:-}" = local ] || { echo "GOTOOLCHAIN not local" >&2; exit 3; }\necho \'go version go1.27.5 linux/amd64\'\n',
+      { mode: 0o755 },
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(stageRoot, "go", "bin", "gofmt"),
+      "#!/usr/bin/env bash\nexit 0\n",
+      { mode: 0o755 },
+    );
+    const tarPath = NodePath.join(tmp, "go1.27.5.tar.gz");
+    const tarRes = NodeChildProcess.spawnSync("tar", ["-czf", tarPath, "-C", stageRoot, "go"], {
+      encoding: "utf8",
+    });
+    expect(tarRes.status, tarRes.stderr).toBe(0);
+    const tarBytes = NodeFS.readFileSync(tarPath);
+    const goodSum = NodeCrypto.createHash("sha256").update(tarBytes).digest("hex");
+
+    const server = NodeHttp.createServer((req, res) => {
+      if (req.url && req.url.startsWith("/dl.google.com/go/go1.27.5.")) {
+        res.writeHead(200, { "Content-Type": "application/gzip" });
+        res.end(tarBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("unexpected server address");
+    const mirror = `http://127.0.0.1:${addr.port}`;
+
+    const runGoScript = (args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) =>
+      new Promise<{ readonly status: number; readonly stdout: string; readonly stderr: string }>(
+        (resolve) => {
+          NodeChildProcess.execFile(
+            "bash",
+            [scriptPath, ...args],
+            { encoding: "utf8", env },
+            (err, stdout, stderr) => {
+              const code =
+                err && typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === "number"
+                  ? ((err as unknown as { code: number }).code ?? 1)
+                  : err
+                    ? 1
+                    : 0;
+              resolve({ status: code, stdout, stderr });
+            },
+          );
+        },
+      );
+
+    try {
+      const env = {
+        ...process.env,
+        HOME: fakeHome,
+        SHIP_QUEUE_DATA_ROOT: dataRoot,
+        DEVTOOLS_INSTALL_SANDBOX: "1",
+        SHIP_QUEUE_CI_MIRROR: mirror,
+        GOROOT: "/nonexistent/stale-goroot",
+      };
+      const badRes = await runGoScript(
+        [
+          "1.27.5",
+          `linux-x64=${"0".repeat(64)}`,
+          `linux-arm64=${"0".repeat(64)}`,
+          `darwin-arm64=${"0".repeat(64)}`,
+        ],
+        env,
+      );
+      expect(badRes.status).not.toBe(0);
+      expect(badRes.stderr).toContain("not the pinned");
+
+      // Place a MarsCode host-guard shim at ~/.local/bin/gofmt; ci-go.sh must keep it intact.
+      const guardShim = NodePath.join(fakeHome, ".local", "bin", "gofmt");
+      const guardBody = "#!/usr/bin/env bash\n# MarsCode host guard shim\nexit 0\n";
+      NodeFS.writeFileSync(guardShim, guardBody, { mode: 0o755 });
+
+      const okRes = await runGoScript(
+        ["1.27.5", `linux-x64=${goodSum}`, `linux-arm64=${goodSum}`, `darwin-arm64=${goodSum}`],
+        env,
+      );
+      expect(okRes.status, okRes.stderr).toBe(0);
+      expect(okRes.stdout).toContain("installed go: go version go1.27.5");
+      expect(
+        NodeFS.readlinkSync(
+          NodePath.join(fakeHome, ".local", "share", "ship-queue-ci", "bin", "go"),
+        ),
+      ).toContain("/ship-queue-ci/go/bin/go");
+      expect(NodeFS.readlinkSync(NodePath.join(fakeHome, ".local", "bin", "go"))).toContain(
+        "/ship-queue-ci/go/bin/go",
+      );
+      expect(NodeFS.readFileSync(guardShim, "utf8")).toBe(guardBody);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

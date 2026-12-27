@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { readAutoDepsState, runDueDepAutoUpdates, runRepoDepAutoUpdate } from "./depsAutoUpdate.ts";
 import { runDepsSubcommand } from "./depsCli.ts";
-import { runDepPatchExport } from "./depsExportPatch.ts";
+import { MINIMUM_RELEASE_AGE, runDepPatchExport } from "./depsExportPatch.ts";
+import { runSinglePassRenovate } from "./depsRenovateRunner.ts";
 import { createJob, endJob, failJob, listJobIds, readJob, writeRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { processStartTicks } from "./processIdentity.ts";
@@ -100,7 +101,7 @@ afterEach(() => {
 });
 
 describe("runDepPatchExport release-age and path enforcement", () => {
-  it("exports mature >=7-day updates, refuses <7-day or undated updates, and allows <7-day vulnerability fixes", () => {
+  it("exports mature >=7-day updates and refuses <7-day or undated updates, including vulnerability alerts", () => {
     const root = mkTemp("sq-export-age-");
     const repo = NodePath.join(root, "repo");
     NodeFS.mkdirSync(repo, { recursive: true });
@@ -157,18 +158,38 @@ describe("runDepPatchExport release-age and path enforcement", () => {
       ),
     ).toThrow(/undated dependency update/);
 
-    // Vulnerability fix bypasses 7-day age.
-    const vulnDir = NodePath.join(root, "out-vuln");
+    // <7-day vulnerability fix is also refused until it passes the 7-day release soak.
+    const youngVulnDir = NodePath.join(root, "out-vuln-young");
+    expect(() =>
+      runDepPatchExport(
+        repo,
+        writeData(youngVulnDir, [
+          {
+            depName: "foo",
+            packageFile: "package.json",
+            currentValue: "1.0.0",
+            newVersion: "1.0.1",
+            updateType: "patch",
+            releaseTimestamp: "2026-12-11T10:00:00.000Z",
+            isVulnerabilityAlert: true,
+          },
+        ]),
+        nowMs,
+      ),
+    ).toThrow(/younger than 7 days/);
+
+    // Mature >=7-day vulnerability fix succeeds.
+    const matureVulnDir = NodePath.join(root, "out-vuln-mature");
     const vulnReceipt = runDepPatchExport(
       repo,
-      writeData(vulnDir, [
+      writeData(matureVulnDir, [
         {
           depName: "foo",
           packageFile: "package.json",
           currentValue: "1.0.0",
           newVersion: "1.0.1",
           updateType: "patch",
-          releaseTimestamp: "2026-12-11T10:00:00.000Z",
+          releaseTimestamp: "2026-12-01T00:00:00.000Z",
           isVulnerabilityAlert: true,
         },
       ]),
@@ -195,6 +216,38 @@ describe("runDepPatchExport release-age and path enforcement", () => {
     expect(NodeFS.existsSync(NodePath.join(matureDir, "changes.patch"))).toBe(true);
     expect(NodeFS.existsSync(NodePath.join(matureDir, "complete.json"))).toBe(true);
     expect(receipt.files["package.json"]).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("passes 7-day minimumReleaseAge to Renovate for both normal updates and vulnerabilityAlerts", async () => {
+    const root = mkTemp("sq-renovate-cfg-");
+    const fakeRenovate = NodePath.join(root, "renovate");
+    NodeFS.writeFileSync(fakeRenovate, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+    let capturedConfig: Record<string, unknown> | undefined;
+
+    const result = await runSinglePassRenovate({
+      queueRoot: NodePath.join(root, "queue"),
+      repoKey: "acme_demo",
+      repoSlug: "acme/demo",
+      baseBranch: "main",
+      paths: ["package.json"],
+      renovateBin: fakeRenovate,
+      shipQueueBin: "ship-queue",
+      run: async (spec) => {
+        if (spec.command === "gh") return { exitCode: 0, stdout: "test-token\n", stderr: "" };
+        if (spec.command === fakeRenovate) {
+          capturedConfig = JSON.parse(spec.env?.RENOVATE_CONFIG ?? "{}") as Record<string, unknown>;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 1, stdout: "", stderr: `unexpected command ${spec.command}` };
+      },
+    });
+
+    expect(result).toEqual({ kind: "clean" });
+    expect(capturedConfig?.minimumReleaseAge).toBe(MINIMUM_RELEASE_AGE);
+    expect(capturedConfig?.vulnerabilityAlerts).toEqual({
+      enabled: true,
+      minimumReleaseAge: MINIMUM_RELEASE_AGE,
+    });
   });
 });
 
