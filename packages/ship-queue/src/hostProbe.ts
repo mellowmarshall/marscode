@@ -262,6 +262,7 @@ export async function execOnHost(
     cwd: deps.homeDir ?? NodeOS.homedir(),
     env,
     stdin: options.stdin,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
 }
 

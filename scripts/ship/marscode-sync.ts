@@ -314,31 +314,6 @@ export function runSync(options: SyncCliOptions): void {
       persist();
     }
 
-    if (plan.ciHosts.anyHostToSync) {
-      const shipQueueBin = NodePath.join(options.binDir, "ship-queue");
-      if (!NodeFS.existsSync(shipQueueBin)) {
-        logErr(`marscode-sync: warning: skipped CI host sync: ${shipQueueBin} not found`);
-      } else {
-        runCiHostsSync({
-          planned: plan.ciHosts.hosts,
-          shipQueueBin,
-          primary: options.primary,
-          headSha,
-          env: {
-            ...toolEnv,
-            SHIP_QUEUE_ROOT: options.queueRoot,
-            SHIP_QUEUE_CI_HOSTS: options.ciHostsConfigPath,
-          },
-          log,
-          warn: logErr,
-          onHostSynced: (hostName, sha) => {
-            nextCiHosts[hostName] = sha;
-            persist();
-          },
-        });
-      }
-    }
-
     if (plan.macCliHosts.anyHostToSync) {
       runMacCliHostsSync({
         planned: plan.macCliHosts.hosts,
@@ -449,6 +424,31 @@ export function runSync(options: SyncCliOptions): void {
         persist();
       },
     });
+
+    if (plan.ciHosts.anyHostToSync) {
+      const shipQueueBin = NodePath.join(options.binDir, "ship-queue");
+      if (!NodeFS.existsSync(shipQueueBin)) {
+        logErr(`marscode-sync: warning: skipped CI host sync: ${shipQueueBin} not found`);
+      } else {
+        runCiHostsSync({
+          planned: plan.ciHosts.hosts,
+          shipQueueBin,
+          primary: options.primary,
+          headSha,
+          env: {
+            ...toolEnv,
+            SHIP_QUEUE_ROOT: options.queueRoot,
+            SHIP_QUEUE_CI_HOSTS: options.ciHostsConfigPath,
+          },
+          log,
+          warn: logErr,
+          onHostSynced: (hostName, sha) => {
+            nextCiHosts[hostName] = sha;
+            persist();
+          },
+        });
+      }
+    }
 
     const watermarkResult = advanceUnchangedWatermarks({
       plan,

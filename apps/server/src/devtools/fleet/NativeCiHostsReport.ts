@@ -44,19 +44,48 @@ export function parseHostsReport(raw: string): FleetHostsReport | null {
   }
 }
 
+function rowCatalogFingerprint(
+  row: Record<string, unknown> | undefined,
+  reportFp: string | undefined,
+): string | undefined {
+  if (typeof row?.catalog_fingerprint === "string" && row.catalog_fingerprint.trim()) {
+    return row.catalog_fingerprint.trim();
+  }
+  return reportFp;
+}
+
+function stampRowCatalogFingerprint(
+  row: Record<string, unknown>,
+  fp: string | undefined,
+): Record<string, unknown> {
+  if (!fp || (typeof row.catalog_fingerprint === "string" && row.catalog_fingerprint.trim())) {
+    return row;
+  }
+  return { ...row, catalog_fingerprint: fp };
+}
+
 export function mergeHostReports(prev: FleetHostsReport, next: FleetHostsReport): FleetHostsReport {
-  const mergedHosts = [...prev.hosts];
-  for (const h of next.hosts) {
-    const name = typeof h.name === "string" ? h.name : "";
+  const mergedHosts = prev.hosts.map((row) =>
+    stampRowCatalogFingerprint(row, prev.catalog_fingerprint),
+  );
+  for (const raw of next.hosts) {
+    const name = typeof raw.name === "string" ? raw.name : "";
     if (!name) continue;
+    const h = stampRowCatalogFingerprint(raw, next.catalog_fingerprint);
     const idx = mergedHosts.findIndex((old) => old.name === name);
     if (idx >= 0) mergedHosts[idx] = h;
     else mergedHosts.push(h);
   }
+  const allCurrent =
+    Boolean(next.catalog_fingerprint) &&
+    mergedHosts.every(
+      (row) => row.reached === false || row.catalog_fingerprint === next.catalog_fingerprint,
+    );
+  const topFp = allCurrent ? next.catalog_fingerprint : prev.catalog_fingerprint;
   return {
     ...prev,
     at: next.at,
-    ...(next.catalog_fingerprint ? { catalog_fingerprint: next.catalog_fingerprint } : {}),
+    ...(topFp ? { catalog_fingerprint: topFp } : {}),
     hosts: mergedHosts,
   };
 }
@@ -159,9 +188,8 @@ export function reconcileHostsReport(input: {
   }
 
   const fullManifest = loaded.ok && loaded.manifest ? loaded.manifest : null;
-  const catalogChanged =
-    Boolean(loaded.catalogFingerprint) && report?.catalog_fingerprint !== loaded.catalogFingerprint;
   const hosts: Array<Record<string, unknown>> = [];
+  let anyCatalogStale = false;
   for (const h of manifestEntries) {
     const existing = reportedByName.get(h.name);
     const off = readHostOffState(queueRoot, h.name);
@@ -180,6 +208,9 @@ export function reconcileHostsReport(input: {
       Number.isFinite(existingMs) &&
       probeMtime !== null &&
       probeMtime <= existingMs;
+    const existingRowFp = rowCatalogFingerprint(existing, report?.catalog_fingerprint);
+    const existingRowCatalogChanged =
+      Boolean(loaded.catalogFingerprint) && existingRowFp !== loaded.catalogFingerprint;
     const hasNewerProbe =
       fullManifest !== null &&
       probeMtime !== null &&
@@ -189,7 +220,7 @@ export function reconcileHostsReport(input: {
         !Number.isFinite(existingMs) ||
         probeMtime > existingMs ||
         loaded.catalogMtimeMs > existingMs ||
-        catalogChanged ||
+        existingRowCatalogChanged ||
         probeCatalogChanged);
     if (hasNewerProbe) {
       const { entry } = evaluateHostCheckEntry({
@@ -199,11 +230,33 @@ export function reconcileHostsReport(input: {
         off,
         probedAt: new Date(probeMtime).toISOString(),
       });
-      hosts.push(entry as unknown as Record<string, unknown>);
+      if (probeCatalogChanged) {
+        anyCatalogStale = true;
+        hosts.push({
+          ...(entry as unknown as Record<string, unknown>),
+          ...(probe.__catalog_fp ? { catalog_fingerprint: probe.__catalog_fp } : {}),
+          catalog_stale: true,
+        });
+      } else {
+        hosts.push({
+          ...(entry as unknown as Record<string, unknown>),
+          ...(loaded.catalogFingerprint ? { catalog_fingerprint: loaded.catalogFingerprint } : {}),
+        });
+      }
       continue;
     }
     if (existing) {
-      hosts.push(overlayLiveOffOnRow(queueRoot, existing, h.ssh));
+      const row = overlayLiveOffOnRow(queueRoot, existing, h.ssh);
+      if (existingRowCatalogChanged && existing.reached !== false) {
+        anyCatalogStale = true;
+        hosts.push({
+          ...row,
+          ...(existingRowFp ? { catalog_fingerprint: existingRowFp } : {}),
+          catalog_stale: true,
+        });
+      } else {
+        hosts.push(row);
+      }
       continue;
     }
     hosts.push({
@@ -225,11 +278,12 @@ export function reconcileHostsReport(input: {
       : report?.manifest
         ? { manifest: report.manifest }
         : {}),
-    ...(loaded.catalogFingerprint
+    ...(loaded.catalogFingerprint && !anyCatalogStale
       ? { catalog_fingerprint: loaded.catalogFingerprint }
       : report?.catalog_fingerprint
         ? { catalog_fingerprint: report.catalog_fingerprint }
         : {}),
+    ...(anyCatalogStale ? { catalog_stale: true } : {}),
     hosts,
     ...(report?.settings ? { settings: report.settings } : {}),
   };

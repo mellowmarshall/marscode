@@ -10,6 +10,7 @@ import { execOnHost, type HostExecDeps } from "./hostProbe.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import {
   buildPayloadBundles,
+  clearHostSyncStamp,
   missingPayloadBundles,
   PAYLOAD_BUNDLE_PACKAGES,
   PAYLOAD_BUNDLE_PATHS,
@@ -64,6 +65,8 @@ export async function syncCiHostPayload(input: {
   readonly sourceRef?: string | undefined;
   /** `payloadBundleCacheDir(...)`: where per-commit bundle builds are kept. */
   readonly bundleCacheDir: string;
+  /** When provided, clears any local pre-route sync success stamp before swapping the remote payload. */
+  readonly queueRoot?: string | undefined;
   readonly deps?: HostExecDeps | undefined;
 }): Promise<{
   readonly ok: boolean;
@@ -150,6 +153,7 @@ export async function syncCiHostPayload(input: {
   } finally {
     NodeFS.rmSync(NodePath.dirname(payloadFile), { recursive: true, force: true });
   }
+  if (input.queueRoot) clearHostSyncStamp(input.queueRoot, input.host.name);
   const unpackScript = [
     "umask 022",
     `d=${REMOTE_PAYLOAD_DIR}`,

@@ -111,6 +111,9 @@ describe("check:changed", () => {
     assert.deepStrictEqual(docReaderTests(["docs/user/t3-connect-troubleshooting.md"]), [
       "apps/server/src/cloud/ConnectReachability.test.ts",
     ]);
+    assert.deepStrictEqual(docReaderTests(["infra/ci-host/ci-hosts.json"]), [
+      "packages/ship-queue/src/pins.test.ts",
+    ]);
     assert.deepStrictEqual(decide(["docs/user/install.md"], packages, false).affected, []);
   });
   it.effect(

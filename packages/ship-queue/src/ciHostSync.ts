@@ -12,17 +12,19 @@ import { runHostPrefixRepair } from "./hostPrefixPolicy.ts";
 import { SKIPPED_INSTALL } from "./hostProvision.ts";
 import {
   payloadBundleCacheDir,
+  readHostSyncStamp,
   readRemotePayloadSha,
+  readRemoteReconciledSha,
+  recordHostSyncFailureStamp,
+  recordHostSyncSuccessStamp,
   REMOTE_PAYLOAD_DIR,
   resolveTargetPayloadSha,
+  writeRemoteReconciledSha,
 } from "./payloadBundles.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
 
 export const MARSCODE_PAYLOAD_TOOLS = ["playbook", "runlog"] as const;
 
-const SHA_RE = /^[0-9a-f]{40,64}$/;
-const SAFE_HOST_FILE_RE = /[^A-Za-z0-9._-]/g;
-export const FAILED_RETRY_COOLDOWN_MS = 10 * 60_000;
 const activeHostSyncs = new Map<string, Promise<RemoteHostSyncOutcome>>();
 
 export interface MarscodeReconcileResult {
@@ -137,45 +139,6 @@ export function resolveMarscodePrimary(
   return null;
 }
 
-function attemptStampPath(queueRoot: string, hostName: string): string {
-  const safe = hostName.replace(SAFE_HOST_FILE_RE, "_");
-  return NodePath.join(queueRoot, "ci-host-sync-attempted", `${safe}.sha`);
-}
-
-function readStamp(
-  path: string,
-  nowMs: number,
-): { readonly sha: string | null; readonly skip: boolean } {
-  try {
-    const text = NodeFS.readFileSync(path, "utf8").trim();
-    const [sha, failedAtRaw] = text.split(" ");
-    if (!sha || !SHA_RE.test(sha)) return { sha: null, skip: false };
-    if (!failedAtRaw) return { sha, skip: true };
-    const failedAt = Number.parseInt(failedAtRaw, 10);
-    return {
-      sha,
-      skip: Number.isFinite(failedAt) && nowMs - failedAt < FAILED_RETRY_COOLDOWN_MS,
-    };
-  } catch {
-    return { sha: null, skip: false };
-  }
-}
-
-function writeStamp(path: string, sha: string, failedAtMs?: number): void {
-  try {
-    NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-    const line = failedAtMs !== undefined ? `${sha} ${failedAtMs}\n` : `${sha}\n`;
-    NodeFS.writeFileSync(path, line, "utf8");
-  } catch {
-    // Non-fatal: next job will simply re-check the remote SHA.
-  }
-}
-
-/** Records a successful payload sync SHA stamp so pre-route checks skip redundant checks. */
-export function recordHostSyncSuccessStamp(queueRoot: string, hostName: string, sha: string): void {
-  writeStamp(attemptStampPath(queueRoot, hostName), sha);
-}
-
 export type RemoteHostSyncOutcome =
   | { readonly status: "skipped"; readonly reason: string }
   | { readonly status: "already_checked"; readonly sha: string }
@@ -231,16 +194,15 @@ async function runEnsureRemoteHostCurrent(input: {
   if (!targetSha) return { status: "skipped", reason: "cannot resolve marscode target commit" };
 
   const nowMs = input.nowMs ?? Date.now();
-  const stampPath = attemptStampPath(input.queueRoot, input.host.name);
-  const stamp = readStamp(stampPath, nowMs);
+  const stamp = readHostSyncStamp(input.queueRoot, input.host.name, nowMs);
   if (stamp.sha === targetSha && stamp.skip) {
     return { status: "already_checked", sha: targetSha };
   }
 
   try {
-    const remoteSha = await readRemotePayloadSha(input.host, input.deps);
-    if (remoteSha === targetSha) {
-      writeStamp(stampPath, targetSha);
+    const remoteReconciledSha = await readRemoteReconciledSha(input.host, input.deps);
+    if (remoteReconciledSha === targetSha) {
+      recordHostSyncSuccessStamp(input.queueRoot, input.host.name, targetSha);
       return { status: "current", sha: targetSha };
     }
 
@@ -270,21 +232,25 @@ async function runEnsureRemoteHostCurrent(input: {
         nowMs: input.deps?.nowMs,
       },
       async (): Promise<RemoteHostSyncOutcome> => {
+        const remotePayloadSha = await readRemotePayloadSha(input.host, input.deps);
         input.log(
-          `ci host ${input.host.name}: MarsCode tools behind (${remoteSha ? remoteSha.slice(0, 10) : "unknown"} != ${targetSha.slice(0, 10)}); syncing...`,
+          `ci host ${input.host.name}: MarsCode tools behind (${remoteReconciledSha ? remoteReconciledSha.slice(0, 10) : "unknown"} != ${targetSha.slice(0, 10)}); syncing...`,
         );
-        const synced = await syncCiHostPayload({
-          host: input.host,
-          marscodeRoot,
-          sourceRef: targetSha,
-          bundleCacheDir,
-          deps: input.deps,
-        });
-        if (!synced.ok) {
-          writeStamp(stampPath, targetSha, nowMs);
-          const err = synced.error ?? "payload sync failed";
-          input.log(`ci host ${input.host.name}: MarsCode payload sync warning: ${err}`);
-          return { status: "failed", sha: targetSha, error: err };
+        if (remotePayloadSha !== targetSha) {
+          const synced = await syncCiHostPayload({
+            host: input.host,
+            marscodeRoot,
+            sourceRef: targetSha,
+            bundleCacheDir,
+            queueRoot: input.queueRoot,
+            deps: input.deps,
+          });
+          if (!synced.ok) {
+            recordHostSyncFailureStamp(input.queueRoot, input.host.name, targetSha, nowMs);
+            const err = synced.error ?? "payload sync failed";
+            input.log(`ci host ${input.host.name}: MarsCode payload sync warning: ${err}`);
+            return { status: "failed", sha: targetSha, error: err };
+          }
         }
         const rec = await reconcileMarscodeToolsOnHost({
           host: input.host,
@@ -292,11 +258,18 @@ async function runEnsureRemoteHostCurrent(input: {
           deps: input.deps,
         });
         if (!rec.ok) {
-          writeStamp(stampPath, targetSha, nowMs);
+          recordHostSyncFailureStamp(input.queueRoot, input.host.name, targetSha, nowMs);
           input.log(`ci host ${input.host.name}: MarsCode tool reconcile warning: ${rec.message}`);
           return { status: "failed", sha: targetSha, error: rec.message };
         }
-        writeStamp(stampPath, targetSha);
+        const stamped = await writeRemoteReconciledSha(input.host, targetSha, input.deps);
+        if (!stamped) {
+          recordHostSyncFailureStamp(input.queueRoot, input.host.name, targetSha, nowMs);
+          const err = "failed to write remote reconciled SHA stamp";
+          input.log(`ci host ${input.host.name}: MarsCode tool reconcile warning: ${err}`);
+          return { status: "failed", sha: targetSha, error: err };
+        }
+        recordHostSyncSuccessStamp(input.queueRoot, input.host.name, targetSha);
         input.log(`ci host ${input.host.name}: MarsCode tools synced to ${targetSha.slice(0, 10)}`);
         return { status: "synced", sha: targetSha };
       },
@@ -311,7 +284,7 @@ async function runEnsureRemoteHostCurrent(input: {
     return locked.value;
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    writeStamp(stampPath, targetSha, nowMs);
+    recordHostSyncFailureStamp(input.queueRoot, input.host.name, targetSha, nowMs);
     input.log(`ci host ${input.host.name}: MarsCode tool sync warning: ${detail}`);
     return { status: "failed", sha: targetSha, error: detail };
   }

@@ -725,14 +725,19 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
 
     const check1 = await ciHosts.check("local");
     expect(check1.ok).toBe(true);
-    expect(ciHosts.getToolDriftReport("2026-12-27T12:00:00.000Z")?.hasDrift).toBe(false);
-    const panelTools1 = (ciHosts.getPanel().report?.hosts[0]?.tools ?? []) as Array<{
+    const drift1 = ciHosts.getToolDriftReport("2026-12-27T12:00:00.000Z");
+    expect(drift1?.hasDrift).toBe(false);
+    expect(drift1?.catalogStale).toBeUndefined();
+    const panel1 = ciHosts.getPanel().report;
+    expect(panel1?.catalog_stale).toBeUndefined();
+    const panelTools1 = (panel1?.hosts[0]?.tools ?? []) as Array<{
       readonly name: string;
       readonly range: string;
     }>;
     expect(panelTools1.find((t) => t.name === "uv")?.range).toBe(">=0.90.0");
 
-    // Advance origin/main to 0.91.0 -> NativeCiHosts panel + drift caches invalidate immediately.
+    // Advance origin/main to 0.91.0 -> NativeCiHosts panel + drift caches invalidate immediately
+    // and mark measurements catalog-stale until a fresh probe runs under the new catalog.
     writeCatalog("0.91.0");
     git(["add", "."]);
     git(["commit", "-q", "-m", "uv 0.91.0"]);
@@ -740,8 +745,13 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
 
     const drift2 = ciHosts.getToolDriftReport("2026-12-27T12:00:05.000Z");
     expect(drift2?.hasDrift).toBe(true);
+    expect(drift2?.catalogStale).toBe(true);
     expect(drift2?.hosts[0]?.missing[0]?.spec).toBe("uv@>=0.91.0");
-    const panelTools2 = (ciHosts.getPanel().report?.hosts[0]?.tools ?? []) as Array<{
+    const panel2 = ciHosts.getPanel().report;
+    expect(panel2?.catalog_stale).toBe(true);
+    expect(panel2?.hosts[0]?.catalog_stale).toBe(true);
+    expect(panel2?.catalog_fingerprint).toBe(panel1?.catalog_fingerprint);
+    const panelTools2 = (panel2?.hosts[0]?.tools ?? []) as Array<{
       readonly name: string;
       readonly range: string;
       readonly state: string;
@@ -769,6 +779,117 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
     git(["update-ref", "refs/remotes/origin/main", git(["rev-parse", "HEAD"])]);
 
     expect(ciHosts.getPanel().report?.hosts[0]?.reached).toBe(false);
+  });
+
+  it("preserves per-host catalog fingerprints on partial checks and report-fallback drift probes", async () => {
+    const dir = mkTempDir("t3-partial-fp-");
+    const queueRoot = NodePath.join(dir, "sq");
+    const stateFile = NodePath.join(dir, "hosts-check.json");
+    const manifestPath = NodePath.join(dir, "ci-hosts.json");
+    const marscodeRoot = NodePath.join(dir, "marscode");
+    NodeFS.mkdirSync(NodePath.join(marscodeRoot, "infra", "ci-host"), { recursive: true });
+    const git = (args: ReadonlyArray<string>) => {
+      const res = NodeChildProcess.spawnSync("git", ["-C", marscodeRoot, ...args], {
+        encoding: "utf8",
+      });
+      if (res.status !== 0) throw new Error(`git ${args.join(" ")}: ${res.stderr}`);
+      return res.stdout.trim();
+    };
+    const writeCatalog = (uvVer: string) => {
+      NodeFS.writeFileSync(
+        NodePath.join(marscodeRoot, "infra", "ci-host", "ci-hosts.json"),
+        JSON.stringify({
+          schema: 1,
+          hosts: [],
+          toolchain: {
+            uv: { version: `>=${uvVer}`, base: true, probe: "uv --version", install: "ci-uv.sh" },
+          },
+        }),
+        "utf8",
+      );
+    };
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "ci@example.test"]);
+    git(["config", "user.name", "CI"]);
+    writeCatalog("0.90.0");
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "v1"]);
+    const sha1 = git(["rev-parse", "HEAD"]);
+    git(["update-ref", "refs/remotes/origin/main", sha1]);
+
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [
+          { name: "host-a", ssh: null, role: "ci", data_root: "~/data" },
+          { name: "host-b", ssh: "host-b-ssh", role: "ci", data_root: "~/data" },
+        ],
+      }),
+      "utf8",
+    );
+
+    const ciHosts = new NativeCiHosts({
+      stateFile,
+      queueRoot,
+      manifestPath,
+      marscodeRoot,
+      hostExecDeps: {
+        homeDir: dir,
+        nowMs: () => 1_798_000_000_000,
+        nowIso: () => "2026-12-27T12:00:00.000Z",
+        runLocal: async () => ({
+          exitCode: 0,
+          stdout: "__os\tlinux\n__arch\tx86_64\n__prefix_drift\tok\nuv\t0.91.0\n",
+          stderr: "",
+        }),
+        runRemote: async () => ({
+          exitCode: 0,
+          stdout: "__os\tlinux\n__arch\tx86_64\n__prefix_drift\tok\nuv\t0.91.0\n",
+          stderr: "",
+        }),
+      },
+    });
+
+    // Full check under sha1.
+    expect((await ciHosts.check()).ok).toBe(true);
+    const oldFp = `git:${sha1}`;
+    expect(ciHosts.getPanel().report?.catalog_fingerprint).toBe(oldFp);
+
+    // Advance catalog to sha2 and check ONLY host-a.
+    writeCatalog("0.91.0");
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "v2"]);
+    const sha2 = git(["rev-parse", "HEAD"]);
+    git(["update-ref", "refs/remotes/origin/main", sha2]);
+    const newFp = `git:${sha2}`;
+
+    expect((await ciHosts.check("host-a")).ok).toBe(true);
+    // Remove host-b.probe so panel falls back to merged hosts-check.json: host-b must remain stale!
+    NodeFS.rmSync(hostProbeFilePath(queueRoot, "host-b"), { force: true });
+
+    const partialPanel = ciHosts.getPanel().report;
+    expect(partialPanel?.catalog_stale).toBe(true);
+    expect(partialPanel?.catalog_fingerprint).toBe(oldFp);
+    const rowA = partialPanel?.hosts.find((h) => h.name === "host-a");
+    const rowB = partialPanel?.hosts.find((h) => h.name === "host-b");
+    expect(rowA?.catalog_stale).toBeUndefined();
+    expect(rowA?.catalog_fingerprint).toBe(newFp);
+    expect(rowB?.catalog_stale).toBe(true);
+    expect(rowB?.catalog_fingerprint).toBe(oldFp);
+
+    // Checking host-b completes the fleet update; removing BOTH .probe files to exercise
+    // report-fallback probesFromHostsReport must NOT falsely flag catalogStale.
+    expect((await ciHosts.check("host-b")).ok).toBe(true);
+    NodeFS.rmSync(hostProbeFilePath(queueRoot, "host-a"), { force: true });
+    NodeFS.rmSync(hostProbeFilePath(queueRoot, "host-b"), { force: true });
+
+    const finalPanel = ciHosts.getPanel().report;
+    expect(finalPanel?.catalog_stale).toBeUndefined();
+    expect(finalPanel?.catalog_fingerprint).toBe(newFp);
+    const fallbackDrift = ciHosts.getToolDriftReport("2026-12-27T12:01:00.000Z");
+    expect(fallbackDrift?.hasDrift).toBe(false);
+    expect(fallbackDrift?.catalogStale).toBeUndefined();
   });
 
   effectIt.effect(

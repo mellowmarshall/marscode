@@ -2,12 +2,18 @@ import * as NodeOS from "node:os";
 
 import { syncExceptionsToRemoteHost } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest } from "./ciHosts.ts";
-import { reconcileMarscodeToolsOnHost, recordHostSyncSuccessStamp } from "./ciHostSync.ts";
+import { reconcileMarscodeToolsOnHost } from "./ciHostSync.ts";
 import { DEFAULT_HOST_IDLE_WAIT_MS, withHostMaintenanceLock } from "./hostMaintenanceLock.ts";
 import { syncCiHostPayload } from "./hostPayloadSync.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
-import { payloadBundleCacheDir } from "./payloadBundles.ts";
+import {
+  clearHostSyncStamp,
+  payloadBundleCacheDir,
+  recordHostSyncFailureStamp,
+  recordHostSyncSuccessStamp,
+  writeRemoteReconciledSha,
+} from "./payloadBundles.ts";
 
 /** Implements `ship-queue hosts sync <HOST|--all> [--source DIR] [--ref REF] [--wait-idle-ms MS] [--reconcile-tools|--reconcile-marscode|--exceptions-only]`. */
 export async function runHostsSyncSubcommand(input: {
@@ -122,14 +128,17 @@ export async function runHostsSyncSubcommand(input: {
           io.stdout(`waiting for active CI job(s) on ${host.name}: ${ids.join(",")}\n`),
       },
       async (): Promise<boolean> => {
+        clearHostSyncStamp(root, host.name);
         const res = await syncCiHostPayload({
           host,
           marscodeRoot,
           sourceRef,
           bundleCacheDir,
+          queueRoot: root,
           deps: hostDeps,
         });
         if (!res.ok) {
+          if (res.sha) recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
           io.stderr(`ship-queue hosts sync: ${host.name}: ${res.error ?? "failed"}\n`);
           return false;
         }
@@ -159,6 +168,7 @@ export async function runHostsSyncSubcommand(input: {
               })
             : null;
           if (syncedManifest && (!syncedManifest.ok || !syncedManifest.manifest)) {
+            if (res.sha) recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
             io.stderr(`ship-queue hosts sync: ${syncedManifest.errors.join("; ")}\n`);
             return false;
           }
@@ -169,10 +179,20 @@ export async function runHostsSyncSubcommand(input: {
             deps: hostDeps,
           });
           if (!rec.ok) {
+            if (res.sha) recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
             io.stderr(`ship-queue hosts sync: ${rec.message}\n`);
             return false;
           }
-          if (res.sha) recordHostSyncSuccessStamp(root, host.name, res.sha);
+          if (res.sha) {
+            if (host.ssh !== null && !(await writeRemoteReconciledSha(host, res.sha, hostDeps))) {
+              recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
+              io.stderr(
+                `ship-queue hosts sync: ${host.name}: failed to write remote reconciled SHA stamp\n`,
+              );
+              return false;
+            }
+            recordHostSyncSuccessStamp(root, host.name, res.sha);
+          }
         } else if (reconcileTools) {
           const prov = await provisionCiHost({
             queueRoot: root,
@@ -187,10 +207,20 @@ export async function runHostsSyncSubcommand(input: {
             deps: hostDeps,
           });
           if (!prov.ok) {
+            if (res.sha) recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
             io.stderr(`ship-queue hosts sync: ${prov.message}\n`);
             return false;
           }
-          if (res.sha) recordHostSyncSuccessStamp(root, host.name, res.sha);
+          if (res.sha) {
+            if (host.ssh !== null && !(await writeRemoteReconciledSha(host, res.sha, hostDeps))) {
+              recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
+              io.stderr(
+                `ship-queue hosts sync: ${host.name}: failed to write remote reconciled SHA stamp\n`,
+              );
+              return false;
+            }
+            recordHostSyncSuccessStamp(root, host.name, res.sha);
+          }
         }
         return hostOk;
       },

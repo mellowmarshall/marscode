@@ -245,7 +245,52 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     );
     expect(extractPinnedInstallVersion(catalogToolchain.semgrep!.install)).toBe(pinVal("semgrep"));
     expect(extractPinnedInstallVersion(catalogToolchain.squawk!.install)).toBe(pinVal("squawk"));
-    expect(extractPinnedInstallVersion(catalogToolchain.ffmpeg!.install)).toBe("8.1.3");
+    const ffmpegBuild = /\bv=(n[0-9][0-9A-Za-z.-]*);/.exec(
+      catalogToolchain.ffmpeg!.install ?? "",
+    )?.[1];
+    expect(ffmpegBuild).toBeTruthy();
+    expect(catalogToolchain.ffmpeg!.probe).toContain(ffmpegBuild!);
+    expect(catalogToolchain.ffprobe!.probe).toContain(ffmpegBuild!);
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- Linux-only probe shell behavior test outside Effect runtime.
+    if (NodeOS.platform() === "linux") {
+      const probeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-ffmpeg-probe-"));
+      try {
+        const emptyBin = NodePath.join(probeDir, "empty-bin");
+        const wrongBin = NodePath.join(probeDir, "wrong-bin");
+        const rightBin = NodePath.join(probeDir, "right-bin");
+        NodeFS.mkdirSync(emptyBin);
+        NodeFS.mkdirSync(wrongBin);
+        NodeFS.mkdirSync(rightBin);
+        for (const tool of ["ffmpeg", "ffprobe"] as const) {
+          NodeFS.writeFileSync(
+            NodePath.join(wrongBin, tool),
+            `#!/bin/sh\necho "${tool} version n8.1.3-0-g0000000000-20260101"\n`,
+            { mode: 0o755 },
+          );
+          NodeFS.writeFileSync(
+            NodePath.join(rightBin, tool),
+            `#!/bin/sh\necho "${tool} version ${ffmpegBuild}-20261130"\n`,
+            { mode: 0o755 },
+          );
+          const runProbe = (dir: string) =>
+            NodeChildProcess.spawnSync("sh", ["-c", catalogToolchain[tool]!.probe], {
+              encoding: "utf8",
+              env: { PATH: `${dir}:/usr/bin:/bin` },
+            });
+          expect(runProbe(emptyBin).status).not.toBe(0);
+          expect(runProbe(wrongBin).status).not.toBe(0);
+          const ok = runProbe(rightBin);
+          expect(ok.status).toBe(0);
+          expect(ok.stdout).toContain(ffmpegBuild!);
+        }
+      } finally {
+        NodeFS.rmSync(probeDir, { recursive: true, force: true });
+      }
+    }
+    expect(extractPinnedInstallVersion(catalogToolchain.ffmpeg!.install)).toBe(
+      catalogToolchain.ffmpeg!.version.replace(/^>=/, ""),
+    );
+    expect(catalogToolchain.gitleaks!.version).toBe(`>=${pinVal("gitleaks")}`);
     expect(extractPinnedInstallVersion(catalogToolchain.biome!.install)).toBe(pinVal("biome"));
     expect(extractPinnedInstallVersion(catalogToolchain.pnpm!.install)).toBe(pinVal("pnpm"));
     expect(extractPinnedInstallVersion('v="1.2.3" && echo ok')).toBe("1.2.3");

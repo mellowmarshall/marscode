@@ -114,6 +114,7 @@ describe("marscode-sync-ci-hosts", () => {
       true,
     );
     const seenArgs: Array<ReadonlyArray<string>> = [];
+    const seenTimeouts: number[] = [];
     runCiHostsSync({
       planned: toolPlan.hosts,
       shipQueueBin: "/bin/ship-queue",
@@ -123,15 +124,18 @@ describe("marscode-sync-ci-hosts", () => {
       log: () => {},
       warn: () => {},
       onHostSynced: () => {},
-      runCmd: (_cmd, args) => {
+      runCmd: (_cmd, args, opts) => {
         seenArgs.push(args);
+        seenTimeouts.push(opts.timeoutMs);
         return { status: 0, stdout: "ok", stderr: "" };
       },
     });
     expect(seenArgs).toHaveLength(2);
+    expect(seenTimeouts).toEqual([5 * 60_000, 5 * 60_000]);
     for (const args of seenArgs) {
       expect(args).toContain("--reconcile-tools");
       expect(args).toContain("--wait-idle-ms");
+      expect(args[args.indexOf("--wait-idle-ms") + 1]).toBe("45000");
       expect(args).not.toContain("--reconcile-marscode");
     }
   });

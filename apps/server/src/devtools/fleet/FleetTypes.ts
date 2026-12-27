@@ -109,6 +109,8 @@ export interface FleetHostsReport {
   readonly at: string;
   readonly manifest?: string | undefined;
   readonly catalog_fingerprint?: string | undefined;
+  /** True when at least one host row was evaluated from a `.probe` predating the active catalog. */
+  readonly catalog_stale?: boolean | undefined;
   readonly hosts: ReadonlyArray<Record<string, unknown>>;
   readonly settings?: ReadonlyArray<unknown> | undefined;
 }

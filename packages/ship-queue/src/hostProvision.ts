@@ -8,10 +8,15 @@ import { syncCiHostPayload } from "./hostPayloadSync.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
 import { maybeRepairHostPrefix, verifyPrefixDriftAfterRepair } from "./hostPrefixPolicy.ts";
 import {
+  clearHostSyncStamp,
+  clearRemoteReconciledSha,
   payloadBundleCacheDir,
   readRemotePayloadSha,
+  recordHostSyncFailureStamp,
+  recordHostSyncSuccessStamp,
   REMOTE_PAYLOAD_DIR,
   resolveTargetPayloadSha,
+  writeRemoteReconciledSha,
 } from "./payloadBundles.ts";
 import { runHostRootProvision, type RootDriftApprovalFn } from "./toolDriftRootApproval.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
@@ -136,6 +141,8 @@ async function provisionCiHostUnlocked(
   catalogMtimeMs: number,
   host: CiHostEntry,
 ): Promise<ProvisionCiHostResult> {
+  let syncedPayloadSha: string | undefined;
+  let reconcileTargetSha: string | undefined;
   if (input.marscodeRoot && !input.skipPayloadSync) {
     const bundleCacheDir = payloadBundleCacheDir(
       manifest.hosts,
@@ -152,11 +159,13 @@ async function provisionCiHostUnlocked(
       }
     } else {
       let needsSync = true;
-      let resolvedRef = input.sourceRef;
+      let resolvedRef = catalogFingerprint?.startsWith("git:")
+        ? catalogFingerprint.slice(4)
+        : input.sourceRef;
       if (input.syncPayloadIfStale) {
         const targetSha = await resolveTargetPayloadSha(
           input.marscodeRoot,
-          input.sourceRef,
+          resolvedRef,
           input.deps,
         );
         if (targetSha) {
@@ -164,6 +173,7 @@ async function provisionCiHostUnlocked(
           const remoteSha = await readRemotePayloadSha(host, input.deps);
           if (remoteSha === targetSha) {
             needsSync = false;
+            reconcileTargetSha = targetSha;
             input.onProgress?.(
               `PROVISION host=${host.name} sync result=current (${targetSha.slice(0, 10)})`,
             );
@@ -171,14 +181,24 @@ async function provisionCiHostUnlocked(
         }
       }
       if (needsSync) {
+        clearHostSyncStamp(input.queueRoot, host.name);
         const synced = await syncCiHostPayload({
           host,
           marscodeRoot: input.marscodeRoot,
           sourceRef: resolvedRef,
           bundleCacheDir,
+          queueRoot: input.queueRoot,
           deps: input.deps,
         });
         if (!synced.ok) {
+          if (synced.sha) {
+            recordHostSyncFailureStamp(
+              input.queueRoot,
+              host.name,
+              synced.sha,
+              input.deps?.nowMs?.(),
+            );
+          }
           if (input.syncPayloadIfStale) {
             input.onProgress?.(`PROVISION host=${host.name} sync result=warning: ${synced.error}`);
           } else {
@@ -187,6 +207,7 @@ async function provisionCiHostUnlocked(
             return { ok: false, message: msg };
           }
         } else {
+          syncedPayloadSha = synced.sha;
           input.onProgress?.(
             `PROVISION host=${host.name} sync result=ok (${synced.paths.join(", ")})`,
           );
@@ -206,6 +227,14 @@ async function provisionCiHostUnlocked(
     deps: input.deps,
   });
   if (!probe) {
+    if (syncedPayloadSha && host.ssh !== null) {
+      recordHostSyncFailureStamp(
+        input.queueRoot,
+        host.name,
+        syncedPayloadSha,
+        input.deps?.nowMs?.(),
+      );
+    }
     return { ok: false, message: `PROVISION host=${host.name} result=failed: host unreachable` };
   }
 
@@ -234,6 +263,38 @@ async function provisionCiHostUnlocked(
   });
   const { prefixRepaired, prefixNeedsVerify } = prefixOutcome;
   if (prefixOutcome.failed && !failed) failed = prefixOutcome.failed;
+
+  const targetLacking = onlyNames
+    ? [...lackingNames].filter((name) => onlyNames.has(name))
+    : [...lackingNames];
+  const shouldRefreshGuards =
+    manifest.guards !== undefined &&
+    (!onlyNames || targetLacking.some((name) => GUARD_SHIMMED_TOOLS.has(name)));
+  const willTouchMarscodeTools =
+    shouldRefreshGuards ||
+    ["playbook", "runlog"].some((toolName) => {
+      const spec = manifest.toolchain[toolName];
+      if (!spec?.install) return false;
+      if (onlyNames && !onlyNames.has(toolName)) return false;
+      if (isToolOutOfScope(spec, probe.__os)) return false;
+      return lackingNames.has(toolName) || (!onlyNames && Boolean(spec.refresh));
+    });
+  if (host.ssh !== null && willTouchMarscodeTools && !syncedPayloadSha) {
+    clearHostSyncStamp(input.queueRoot, host.name);
+    if (!(await clearRemoteReconciledSha(host, input.deps))) {
+      const msg = `PROVISION host=${host.name} result=failed: failed to clear remote reconciled SHA stamp`;
+      input.onProgress?.(msg);
+      if (reconcileTargetSha) {
+        recordHostSyncFailureStamp(
+          input.queueRoot,
+          host.name,
+          reconcileTargetSha,
+          input.deps?.nowMs?.(),
+        );
+      }
+      return { ok: false, message: msg };
+    }
+  }
 
   for (const [toolName, spec] of Object.entries(manifest.toolchain)) {
     if (onlyNames && !onlyNames.has(toolName)) continue;
@@ -290,14 +351,8 @@ async function provisionCiHostUnlocked(
   if (rootRes.failed && !failed) failed = rootRes.failed;
 
   const guards = manifest.guards;
-  const targetLacking = onlyNames
-    ? [...lackingNames].filter((name) => onlyNames.has(name))
-    : [...lackingNames];
-  const shouldRefreshGuards =
-    guards !== undefined &&
-    (!onlyNames || targetLacking.some((name) => GUARD_SHIMMED_TOOLS.has(name)));
   let guardsRefreshed = false;
-  if (shouldRefreshGuards) {
+  if (shouldRefreshGuards && guards) {
     const res = await execOnHost(host, `${envPrefix}\n${guards.install}`, input.deps, {
       timeoutMs: 15 * 60_000,
     });
@@ -364,6 +419,27 @@ async function provisionCiHostUnlocked(
   if (host.ssh !== null && !onlyNames) {
     const excErr = await syncProvisionHostExceptions(host, input.onProgress, input.deps);
     if (excErr && !failed) failed = excErr;
+  }
+
+  if ((syncedPayloadSha || willTouchMarscodeTools) && host.ssh !== null) {
+    const stampSha =
+      syncedPayloadSha ??
+      reconcileTargetSha ??
+      (await readRemotePayloadSha(host, input.deps)) ??
+      undefined;
+    if (failed) {
+      if (stampSha) {
+        recordHostSyncFailureStamp(input.queueRoot, host.name, stampSha, input.deps?.nowMs?.());
+      }
+    } else if (!onlyNames && stampSha) {
+      if (await writeRemoteReconciledSha(host, stampSha, input.deps)) {
+        recordHostSyncSuccessStamp(input.queueRoot, host.name, stampSha);
+      } else {
+        failed = `PROVISION host=${host.name} result=failed: failed to write remote reconciled SHA stamp`;
+        input.onProgress?.(failed);
+        recordHostSyncFailureStamp(input.queueRoot, host.name, stampSha, input.deps?.nowMs?.());
+      }
+    }
   }
 
   return failed

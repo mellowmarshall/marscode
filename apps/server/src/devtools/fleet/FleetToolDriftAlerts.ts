@@ -90,6 +90,13 @@ export function probesFromHostsReport(
     if (typeof rawHost.arch === "string" && rawHost.arch.trim()) {
       probe.__arch = rawHost.arch.trim();
     }
+    const rowFp =
+      typeof rawHost.catalog_fingerprint === "string" && rawHost.catalog_fingerprint.trim()
+        ? rawHost.catalog_fingerprint.trim()
+        : report.catalog_fingerprint;
+    if (rowFp) {
+      probe.__catalog_fp = rowFp;
+    }
     if (Array.isArray(rawHost.tools)) {
       for (const rawTool of rawHost.tools) {
         if (!rawTool || typeof rawTool !== "object") continue;

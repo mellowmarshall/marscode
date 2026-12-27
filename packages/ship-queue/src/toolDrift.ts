@@ -65,6 +65,7 @@ export interface ToolDriftReport {
   readonly requiredToolsUnion: ReadonlyArray<string>;
   readonly hasDrift: boolean;
   readonly hasSingleHostStranding: boolean;
+  readonly catalogStale?: boolean | undefined;
   readonly repos: ReadonlyArray<RepoStrandingStatus>;
   readonly hosts: ReadonlyArray<HostToolDrift>;
   readonly unreachableHosts: ReadonlyArray<string>;
