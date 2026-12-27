@@ -338,3 +338,61 @@ export function formatNeedsRootMarks(jobId: string, req: RootGrantRequest): Read
   }
   return out;
 }
+
+/** Plans single-host root grant metadata (`grants`, `noGrant`, `grantError`) for `evaluateHostCheckEntry`. */
+export function planHostCheckRootGrants(input: {
+  readonly toolchain: Readonly<
+    Record<string, ToolRootSpec & { readonly install?: string | null | undefined }>
+  >;
+  readonly host: {
+    readonly name: string;
+    readonly ssh: string | null;
+    readonly wsl?: string | undefined;
+  };
+  readonly platform: string;
+  readonly home: string;
+  readonly needsRootLacks: ReadonlyArray<string>;
+}): {
+  readonly grants: {
+    readonly host: string;
+    readonly grant: ReadonlyArray<string>;
+    readonly local: ReadonlyArray<string>;
+  } | null;
+  readonly noGrant: ReadonlyArray<{ readonly tool: string; readonly why: string }>;
+  readonly grantError: string;
+} {
+  let grants: {
+    readonly host: string;
+    readonly grant: ReadonlyArray<string>;
+    readonly local: ReadonlyArray<string>;
+  } | null = null;
+  const noGrant: Array<{ readonly tool: string; readonly why: string }> = [];
+  let grantError = "";
+  if (input.needsRootLacks.length === 0) return { grants, noGrant, grantError };
+  const planned = planToolProvides(input.toolchain, input.platform, input.needsRootLacks);
+  const rootTools: string[] = [];
+  for (const item of planned) {
+    if (item.kind === "root" || item.kind === "both") rootTools.push(item.tool);
+    else if (item.kind === "none")
+      noGrant.push({ tool: item.tool, why: item.reason ?? "no grant" });
+  }
+  if (rootTools.length > 0) {
+    try {
+      const req = buildRootGrantRequest(input.toolchain, [
+        {
+          host: input.host.name,
+          ssh: input.host.ssh ?? "",
+          home: input.home,
+          os: input.platform,
+          tools: rootTools,
+          ...(input.host.wsl ? { wsl: input.host.wsl } : {}),
+        },
+      ]);
+      const first = req.hosts[0];
+      if (first) grants = { host: first.host, grant: first.grant, local: first.local };
+    } catch (err) {
+      grantError = err instanceof Error ? err.message : String(err);
+    }
+  }
+  return { grants, noGrant, grantError };
+}

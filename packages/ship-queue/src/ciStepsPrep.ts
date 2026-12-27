@@ -4,8 +4,12 @@ import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
 import { dataPathsScript, readDataPathsResult } from "./ciDataPaths.ts";
 import { evaluateJobCiNeeds } from "./ciNeeds.ts";
 import { trackedCatalogToolchain } from "./ciPathConfinement.ts";
+import type { ActiveRouteLease } from "./ciRouter.ts";
 import { ciRunIsJudged, judgeCiRun } from "./ciRunJudge.ts";
+import type { CiServicePlan } from "./ciServicesPlan.ts";
+import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
 import type { ShipDeclaration } from "./declaration.ts";
+import { isEnded, listJobIds, readJob } from "./jobStore.ts";
 import type { RemoteCommandRunner } from "./sshExec.ts";
 import { sshRemoteCommandRunner } from "./sshExec.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
@@ -208,13 +212,18 @@ export async function prepareRemoteHostBeforeCi(input: {
     "ensureRemoteHostCurrent" | "syncRemoteExceptions" | "runRemote"
   >;
   readonly host: CiHostEntry & { readonly ssh: string };
+  readonly jobId?: string | undefined;
   readonly log: (text: string) => void;
 }): Promise<
   | { readonly kind: "ready" }
   | { readonly kind: "fail"; readonly reason: string }
   | { readonly kind: "infra"; readonly detail: string }
 > {
-  await input.deps.ensureRemoteHostCurrent?.({ host: input.host, log: input.log });
+  await input.deps.ensureRemoteHostCurrent?.({
+    host: input.host,
+    ...(input.jobId ? { jobId: input.jobId } : {}),
+    log: input.log,
+  });
   const exc = await input.deps.syncRemoteExceptions?.({
     host: input.host,
     log: input.log,
@@ -225,4 +234,50 @@ export async function prepareRemoteHostBeforeCi(input: {
     return { kind: "fail", reason: `exceptions_sync_refused ${exc.error}` };
   }
   return { kind: "infra", detail: `exceptions sync: ${exc.error}` };
+}
+
+/** The stage header a services failure prints (the legacy queue's `ci-services` stage). */
+export const CI_SERVICES_HEADER =
+  "=== ci-services: the services the job's CI starts on its CI host ===";
+
+/** Records a services setup or teardown as a timed entry of the job (PLAYBOOK §14.2). */
+export type ServiceTiming = (name: string, ms: number, ok: boolean) => void;
+
+/** CI hosts other open jobs hold right now, for routing's settle window. */
+export function activeLeases(root: string, selfId: string): ReadonlyArray<ActiveRouteLease> {
+  return listJobIds(root, { open: true }).flatMap((id) => {
+    const job = id === selfId ? null : readJob(root, id);
+    if (!job?.ci_lease || isEnded(job)) return [];
+    const at = Date.parse(job.ci_lease.routed_at);
+    if (!Number.isFinite(at)) return [];
+    return [
+      { jobId: id, host: job.ci_lease.host, routedAtSec: Math.floor(at / 1000), ciDone: false },
+    ];
+  });
+}
+
+/** Runs `body` on this host with the job's services up, always tearing them down on exit. */
+export async function runLocalSteps(
+  services: CiServicePlan | null,
+  worktree: string,
+  deps: ShipQueueDeps,
+  log: (text: string) => void,
+  timed: ServiceTiming,
+  body: (stepCtx: { readonly ciServiceEnv?: Readonly<Record<string, string>> }) => Promise<void>,
+): Promise<string | null> {
+  if (!services) {
+    await body({});
+    return null;
+  }
+  const shell = localServiceShell(deps.run, worktree);
+  try {
+    const started = await startCiServices(shell, services, log);
+    timed("ci_services_up", started.setupMs, started.kind === "up");
+    if (started.kind !== "up") return started.reason;
+    await body({ ciServiceEnv: started.env });
+    return null;
+  } finally {
+    const stopped = await stopCiServices(shell, services, log);
+    timed("ci_services_down", stopped.teardownMs, stopped.ok);
+  }
 }

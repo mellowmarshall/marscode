@@ -26,7 +26,7 @@ import {
 import { computeCiWorkerBudget } from "./ciWorkerBudget.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import { checkCiHosts, isHostOff, setCiHostAvailability } from "./hostProbe.ts";
-import { resolveHostSyncPaths, syncCiHostPayload } from "./hostProvision.ts";
+import { resolveHostSyncPaths, syncCiHostPayload } from "./hostPayloadSync.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { buildRootGrantRequest } from "./rootGrant.ts";
 

@@ -11,8 +11,9 @@ import {
   FAILED_RETRY_COOLDOWN_MS,
   makeRemoteHostSyncChecker,
   reconcileMarscodeToolsOnHost,
-  runHostsSyncSubcommand,
+  resolveMarscodePrimary,
 } from "./ciHostSync.ts";
+import { runHostsSyncSubcommand } from "./ciHostSyncCli.ts";
 import { runCiSteps } from "./ciSteps.ts";
 import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
 import { parseShipDeclaration } from "./declaration.ts";
@@ -55,7 +56,23 @@ function makeFakeMarscodeRepo(): { readonly root: string; readonly sha: string }
   ]) {
     const full = NodePath.join(root, rel);
     NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
-    NodeFS.writeFileSync(full, "{}\n", "utf8");
+    const content =
+      rel === "infra/ci-host/ci-hosts.json"
+        ? `${JSON.stringify({
+            schema: 1,
+            toolchain: {
+              playbook: {
+                version: ">=6",
+                probe: "playbook version",
+                install: "install-playbook",
+                refresh: true,
+              },
+              runlog: { version: "*", base: true, probe: "runlog", install: "install-runlog" },
+            },
+            guards: { install: "install-guards" },
+          })}\n`
+        : "{}\n";
+    NodeFS.writeFileSync(full, content, "utf8");
   }
   gitSync(root, ["add", "."]);
   gitSync(root, ["commit", "-q", "-m", "init"]);
@@ -543,5 +560,80 @@ describe("ciHostSync", () => {
       timings: [],
     });
     expect(checkedHosts).toEqual(["remote-a"]);
+  });
+
+  it("ignores forged HOME in resolveMarscodePrimary and ensureRemoteHostCurrent, and honors --ref alone from cwd in hosts sync", async () => {
+    const fakeHome = mkTempDir("sq-forged-home-");
+    const evilMarscode = NodePath.join(fakeHome, "Dev", "marscode");
+    NodeFS.mkdirSync(NodePath.join(evilMarscode, ".git"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(evilMarscode, "infra", "ci-host"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(evilMarscode, "infra", "ci-host", "ci-hosts.json"),
+      JSON.stringify({ schema: 1, toolchain: {} }),
+      "utf8",
+    );
+
+    // Forged HOME must never redirect resolveMarscodePrimary (uses canonicalConfigHomeDir, not env.HOME).
+    const outsideVitest = resolveMarscodePrimary({ HOME: fakeHome });
+    expect(outsideVitest).not.toBe(evilMarscode);
+    expect(outsideVitest?.startsWith(fakeHome) ?? false).toBe(false);
+    expect(resolveMarscodePrimary({ HOME: fakeHome, VITEST: "true" })).toBeNull();
+
+    const prevHome = process.env.HOME;
+    const prevRoot = process.env.MARSCODE_ROOT;
+    process.env.HOME = fakeHome;
+    delete process.env.MARSCODE_ROOT;
+    try {
+      const outcome = await ensureRemoteHostCurrent({
+        queueRoot: mkTempDir("sq-forged-queue-"),
+        host: {
+          name: "remote-a",
+          priority: 1,
+          ssh: "remote-a-ssh",
+          role: "ci",
+          data_root: "/srv/ci",
+        },
+        log: () => {},
+      });
+      expect(outcome).toEqual({ status: "skipped", reason: "no local marscode checkout" });
+    } finally {
+      if (prevHome !== undefined) process.env.HOME = prevHome;
+      else delete process.env.HOME;
+      if (prevRoot !== undefined) process.env.MARSCODE_ROOT = prevRoot;
+    }
+
+    // `hosts sync --ref <sha>` without `--source` resolves `<sha>` in `io.cwd`.
+    const { root: marscodeRoot, sha } = makeFakeMarscodeRepo();
+    const work = mkTempDir("sq-ref-only-");
+    const dataRoot = NodePath.join(work, "data");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    seedPayloadCache(dataRoot, sha);
+    writeManifest(manifestPath, dataRoot);
+    const out: string[] = [];
+    const err: string[] = [];
+    const rc = await runHostsSyncSubcommand({
+      root: NodePath.join(work, "queue"),
+      rest: ["remote-a", "--ref", sha, "--reconcile-marscode"],
+      manifestPath,
+      usage: "usage\n",
+      io: {
+        stdout: (t) => out.push(t),
+        stderr: (t) => err.push(t),
+        env: {},
+        cwd: marscodeRoot,
+      },
+      hostDeps: {
+        homeDir: work,
+        runRemote: async (_ssh, script) => {
+          if (script.includes("MARSCODE_EXCEPTIONS_SYNC=")) {
+            return { exitCode: 0, stdout: "MARSCODE_EXCEPTIONS_SYNC=removed\n", stderr: "" };
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+    });
+    expect(err).toEqual([]);
+    expect(rc).toBe(0);
+    expect(out.join("")).toContain("synced remote-a:");
   });
 });

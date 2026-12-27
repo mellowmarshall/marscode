@@ -21,7 +21,7 @@ import {
   parsePrefixDrift,
 } from "./hostPrefixPolicy.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
-import { buildRootGrantRequest, planToolProvides } from "./rootGrant.ts";
+import { planHostCheckRootGrants } from "./rootGrant.ts";
 import { sshRemoteCommandRunner, type RemoteCommandRunner } from "./sshExec.ts";
 import { buildToolchainEnv, buildToolchainShellSetup } from "./toolchainEnv.ts";
 import type { ProcessResult, ProcessRunner } from "./types.ts";
@@ -78,6 +78,7 @@ export interface HostsCheckReport {
   readonly schema: 1;
   readonly at: string;
   readonly manifest?: string | undefined;
+  readonly catalog_fingerprint?: string | undefined;
   readonly hosts: ReadonlyArray<HostCheckEntry>;
   readonly settings: ReadonlyArray<Record<string, unknown>>;
 }
@@ -268,6 +269,8 @@ export async function probeCiHost(input: {
   readonly queueRoot: string;
   readonly manifest: CiHostsManifest;
   readonly manifestPath?: string | undefined;
+  readonly catalogFingerprint?: string | undefined;
+  readonly catalogMtimeMs?: number | undefined;
   readonly host: CiHostEntry;
   readonly fresh?: boolean | undefined;
   readonly probeTtlMs?: number | undefined;
@@ -279,15 +282,18 @@ export async function probeCiHost(input: {
 
   if (!input.fresh && NodeFS.existsSync(probePath)) {
     const st = NodeFS.statSync(probePath);
-    const manifestMtime =
+    const manifestMtime = Math.max(
       input.manifestPath && NodeFS.existsSync(input.manifestPath)
         ? NodeFS.statSync(input.manifestPath).mtimeMs
-        : 0;
+        : 0,
+      input.catalogMtimeMs ?? 0,
+    );
     if (st.mtimeMs >= manifestMtime && nowMs - st.mtimeMs < ttlMs) {
       const cached = readProbeFile(probePath);
       if (
         cached &&
         "__prefix_drift" in cached &&
+        (!input.catalogFingerprint || cached.__catalog_fp === input.catalogFingerprint) &&
         Object.keys(input.manifest.toolchain).every((k) => k in cached)
       ) {
         return cached;
@@ -300,6 +306,7 @@ export async function probeCiHost(input: {
   if (res.exitCode !== 0) return null;
   const parsed = parseProbeOutput(res.stdout);
   if (Object.keys(parsed).length === 0) return null;
+  if (input.catalogFingerprint) parsed.__catalog_fp = input.catalogFingerprint;
   writeProbeFile(probePath, parsed);
   return parsed;
 }
@@ -369,38 +376,13 @@ export function evaluateHostCheckEntry(input: {
     });
   }
 
-  let grants: HostCheckEntry["grants"] = null;
-  const noGrant: Array<{ readonly tool: string; readonly why: string }> = [];
-  let grantError = "";
-  if (needsRootLacks.length > 0) {
-    const planned = planToolProvides(manifest.toolchain, platform ?? "", needsRootLacks);
-    const rootTools: string[] = [];
-    for (const item of planned) {
-      if (item.kind === "root" || item.kind === "both") rootTools.push(item.tool);
-      else if (item.kind === "none")
-        noGrant.push({ tool: item.tool, why: item.reason ?? "no grant" });
-    }
-    if (rootTools.length > 0) {
-      try {
-        const req = buildRootGrantRequest(manifest.toolchain, [
-          {
-            host: host.name,
-            ssh: host.ssh ?? "",
-            home: probe.__home ?? "/root",
-            os: platform ?? "",
-            tools: rootTools,
-            ...(host.wsl ? { wsl: host.wsl } : {}),
-          },
-        ]);
-        const first = req.hosts[0];
-        if (first) {
-          grants = { host: first.host, grant: first.grant, local: first.local };
-        }
-      } catch (err) {
-        grantError = err instanceof Error ? err.message : String(err);
-      }
-    }
-  }
+  const { grants, noGrant, grantError } = planHostCheckRootGrants({
+    toolchain: manifest.toolchain,
+    host,
+    platform: platform ?? "",
+    home: probe.__home ?? "/root",
+    needsRootLacks,
+  });
 
   return {
     hasDrift,
@@ -430,6 +412,8 @@ export function evaluateHostCheckEntry(input: {
 export async function checkCiHosts(input: {
   readonly queueRoot: string;
   readonly manifestPath?: string | undefined;
+  readonly marscodeRoot?: string | null | undefined;
+  readonly sourceRef?: string | undefined;
   readonly targetHost?: string | undefined;
   readonly deps?: HostExecDeps | undefined;
 }): Promise<{
@@ -438,7 +422,12 @@ export async function checkCiHosts(input: {
   readonly report?: HostsCheckReport | undefined;
   readonly error?: string | undefined;
 }> {
-  const loaded = loadCiHostsManifest({ overridePath: input.manifestPath });
+  const loaded = loadCiHostsManifest({
+    overridePath: input.manifestPath,
+    marscodeRoot: input.marscodeRoot,
+    sourceRef: input.sourceRef,
+    homeDir: input.deps?.homeDir,
+  });
   if (!loaded.ok || !loaded.manifest) {
     return { ok: false, drift: true, error: loaded.errors.join("; ") };
   }
@@ -460,6 +449,8 @@ export async function checkCiHosts(input: {
       queueRoot: input.queueRoot,
       manifest,
       manifestPath: loaded.path ?? undefined,
+      catalogFingerprint: loaded.catalogFingerprint,
+      catalogMtimeMs: loaded.catalogMtimeMs,
       host,
       fresh: true,
       deps: input.deps,
@@ -482,6 +473,7 @@ export async function checkCiHosts(input: {
       schema: 1,
       at,
       ...(loaded.path ? { manifest: loaded.path } : {}),
+      ...(loaded.catalogFingerprint ? { catalog_fingerprint: loaded.catalogFingerprint } : {}),
       hosts: entries,
       settings: [],
     },

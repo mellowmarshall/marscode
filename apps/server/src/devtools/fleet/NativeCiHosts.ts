@@ -9,6 +9,7 @@ import {
   readCiHostEntries,
   resolveCiHostsPath,
 } from "@t3tools/ship-queue/ciHosts";
+import { toolCatalogFingerprint } from "@t3tools/ship-queue/ciHostsCatalog";
 import { resolveMarscodePrimary } from "@t3tools/ship-queue/ciHostSync";
 import { resolveQueueRoot } from "@t3tools/ship-queue/cli";
 import {
@@ -68,6 +69,7 @@ export class NativeCiHosts {
   private readonly stateFile: string;
   private readonly queueRoot: string;
   private readonly manifestPath: string | undefined;
+  private readonly marscodeRoot: string | null | undefined;
   private readonly hostExecDeps: HostExecDeps | undefined;
   private readonly repoDirs:
     | ReadonlyArray<{ readonly repo?: string | undefined; readonly primary: string }>
@@ -93,6 +95,7 @@ export class NativeCiHosts {
     readonly stateFile?: string | undefined;
     readonly queueRoot?: string | undefined;
     readonly manifestPath?: string | undefined;
+    readonly marscodeRoot?: string | null | undefined;
     readonly hostExecDeps?: HostExecDeps | undefined;
     readonly repoDirs?:
       | ReadonlyArray<{ readonly repo?: string | undefined; readonly primary: string }>
@@ -101,9 +104,22 @@ export class NativeCiHosts {
     this.stateFile = options?.stateFile ?? NodePath.join(defaultT3StateDir(), "hosts-check.json");
     this.queueRoot = options?.queueRoot ?? resolveQueueRoot(process.env);
     this.manifestPath = options?.manifestPath;
+    this.marscodeRoot = options?.marscodeRoot;
     this.hostExecDeps = options?.hostExecDeps;
     this.repoDirs = options?.repoDirs;
     this.loadInitialReport();
+  }
+
+  private resolvedMarscodeRoot(): string | null | undefined {
+    if (this.marscodeRoot !== undefined) return this.marscodeRoot;
+    return process.env.MARSCODE_ROOT?.trim() || undefined;
+  }
+
+  private currentCatalogFingerprint(): string {
+    return toolCatalogFingerprint({
+      marscodeRoot: this.resolvedMarscodeRoot(),
+      homeDir: this.hostExecDeps?.homeDir,
+    });
   }
 
   private loadInitialReport(): void {
@@ -140,12 +156,15 @@ export class NativeCiHosts {
     const stateSig = this.syncStateFileIfChanged();
     const manifestFile = this.manifestPath?.trim() || resolveCiHostsPath();
     const hostsDir = NodePath.dirname(hostOffFilePath(this.queueRoot, "_"));
-    const key = `${stateSig}|${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}`;
+    const catalogFp = this.currentCatalogFingerprint();
+    const key = `${stateSig}|${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}|${catalogFp}`;
     const cached = this.panelCache;
     if (cached && cached.key === key && cached.source === this.report) return cached.report;
     const report = reconcileHostsReport({
       queueRoot: this.queueRoot,
       manifestFile: manifestFile ?? undefined,
+      marscodeRoot: this.resolvedMarscodeRoot(),
+      homeDir: this.hostExecDeps?.homeDir,
       report: this.report,
     });
     this.panelCache = { key, source: this.report, report };
@@ -188,6 +207,7 @@ export class NativeCiHosts {
     const res = await checkCiHosts({
       queueRoot: this.queueRoot,
       manifestPath: this.manifestPath,
+      marscodeRoot: this.resolvedMarscodeRoot(),
       targetHost: targetHost || undefined,
       deps: this.hostExecDeps,
     });
@@ -199,6 +219,9 @@ export class NativeCiHosts {
       schema: 1,
       at: res.report.at,
       ...(res.report.manifest ? { manifest: res.report.manifest } : {}),
+      ...(res.report.catalog_fingerprint
+        ? { catalog_fingerprint: res.report.catalog_fingerprint }
+        : {}),
       hosts: res.report.hosts as unknown as ReadonlyArray<Record<string, unknown>>,
       settings: res.report.settings,
     };
@@ -276,11 +299,15 @@ export class NativeCiHosts {
     this.running = `provision ${targetHost}`;
     onChanged?.();
     try {
-      const explicitMarscodeRoot = process.env.MARSCODE_ROOT?.trim() || undefined;
+      const explicitMarscodeRoot =
+        this.marscodeRoot !== undefined
+          ? (this.marscodeRoot ?? undefined)
+          : process.env.MARSCODE_ROOT?.trim() || undefined;
       const marscodeRoot =
         explicitMarscodeRoot ??
-        resolveMarscodePrimary(process.env, this.hostExecDeps?.homeDir) ??
-        undefined;
+        (this.marscodeRoot === null
+          ? undefined
+          : (resolveMarscodePrimary(process.env, this.hostExecDeps?.homeDir) ?? undefined));
       const provRes = await provisionCiHost({
         queueRoot: this.queueRoot,
         hostName: targetHost,
@@ -309,7 +336,8 @@ export class NativeCiHosts {
     const stateSig = this.syncStateFileIfChanged();
     const manifestFile = this.manifestPath?.trim() || resolveCiHostsPath();
     const hostsDir = NodePath.dirname(hostOffFilePath(this.queueRoot, "_"));
-    const key = `${stateSig}|${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}`;
+    const catalogFp = this.currentCatalogFingerprint();
+    const key = `${stateSig}|${manifestFile ?? ""}|${fileSignature(manifestFile)}|${fileSignature(hostsDir)}|${hostsDirProbeSignature(hostsDir)}|${catalogFp}`;
     const nowMs = Date.now();
     const cached = this.toolDriftCache;
     if (
@@ -320,7 +348,11 @@ export class NativeCiHosts {
     ) {
       return cached.report;
     }
-    const loaded = loadCiHostsManifest({ overridePath: this.manifestPath });
+    const loaded = loadCiHostsManifest({
+      overridePath: this.manifestPath,
+      marscodeRoot: this.resolvedMarscodeRoot(),
+      homeDir: this.hostExecDeps?.homeDir,
+    });
     if (!loaded.ok || !loaded.manifest) {
       this.toolDriftCache = { atMs: nowMs, key, source: this.report, report: null };
       return null;
@@ -377,7 +409,7 @@ export class NativeCiHosts {
     const res = await reconcileToolDrift({
       queueRoot: this.queueRoot,
       manifestPath: this.manifestPath,
-      marscodeRoot: process.env.MARSCODE_ROOT?.trim() || undefined,
+      marscodeRoot: this.resolvedMarscodeRoot(),
       extraRepoDirs: this.repoDirs,
       force: options?.force,
       ...(options?.requestRootApproval ? { requestRootApproval: options.requestRootApproval } : {}),

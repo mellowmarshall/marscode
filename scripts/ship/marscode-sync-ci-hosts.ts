@@ -7,7 +7,8 @@ import type { SyncState, TargetDecision } from "./marscode-sync-plan.ts";
 
 export const CI_HOSTS_TARGET_ID = "ci-hosts";
 
-const CI_HOST_SYNC_TIMEOUT_MS = 10 * 60_000;
+const CI_HOST_SYNC_TIMEOUT_MS = 15 * 60_000;
+const CI_HOST_WAIT_IDLE_MS = 3 * 60_000;
 const CI_HOST_SYNC_MAX_BUFFER = 8 * 1024 * 1024;
 
 const CI_HOST_EXACT_FILES = new Set(["pnpm-lock.yaml", "vite.config.ts", "tsconfig.base.json"]);
@@ -32,6 +33,8 @@ export interface CiHostSyncConfig {
 export interface CiHostPlan {
   readonly host: CiHostSyncConfig;
   readonly decision: TargetDecision;
+  /** True when `infra/ci-host/` changed (or forced/initial) so rolling tool reconciliation runs. */
+  readonly reconcileTools?: boolean | undefined;
 }
 
 export interface CiHostsSyncPlan {
@@ -60,6 +63,12 @@ export function matchesCiHostPayloadSource(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
   if (CI_HOST_EXACT_FILES.has(normalized)) return true;
   return CI_HOST_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+/** Files whose changes require rolling CI host toolchain reconciliation (`--reconcile-tools`). */
+export function matchesCiHostToolchainSource(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  return normalized.startsWith("infra/ci-host/");
 }
 
 /** Extracts persisted per-CI-host synced commit SHAs from `.sync-state.json`. */
@@ -139,18 +148,34 @@ export function planCiHostsSync(input: {
       return { host, decision: { action: "skip", reason: "filtered" } };
     }
     if (input.force) {
-      return { host, decision: { action: "build", reason: "forced", sinceSha: null } };
+      return {
+        host,
+        decision: { action: "build", reason: "forced", sinceSha: null },
+        reconcileTools: true,
+      };
     }
     const lastSha = input.state.ciHosts?.[host.name];
     if (!lastSha) {
-      return { host, decision: { action: "build", reason: "initial", sinceSha: null } };
+      return {
+        host,
+        decision: { action: "build", reason: "initial", sinceSha: null },
+        reconcileTools: true,
+      };
     }
     const changed = input.getChanged(lastSha);
     if (changed === null) {
-      return { host, decision: { action: "build", reason: "initial", sinceSha: lastSha } };
+      return {
+        host,
+        decision: { action: "build", reason: "initial", sinceSha: lastSha },
+        reconcileTools: true,
+      };
     }
     if (changed.some(matchesCiHostPayloadSource)) {
-      return { host, decision: { action: "build", reason: "changed", sinceSha: lastSha } };
+      return {
+        host,
+        decision: { action: "build", reason: "changed", sinceSha: lastSha },
+        reconcileTools: changed.some(matchesCiHostToolchainSource),
+      };
     }
     return { host, decision: { action: "skip", reason: "unchanged" } };
   });
@@ -163,10 +188,10 @@ export function planCiHostsSync(input: {
 export function formatCiHostsDryRunLines(
   planned: ReadonlyArray<CiHostPlan>,
 ): ReadonlyArray<string> {
-  return planned.map(({ host, decision }) => {
+  return planned.map(({ host, decision, reconcileTools }) => {
     const desc =
       decision.action === "build"
-        ? `sync (${decision.reason})`
+        ? `${reconcileTools ? "sync+reconcile-tools" : "sync"} (${decision.reason})`
         : `skip (${decision.reason}${decision.detail ? `: ${decision.detail}` : ""})`;
     return `[dry-run] ci-host ${host.name} (${host.ssh ?? "local"}): ${desc}`;
   });
@@ -196,10 +221,8 @@ function defaultRunSyncCmd(
 }
 
 /**
- * Syncs MarsCode's CI payload (`playbook`, `runlog`, `host-guards`, `infra/ci-host`) to each
- * planned CI host via `ship-queue hosts sync` (with `--reconcile-marscode` for remote hosts;
- * local CLIs and host-guards are already installed directly by `marscode-sync`). Per-host
- * failures warn without aborting remaining hosts or advancing that host's persisted SHA.
+ * Syncs MarsCode payloads to each planned CI host sequentially under per-host maintenance locks.
+ * Uses `--reconcile-tools` (local + remote) when `reconcileTools` is set, else `--reconcile-marscode` on remotes.
  */
 export function runCiHostsSync(input: {
   readonly planned: ReadonlyArray<CiHostPlan>;
@@ -215,7 +238,7 @@ export function runCiHostsSync(input: {
   const run = input.runCmd ?? defaultRunSyncCmd;
   const results: Array<{ readonly host: string; readonly ok: boolean; readonly detail?: string }> =
     [];
-  for (const { host, decision } of input.planned) {
+  for (const { host, decision, reconcileTools } of input.planned) {
     if (decision.action !== "build") continue;
     const args = [
       "hosts",
@@ -225,7 +248,13 @@ export function runCiHostsSync(input: {
       input.primary,
       "--ref",
       input.headSha,
-      ...(host.ssh !== null ? ["--reconcile-marscode"] : []),
+      "--wait-idle-ms",
+      String(CI_HOST_WAIT_IDLE_MS),
+      ...(reconcileTools
+        ? ["--reconcile-tools"]
+        : host.ssh !== null
+          ? ["--reconcile-marscode"]
+          : []),
     ];
     const res = run(input.shipQueueBin, args, {
       cwd: input.primary,

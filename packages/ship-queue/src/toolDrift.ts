@@ -383,6 +383,8 @@ export function evaluateToolDrift(input: {
 export async function checkHostsToolDrift(input: {
   readonly queueRoot: string;
   readonly manifestPath?: string | undefined;
+  readonly marscodeRoot?: string | null | undefined;
+  readonly sourceRef?: string | undefined;
   readonly targetRepo?: string | undefined;
   readonly extraRepoDirs?:
     | ReadonlyArray<{ readonly repo?: string | undefined; readonly primary: string }>
@@ -394,7 +396,12 @@ export async function checkHostsToolDrift(input: {
   readonly report?: ToolDriftReport | undefined;
   readonly error?: string | undefined;
 }> {
-  const loaded = loadCiHostsManifest({ overridePath: input.manifestPath });
+  const loaded = loadCiHostsManifest({
+    overridePath: input.manifestPath,
+    marscodeRoot: input.marscodeRoot,
+    sourceRef: input.sourceRef,
+    homeDir: input.deps?.homeDir,
+  });
   if (!loaded.ok || !loaded.manifest) {
     return { ok: false, error: loaded.errors.join("; ") };
   }
@@ -409,6 +416,8 @@ export async function checkHostsToolDrift(input: {
       queueRoot: input.queueRoot,
       manifest,
       manifestPath: loaded.path ?? undefined,
+      catalogFingerprint: loaded.catalogFingerprint,
+      catalogMtimeMs: loaded.catalogMtimeMs,
       host,
       fresh: input.fresh,
       deps: input.deps,

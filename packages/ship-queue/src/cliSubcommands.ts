@@ -2,10 +2,11 @@
 import * as NodePath from "node:path";
 
 import { hostsCommandManifestOverride, loadCiHostsManifest } from "./ciHosts.ts";
-import { runHostsSyncSubcommand } from "./ciHostSync.ts";
+import { runHostsSyncSubcommand } from "./ciHostSyncCli.ts";
 import { checkCiHosts, setCiHostAvailability, type HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { buildRenovateCustomManagers, extractPinVersions, loadPinsSpec } from "./pins.ts";
+import { refreshChangedPins } from "./pinsRefresh.ts";
 import { collectRepoToolRequirements } from "./repoRequirements.ts";
 import {
   checkHostsToolDrift,
@@ -32,7 +33,7 @@ export interface SubcommandIo {
   readonly cwd: string;
 }
 
-const HOSTS_VALUE_FLAGS = new Set(["--reason", "--repo", "--source", "--ref"]);
+const HOSTS_VALUE_FLAGS = new Set(["--reason", "--repo", "--source", "--ref", "--wait-idle-ms"]);
 
 function hasStandaloneHelpFlag(args: ReadonlyArray<string>): boolean {
   for (let i = 0; i < args.length; i += 1) {
@@ -56,25 +57,44 @@ export async function runHostsSubcommand(
   const [action, ...rest] = args;
   const manifestPath = hostsCommandManifestOverride(io.env);
   const usage =
-    "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode|--exceptions-only]>\n";
+    "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--wait-idle-ms MS] [--reconcile-tools|--reconcile-marscode|--exceptions-only]>\n";
 
   if (!action || action === "--help" || action === "-h" || hasStandaloneHelpFlag(rest)) {
     io.stdout(usage);
     return 0;
   }
 
+  const srcIdx = rest.indexOf("--source");
+  const refIdx = rest.indexOf("--ref");
+  const marscodeRoot =
+    (srcIdx >= 0 ? rest[srcIdx + 1] : undefined) || io.env.MARSCODE_ROOT?.trim() || undefined;
+  const sourceRef =
+    (refIdx >= 0 ? rest[refIdx + 1] : undefined) ||
+    io.env.SHIP_QUEUE_SOURCE_REF?.trim() ||
+    undefined;
+
   // Manifest warnings (e.g. a host-local toolchain that hides the tracked catalog) reach the operator.
-  for (const warning of loadCiHostsManifest({ overridePath: manifestPath }).warnings) {
+  for (const warning of loadCiHostsManifest({
+    overridePath: manifestPath,
+    marscodeRoot,
+    sourceRef,
+    homeDir: hostDeps?.homeDir,
+  }).warnings) {
     io.stderr(`ship-queue hosts: warning: ${warning}\n`);
   }
 
   if (action === "check") {
     const json = rest.includes("--json");
     const includeDrift = rest.includes("--drift");
-    const targetHost = rest.find((a) => a !== "--json" && a !== "--drift");
+    const checkValueIdx = new Set<number>();
+    if (srcIdx >= 0) checkValueIdx.add(srcIdx + 1);
+    if (refIdx >= 0) checkValueIdx.add(refIdx + 1);
+    const targetHost = rest.find((a, idx) => !a.startsWith("--") && !checkValueIdx.has(idx));
     const res = await checkCiHosts({
       queueRoot: root,
       manifestPath,
+      marscodeRoot,
+      sourceRef,
       targetHost,
       deps: hostDeps,
     });
@@ -84,7 +104,12 @@ export async function runHostsSubcommand(
     }
     let driftReport = undefined;
     if (includeDrift) {
-      const loaded = loadCiHostsManifest({ overridePath: manifestPath });
+      const loaded = loadCiHostsManifest({
+        overridePath: manifestPath,
+        marscodeRoot,
+        sourceRef,
+        homeDir: hostDeps?.homeDir,
+      });
       if (loaded.ok && loaded.manifest) {
         const probes = readCachedProbesByHost(root, loaded.manifest);
         const repos = collectRepoToolRequirements({ queueRoot: root });
@@ -123,14 +148,6 @@ export async function runHostsSubcommand(
     const force = rest.includes("--force");
     const repoIdx = rest.indexOf("--repo");
     const targetRepo = repoIdx >= 0 ? rest[repoIdx + 1] : undefined;
-    const srcIdx = rest.indexOf("--source");
-    const refIdx = rest.indexOf("--ref");
-    const marscodeRoot =
-      (srcIdx >= 0 ? rest[srcIdx + 1] : undefined) || io.env.MARSCODE_ROOT?.trim() || undefined;
-    const sourceRef =
-      (refIdx >= 0 ? rest[refIdx + 1] : undefined) ||
-      io.env.SHIP_QUEUE_SOURCE_REF?.trim() ||
-      undefined;
 
     if (reconcile) {
       const rec = await reconcileToolDrift({
@@ -161,6 +178,8 @@ export async function runHostsSubcommand(
     const res = await checkHostsToolDrift({
       queueRoot: root,
       manifestPath,
+      marscodeRoot,
+      sourceRef,
       targetRepo,
       fresh: true,
       deps: hostDeps,
@@ -200,12 +219,14 @@ export async function runHostsSubcommand(
   }
 
   if (action === "provision") {
-    const hostName = rest[0] ?? "";
+    const provValueIdx = new Set<number>();
+    if (srcIdx >= 0) provValueIdx.add(srcIdx + 1);
+    if (refIdx >= 0) provValueIdx.add(refIdx + 1);
+    const hostName = rest.find((a, idx) => !a.startsWith("--") && !provValueIdx.has(idx)) ?? "";
     if (!hostName) {
       io.stderr(usage);
       return 64;
     }
-    const marscodeRoot = io.env.MARSCODE_ROOT?.trim() || undefined;
     if (!marscodeRoot) {
       io.stderr(
         "ship-queue hosts provision: warning: MARSCODE_ROOT is not set, so the payload (installers and bundles) is not synced first\n",
@@ -216,9 +237,10 @@ export async function runHostsSubcommand(
       hostName,
       manifestPath,
       marscodeRoot,
-      sourceRef: io.env.SHIP_QUEUE_SOURCE_REF?.trim() || undefined,
+      sourceRef,
       requestRootApproval: guardProtocolRootDriftApproval,
       onProgress: (line) => io.stdout(`${line}\n`),
+      deps: hostDeps,
     });
     (res.ok ? io.stdout : io.stderr)(`${res.message}\n`);
     return res.ok ? 0 : 1;
@@ -232,17 +254,23 @@ export async function runHostsSubcommand(
   return 64;
 }
 
-export function runPinsSubcommand(args: ReadonlyArray<string>, io: SubcommandIo): number {
+export async function runPinsSubcommand(
+  args: ReadonlyArray<string>,
+  io: SubcommandIo,
+): Promise<number> {
   const [action, ...rest] = args;
   const specIdx = rest.indexOf("--spec");
   const rootIdx = rest.indexOf("--root");
+  const baseIdx = rest.indexOf("--base");
   const rootDir = (rootIdx >= 0 ? rest[rootIdx + 1] : undefined) || io.cwd;
   const specPath =
     (specIdx >= 0 ? rest[specIdx + 1] : undefined) ||
     NodePath.join(rootDir, "infra", "ci-host", "sq_pins.json");
 
   if (!action || action === "--help" || action === "-h") {
-    io.stdout("ship-queue pins <extract|managers> [--spec PATH] [--root DIR]\n");
+    io.stdout(
+      "ship-queue pins <extract|managers|refresh [--changed | NAME...] [--base REF]> [--spec PATH] [--root DIR]\n",
+    );
     return 0;
   }
 
@@ -256,6 +284,26 @@ export function runPinsSubcommand(args: ReadonlyArray<string>, io: SubcommandIo)
       for (const row of extractPinVersions(spec, rootDir)) {
         io.stdout(`${row.name}\t${row.file}\t${row.depName}\t${row.currentValue}\n`);
       }
+      return 0;
+    }
+    if (action === "refresh") {
+      const valueIdx = new Set<number>();
+      if (specIdx >= 0) valueIdx.add(specIdx + 1);
+      if (rootIdx >= 0) valueIdx.add(rootIdx + 1);
+      if (baseIdx >= 0) valueIdx.add(baseIdx + 1);
+      const changedOnly = rest.includes("--changed");
+      const names = rest.filter((a, i) => !a.startsWith("--") && !valueIdx.has(i));
+      const base = (baseIdx >= 0 ? rest[baseIdx + 1] : undefined) || "HEAD";
+      const results = await refreshChangedPins({
+        root: rootDir,
+        base,
+        specPath,
+        spec,
+        ...(!changedOnly && names.length > 0 ? { names: new Set(names) } : {}),
+        vendor: { env: io.env },
+        log: (line) => io.stdout(`${line}\n`),
+      });
+      if (results.length === 0) io.stdout("no pins changed\n");
       return 0;
     }
     io.stderr(`ship-queue pins: unknown subcommand '${action}'\n`);

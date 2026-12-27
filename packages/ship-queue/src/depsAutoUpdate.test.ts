@@ -101,7 +101,7 @@ afterEach(() => {
 });
 
 describe("runDepPatchExport release-age and path enforcement", () => {
-  it("exports mature >=7-day updates and refuses <7-day or undated updates, including vulnerability alerts", () => {
+  it("exports mature >=7-day updates and refuses <7-day or undated updates, including vulnerability alerts", async () => {
     const root = mkTemp("sq-export-age-");
     const repo = NodePath.join(root, "repo");
     NodeFS.mkdirSync(repo, { recursive: true });
@@ -123,7 +123,7 @@ describe("runDepPatchExport release-age and path enforcement", () => {
 
     // <7 days non-vulnerability update is refused even if Renovate emitted it.
     const youngDir = NodePath.join(root, "out-young");
-    expect(() =>
+    await expect(
       runDepPatchExport(
         repo,
         writeData(youngDir, [
@@ -138,11 +138,11 @@ describe("runDepPatchExport release-age and path enforcement", () => {
         ]),
         nowMs,
       ),
-    ).toThrow(/younger than 7 days/);
+    ).rejects.toThrow(/younger than 7 days/);
 
     // Undated non-vulnerability update is refused.
     const undatedDir = NodePath.join(root, "out-undated");
-    expect(() =>
+    await expect(
       runDepPatchExport(
         repo,
         writeData(undatedDir, [
@@ -156,11 +156,11 @@ describe("runDepPatchExport release-age and path enforcement", () => {
         ]),
         nowMs,
       ),
-    ).toThrow(/undated dependency update/);
+    ).rejects.toThrow(/undated dependency update/);
 
     // <7-day vulnerability fix is also refused until it passes the 7-day release soak.
     const youngVulnDir = NodePath.join(root, "out-vuln-young");
-    expect(() =>
+    await expect(
       runDepPatchExport(
         repo,
         writeData(youngVulnDir, [
@@ -176,11 +176,11 @@ describe("runDepPatchExport release-age and path enforcement", () => {
         ]),
         nowMs,
       ),
-    ).toThrow(/younger than 7 days/);
+    ).rejects.toThrow(/younger than 7 days/);
 
     // Mature >=7-day vulnerability fix succeeds.
     const matureVulnDir = NodePath.join(root, "out-vuln-mature");
-    const vulnReceipt = runDepPatchExport(
+    const vulnReceipt = await runDepPatchExport(
       repo,
       writeData(matureVulnDir, [
         {
@@ -199,7 +199,7 @@ describe("runDepPatchExport release-age and path enforcement", () => {
 
     // Mature >=7-day update succeeds and writes changes.patch + complete.json.
     const matureDir = NodePath.join(root, "out-mature");
-    const receipt = runDepPatchExport(
+    const receipt = await runDepPatchExport(
       repo,
       writeData(matureDir, [
         {

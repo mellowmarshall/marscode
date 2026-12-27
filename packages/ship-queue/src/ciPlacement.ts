@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import {
   expandDataRoot,
   loadCiHostsManifest,
+  normalizeArch,
   readCiHostEntries,
   type CiHostEntry,
 } from "./ciHosts.ts";
@@ -22,7 +23,15 @@ import {
   type CiWorkerBudget,
 } from "./ciWorkerBudget.ts";
 import type { ShipDeclaration } from "./declaration.ts";
-import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
+import { isHostUnderMaintenance } from "./hostMaintenanceLock.ts";
+import {
+  execOnHost,
+  hostProbeFilePath,
+  isHostOff,
+  probeCiHost,
+  readProbeFile,
+  type HostExecDeps,
+} from "./hostProbe.ts";
 
 export type CiPlacement =
   | {
@@ -133,7 +142,10 @@ export function manifestCiPlacer(options: {
   readonly hostWeights?: ReadonlyMap<string, number> | undefined;
 }): CiPlacer {
   return async ({ decl, services, activeLeases, excludeHosts }) => {
-    const loaded = loadCiHostsManifest({ overridePath: options.manifestPath });
+    const loaded = loadCiHostsManifest({
+      overridePath: options.manifestPath,
+      homeDir: options.deps?.homeDir,
+    });
     const fallbackRoot = process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "";
     if (!loaded.ok || !loaded.manifest) {
       return {
@@ -150,12 +162,29 @@ export function manifestCiPlacer(options: {
       decl.ciLocalOnly ? manifest.hosts.filter((h) => h.ssh === null) : manifest.hosts
     ).filter((h) => !excluded?.has(h.name));
     const probesByHost: Record<string, Readonly<Record<string, string>> | null> = {};
+    const maintHosts: string[] = [];
+    const allowedArches = new Set((decl.ciArch ?? []).map(normalizeArch));
     await Promise.all(
       hosts.map(async (host) => {
+        const off = isHostOff(options.queueRoot, host.name);
+        const maint = !off && isHostUnderMaintenance(options.queueRoot, host.name);
+        if (off || maint) {
+          const cached = readProbeFile(hostProbeFilePath(options.queueRoot, host.name));
+          probesByHost[host.name] = cached;
+          if (maint) {
+            const arch = normalizeArch(cached?.__arch ?? "");
+            if (allowedArches.size === 0 || !arch || allowedArches.has(arch)) {
+              maintHosts.push(host.name);
+            }
+          }
+          return;
+        }
         probesByHost[host.name] = await probeCiHost({
           queueRoot: options.queueRoot,
           manifest,
           manifestPath: loaded.path ?? undefined,
+          catalogFingerprint: loaded.catalogFingerprint,
+          catalogMtimeMs: loaded.catalogMtimeMs,
           host,
           deps: options.deps,
         }).catch(() => null);
@@ -163,9 +192,18 @@ export function manifestCiPlacer(options: {
     );
     const requiredTools = serviceToolSpecs(decl.ciTools, services ?? decl.ciServices);
     // Exact pins are validated against the full manifest on initial placement; skip during failover
-    // so excluding an unreachable host does not falsely fail the job.
+    // so excluding an unreachable host does not falsely fail the job. Wait instead of failing while
+    // any compatible host is actively upgrading under maintenance.
     const pins = excluded ? [] : unmatchedExactPins(requiredTools, manifest, probesByHost);
-    if (pins.length > 0) return { kind: "fail", reason: pins.join("; ") };
+    if (pins.length > 0) {
+      if (maintHosts.length > 0) {
+        return {
+          kind: "wait",
+          reason: `ci_hosts_maintenance hosts=${maintHosts.toSorted().join(",")}`,
+        };
+      }
+      return { kind: "fail", reason: pins.join("; ") };
+    }
     const telemetry = options.telemetry ?? (await sampleHostTelemetry(hosts, options.deps));
     const hostWeights =
       options.hostWeights ??

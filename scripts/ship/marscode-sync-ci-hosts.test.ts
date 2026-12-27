@@ -10,6 +10,7 @@ import {
   formatCiHostsDryRunLines,
   loadCiHostsForSync,
   matchesCiHostPayloadSource,
+  matchesCiHostToolchainSource,
   parseCiHostsConfig,
   planCiHostsSync,
   runCiHostsSync,
@@ -54,6 +55,7 @@ describe("marscode-sync-ci-hosts", () => {
         {
           host: { name: "local", ssh: null },
           decision: { action: "build", reason: "initial", sinceSha: null },
+          reconcileTools: true,
         },
         {
           host: { name: "worker-a", ssh: "worker-a-ssh" },
@@ -61,18 +63,21 @@ describe("marscode-sync-ci-hosts", () => {
         },
       ]),
     ).toEqual([
-      "[dry-run] ci-host local (local): sync (initial)",
+      "[dry-run] ci-host local (local): sync+reconcile-tools (initial)",
       "[dry-run] ci-host worker-a (worker-a-ssh): skip (unchanged)",
     ]);
   });
 
-  it("diff-gates CI host sync on playbook, runlog, host-guards, and infra/ci-host paths", () => {
+  it("diff-gates CI host sync on playbook, runlog, host-guards, and infra/ci-host paths, reconciling tools on infra/ci-host changes", () => {
     expect(matchesCiHostPayloadSource("packages/playbook/src/checks.ts")).toBe(true);
     expect(matchesCiHostPayloadSource("packages/runlog/src/cli.ts")).toBe(true);
     expect(matchesCiHostPayloadSource("packages/host-guards/src/hook.ts")).toBe(true);
     expect(matchesCiHostPayloadSource("infra/ci-host/ci-marscode-cli.sh")).toBe(true);
     expect(matchesCiHostPayloadSource("apps/marketing/index.html")).toBe(false);
     expect(matchesCiHostPayloadSource("apps/web/src/App.tsx")).toBe(false);
+    expect(matchesCiHostToolchainSource("infra/ci-host/ci-hosts.json")).toBe(true);
+    expect(matchesCiHostToolchainSource("infra/ci-host/ci-fleet-tools.sh")).toBe(true);
+    expect(matchesCiHostToolchainSource("packages/playbook/src/checks.ts")).toBe(false);
 
     const hosts = [
       { name: "worker-a", ssh: "worker-a-ssh" },
@@ -86,11 +91,49 @@ describe("marscode-sync-ci-hosts", () => {
       force: false,
       getChanged: () => ["apps/web/src/App.tsx"],
     });
-    expect(plan.hosts.map((h) => [h.host.name, h.decision.action, h.decision.reason])).toEqual([
-      ["worker-a", "skip", "unchanged"],
-      ["worker-b", "build", "initial"],
+    expect(
+      plan.hosts.map((h) => [h.host.name, h.decision.action, h.decision.reason, h.reconcileTools]),
+    ).toEqual([
+      ["worker-a", "skip", "unchanged", undefined],
+      ["worker-b", "build", "initial", true],
     ]);
     expect(plan.anyHostToSync).toBe(true);
+
+    const toolPlan = planCiHostsSync({
+      state: { ...emptySyncState(), ciHosts: { local: "sha-1", "worker-a": "sha-1" } },
+      hosts: [
+        { name: "local", ssh: null },
+        { name: "worker-a", ssh: "worker-a-ssh" },
+      ],
+      only: null,
+      skipCiHosts: false,
+      force: false,
+      getChanged: () => ["infra/ci-host/ci-hosts.json"],
+    });
+    expect(toolPlan.hosts.every((h) => h.decision.action === "build" && h.reconcileTools)).toBe(
+      true,
+    );
+    const seenArgs: Array<ReadonlyArray<string>> = [];
+    runCiHostsSync({
+      planned: toolPlan.hosts,
+      shipQueueBin: "/bin/ship-queue",
+      primary: "/repo",
+      headSha: "abcdef1234567890",
+      env: {},
+      log: () => {},
+      warn: () => {},
+      onHostSynced: () => {},
+      runCmd: (_cmd, args) => {
+        seenArgs.push(args);
+        return { status: 0, stdout: "ok", stderr: "" };
+      },
+    });
+    expect(seenArgs).toHaveLength(2);
+    for (const args of seenArgs) {
+      expect(args).toContain("--reconcile-tools");
+      expect(args).toContain("--wait-idle-ms");
+      expect(args).not.toContain("--reconcile-marscode");
+    }
   });
 
   it("integrates with planSync and parseSyncState round-trip", () => {

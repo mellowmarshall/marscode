@@ -384,6 +384,7 @@ export interface ShipQueueDeps {
   readonly ensureRemoteHostCurrent?:
     | ((input: {
         readonly host: CiHostEntry & { readonly ssh: string };
+        readonly jobId?: string | undefined;
         readonly log: (text: string) => void;
       }) => Promise<void>)
     | undefined;

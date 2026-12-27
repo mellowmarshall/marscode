@@ -4,6 +4,26 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { CiHostsManifest } from "./ciHosts.ts";
+import type { HostToolDrift, ToolDriftReport } from "./toolDrift.ts";
+
+/** Orders drifted hosts with stranded/zero-satisfying repos first, then most affected repos. */
+export function prioritizeDriftedHosts(report: ToolDriftReport): ReadonlyArray<HostToolDrift> {
+  const urgentHosts = new Set<string>();
+  for (const repo of report.repos) {
+    if (repo.strandedOnSingleHost || repo.zeroSatisfyingHosts) {
+      for (const h of repo.driftedSameArchHosts) urgentHosts.add(h);
+    }
+  }
+  return [...report.hosts].toSorted((a, b) => {
+    const aUrgent = urgentHosts.has(a.host) ? 0 : 1;
+    const bUrgent = urgentHosts.has(b.host) ? 0 : 1;
+    if (aUrgent !== bUrgent) return aUrgent - bUrgent;
+    if (b.affectedRepos.length !== a.affectedRepos.length) {
+      return b.affectedRepos.length - a.affectedRepos.length;
+    }
+    return a.host.localeCompare(b.host);
+  });
+}
 
 export interface HostReconcileState {
   readonly lastAttemptAtMs: number;

@@ -352,7 +352,10 @@ export function buildPinPackageRules(pins: PinsSpec): ReadonlyArray<Record<strin
     const match = { matchFileNames: [pin.file], matchDepNames: [pin.depName] };
     if (pin.allowedVersions) rules.push({ ...match, allowedVersions: pin.allowedVersions });
     if (pin.monthEnd && !pin.allowedVersions) {
-      rules.push({ ...match, allowedVersions: "/^\\d{4}-\\d{2}-(28|29|30|31)-/" });
+      rules.push({
+        ...match,
+        allowedVersions: "/^\\d{4}-((01|03|05|07|08|10|12)-31|(04|06|09|11)-30|02-(28|29))-/",
+      });
     }
     if (!pin.major) {
       rules.push({ ...match, separateMinorPatch: true });
