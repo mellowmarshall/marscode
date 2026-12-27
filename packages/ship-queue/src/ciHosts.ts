@@ -62,6 +62,7 @@ const OS_NAMES = new Set(["linux", "darwin"]);
 const ARCH_ALIASES: Readonly<Record<string, string>> = {
   arm64: "aarch64",
   amd64: "x86_64",
+  x64: "x86_64",
 };
 
 const isValidIpcFactor = (v: unknown): v is number =>
