@@ -28,7 +28,6 @@ import type {
 } from "../persistence/GuardGrants.ts";
 import type { PersistedRequestStatus } from "./GuardApprovalStateFile.ts";
 import type { DeployEnvTargetMap } from "./GuardDeployTargets.ts";
-import type { PendingDecision } from "./GuardRequestResolver.ts";
 import type { PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import type { PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
 import type { QueueWorkerTrust } from "./GuardQueueWorker.ts";
@@ -121,10 +120,6 @@ export interface PendingEntry {
   readonly taskUpgradeScopeDir?: string | undefined;
   /** Server-resolved Fly app allowlists by environment for deploy approval grants. */
   readonly deployFleetTargets?: DeployEnvTargetMap | undefined;
-  /** Optional in-process waiter callbacks for server-initiated owner approval requests. */
-  readonly waiters?:
-    | Set<(decision: PendingDecision, payload: Record<string, unknown>, reason: string) => void>
-    | undefined;
   settled: boolean;
 }
 

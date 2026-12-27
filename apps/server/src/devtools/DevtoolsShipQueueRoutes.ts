@@ -9,8 +9,6 @@ import * as Option from "effect/Option";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettingsSvc from "../serverSettings.ts";
 import { jsonResponse } from "./DevtoolsHttpContext.ts";
-import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
-import { makeBrokerRootDriftApproval } from "./GuardSystemApproval.ts";
 import { cancelShipQueueJob, getShipQueueStatus } from "./ShipQueueEventStream.ts";
 
 export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(function* (input: {
@@ -39,7 +37,7 @@ export const handleShipQueueRoute = Effect.fn("DevtoolsShipQueueRoutes.handle")(
  */
 export const registerShipQueueDepsScheduler = Effect.fn(
   "DevtoolsShipQueueRoutes.registerScheduler",
-)(function* (queueRootOverride?: string, broker?: GuardGrantBroker) {
+)(function* (queueRootOverride?: string) {
   const schedulerOpt = yield* Effect.serviceOption(Scheduler.Scheduler);
   if (Option.isNone(schedulerOpt)) {
     yield* Effect.logWarning(
@@ -78,8 +76,6 @@ export const registerShipQueueDepsScheduler = Effect.fn(
             reconcileDueToolDrift({
               queueRoot,
               marscodeRoot,
-              source: "tool-drift-scheduler",
-              ...(broker ? { requestRootApproval: makeBrokerRootDriftApproval(broker) } : {}),
             }),
           ).pipe(Effect.asVoid)
         : Effect.void,

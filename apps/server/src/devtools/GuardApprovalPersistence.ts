@@ -10,13 +10,7 @@ const EXPIRED_ERROR = "override request timed out waiting for owner";
 
 function isPersistable(entry: PendingEntry): boolean {
   const req = entry.request;
-  return (
-    !entry.settled &&
-    Boolean(req.jobId) &&
-    Boolean(req.threadId) &&
-    !req.deploy &&
-    (entry.waiters?.size ?? 0) === 0
-  );
+  return !entry.settled && Boolean(req.jobId) && Boolean(req.threadId) && !req.deploy;
 }
 
 function toPersisted(entry: PendingEntry): PersistedPendingRequest {

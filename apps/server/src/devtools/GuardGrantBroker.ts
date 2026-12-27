@@ -51,10 +51,6 @@ import {
   type PendingDecision,
 } from "./GuardRequestResolver.ts";
 import {
-  requestSystemOwnerApproval as enqueueSystemApproval,
-  type SystemOwnerApprovalInput,
-} from "./GuardSystemApproval.ts";
-import {
   bindGuardUnixServer,
   defaultGuardSocketPath,
   ensurePrivateParentDir,
@@ -354,22 +350,6 @@ export class GuardGrantBroker {
     if (this.closed || this.subscribers.size === 0) return;
     const grants = await this.store.listActiveGrants();
     this.emit({ type: "grants_changed", grants });
-  }
-
-  requestSystemOwnerApproval(input: SystemOwnerApprovalInput) {
-    return enqueueSystemApproval(
-      {
-        pending: this.pending,
-        store: this.store,
-        maxPending: this.maxPending,
-        isClosed: () => this.closed,
-        isListening: () => this.listening,
-        getDefaultRequestTimeoutMs: () => this.defaultRequestTimeoutMs,
-        emit: (e) => this.emit(e),
-        finishPending: (entry, dec, payload, r) => this.finishPending(entry, dec, payload, r),
-      },
-      input,
-    );
   }
 
   recordOwnerDecisionAudit(input: {

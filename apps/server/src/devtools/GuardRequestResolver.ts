@@ -269,11 +269,7 @@ export function resolveGuardRequest(
   }
 
   const isOsvWaiver = Boolean(req.osvAdvisories && req.osvAdvisories.length > 0);
-  if (
-    entry.storeGrant ||
-    isOsvWaiver ||
-    (entry.sockets.size === 0 && (entry.waiters?.size ?? 0) === 0)
-  ) {
+  if (entry.storeGrant || isOsvWaiver || entry.sockets.size === 0) {
     if (!req.threadId) {
       ctx.finishPending(entry, "denied", {
         ok: false,
@@ -356,7 +352,7 @@ export function resolveGuardRequest(
   return { found: true, grantId, scope: "once" };
 }
 
-/** Notifies every waiting socket, in-process waiter, subscriber, and idle thread for a settled entry. */
+/** Notifies every waiting socket, subscriber, and idle thread for a settled entry. */
 export function flushPendingEntry(
   entry: PendingEntry,
   decision: PendingDecision,
@@ -367,13 +363,9 @@ export function flushPendingEntry(
     readonly notifyThread?: ((notice: GuardThreadNotice) => void) | undefined;
   },
 ): void {
-  const nobodyWaiting = entry.sockets.size === 0 && (entry.waiters?.size ?? 0) === 0;
+  const nobodyWaiting = entry.sockets.size === 0;
   for (const sock of entry.sockets) writeAndCloseSocket(sock, payload);
   entry.sockets.clear();
-  if (entry.waiters) {
-    for (const waiter of entry.waiters) waiter(decision, payload, reason);
-    entry.waiters.clear();
-  }
   deps.emit({ type: "pending_resolved", requestId: entry.request.requestId, decision });
   const threadId = entry.request.threadId;
   if (nobodyWaiting && threadId && decision !== "disconnected" && deps.notifyThread) {
