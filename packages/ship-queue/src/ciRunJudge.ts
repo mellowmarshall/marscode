@@ -50,14 +50,12 @@ function resolvedJudgeParallel(
   declared: number | "auto",
   effectiveWorkers: number | undefined,
 ): number {
-  const hostWorkers =
-    typeof effectiveWorkers === "number" &&
+  if (declared !== "auto") return declared;
+  return typeof effectiveWorkers === "number" &&
     Number.isInteger(effectiveWorkers) &&
     effectiveWorkers >= 1
-      ? effectiveWorkers
-      : undefined;
-  if (declared === "auto") return hostWorkers ?? 2;
-  return hostWorkers !== undefined ? Math.min(declared, hostWorkers) : declared;
+    ? effectiveWorkers
+    : 2;
 }
 
 function ownCiBlock(worktree: string): OwnCiBlock {

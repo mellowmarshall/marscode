@@ -185,14 +185,18 @@ describe("ciRunIsJudged", () => {
     });
     expect(vAuto.ok).toBe(true);
 
-    // Numeric ci.parallel=8 judged on a loaded host with effectiveWorkers=2 uses 2 workers, not 8.
-    const clampedRepo = makeRepo({
+    // Explicit numeric ci.parallel=8 keeps its declared invariant untouched even when
+    // effectiveWorkers is lower; repos opt into adaptive judging by declaring ci.parallel: "auto".
+    const numericEightRepo = makeRepo({
       selection: '{"suites": ["a", "b", "c", "d"], "full": false, "reason": "by path"}',
       playbook: JSON.stringify({ ci: { parallel: 8, always: [], select: "bash select.sh" } }),
     });
-    // Four 20s suites run cleanly in 2 waves of 2 (wall 45s with 5s overhead -> saved 35s).
-    // Against 8 workers, ideal=20s, could=60s, saved=35s >= 30s; push overhead so wall=52s (saved=28s):
-    // fails against 8 workers (28 < 30), passes against 2 workers (ideal=40s, could=40s, saved=28 >= 20).
+    const autoFourRepo = makeRepo({
+      selection: '{"suites": ["a", "b", "c", "d"], "full": false, "reason": "by path"}',
+      playbook: JSON.stringify({ ci: { parallel: "auto", always: [], select: "bash select.sh" } }),
+    });
+    // Four 20s suites in 2 waves of 2 (wall 52s -> saved 28s): fails against 8 workers (28 < 30),
+    // passes under ci.parallel: "auto" when effectiveWorkers=2 (ideal=40s, could=40s, saved=28 >= 20).
     const twoWaveOut = [
       '  +    0.010 | ci-select: {"suites": ["a", "b", "c", "d"], "full": false, "reason": "by path"}',
       "  +    0.020 | ci-suite: begin a pid=11 by=runlog",
@@ -204,31 +208,32 @@ describe("ciRunIsJudged", () => {
       "  +   52.020 | ci-suite: end c pass pid=13 cpu=5.0 by=runlog",
       "  +   52.020 | ci-suite: end d pass pid=14 cpu=5.0 by=runlog",
     ].join("\n");
-    const unClamped = await judgeCiRun({
+    const strictNumeric = await judgeCiRun({
       run,
       runId: "1003",
-      worktree: clampedRepo.dir,
-      base: clampedRepo.adopted,
-      output: twoWaveOut,
-    });
-    expect(unClamped.ok).toBe(false);
-    expect(unClamped.ok ? "" : unClamped.reason).toBe("ci_serial");
-    const clamped = await judgeCiRun({
-      run,
-      runId: "1003",
-      worktree: clampedRepo.dir,
-      base: clampedRepo.adopted,
+      worktree: numericEightRepo.dir,
+      base: numericEightRepo.adopted,
       output: twoWaveOut,
       effectiveWorkers: 2,
     });
-    expect(clamped.ok).toBe(true);
+    expect(strictNumeric.ok).toBe(false);
+    expect(strictNumeric.ok ? "" : strictNumeric.reason).toBe("ci_serial");
+    const autoLoaded = await judgeCiRun({
+      run,
+      runId: "1003",
+      worktree: autoFourRepo.dir,
+      base: autoFourRepo.adopted,
+      output: twoWaveOut,
+      effectiveWorkers: 2,
+    });
+    expect(autoLoaded.ok).toBe(true);
 
-    // 1-core hosts (effectiveWorkers: 1) are honored rather than falling back to 2 or declared parallel.
+    // 1-core hosts (effectiveWorkers: 1) are honored under ci.parallel: "auto" without weakening
+    // explicit numeric ci.parallel declarations.
     const autoAbRepo = makeRepo({
       selection: AB,
       playbook: JSON.stringify({ ci: { parallel: "auto", always: [], select: "bash select.sh" } }),
     });
-    const numericAbRepo = makeRepo({ selection: AB });
     const serialTwoOut = [
       `  +    0.010 | ci-select: ${AB}`,
       "  +    0.020 | ci-suite: begin a pid=21 by=runlog",
@@ -245,15 +250,6 @@ describe("ciRunIsJudged", () => {
       effectiveWorkers: 1,
     });
     expect(oneCoreAuto.ok).toBe(true);
-    const oneCoreNumeric = await judgeCiRun({
-      run,
-      runId: "1005",
-      worktree: numericAbRepo.dir,
-      base: numericAbRepo.adopted,
-      output: serialTwoOut,
-      effectiveWorkers: 1,
-    });
-    expect(oneCoreNumeric.ok).toBe(true);
   });
 });
 
