@@ -6,11 +6,19 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
 
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
 import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
+import {
+  fetchRemoteShipQueueLog,
+  isRemoteShipQueueConfigured,
+} from "../../peer/PeerShipQueueSpokeClient.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as KnownWorkspaces from "../../workspace/KnownWorkspaces.ts";
 import { findBranchRestoreSource } from "../../workspace/restoreMissingWorktree.ts";
 import type { CommandExecutionTurnItem } from "./BackgroundTaskLifecycle.ts";
@@ -105,6 +113,43 @@ export const buildJobRegistryLayerOptions = Effect.gen(function* () {
   const threadMgmt = yield* ThreadManagementService.ThreadManagementService;
   const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
   const platform = yield* HostProcess.Platform;
+  const linksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const settingsOpt = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const envOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const httpOpt = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const remoteShipDetail =
+    Option.isSome(linksOpt) &&
+    Option.isSome(settingsOpt) &&
+    Option.isSome(envOpt) &&
+    Option.isSome(httpOpt)
+      ? {
+          isRemoteConfigured: () =>
+            runPromise(
+              isRemoteShipQueueConfigured({
+                settings: settingsOpt.value,
+                environment: envOpt.value,
+              }),
+            ),
+          fetchDetail: (jobId: string, includeLive: boolean, signal?: AbortSignal) =>
+            runPromise(
+              fetchRemoteShipQueueLog({
+                jobId,
+                includeLive,
+                links: linksOpt.value,
+                settings: settingsOpt.value,
+                environment: envOpt.value,
+                httpClient: httpOpt.value,
+              }).pipe(
+                Effect.orElseSucceed(() => ({
+                  mode: "remote" as const,
+                  logState: "unreadable" as const,
+                  logTail: [] as ReadonlyArray<string>,
+                })),
+              ),
+              signal ? { signal } : undefined,
+            ),
+        }
+      : undefined;
 
   const isWorkspaceAllowed = (realPath: string) =>
     runPromise(knownWorkspaces.contains(realPath).pipe(Effect.orElseSucceed(() => false)));
@@ -155,6 +200,7 @@ export const buildJobRegistryLayerOptions = Effect.gen(function* () {
 
   const options: JobRegistryOptions = {
     enableShipBridge: true,
+    ...(remoteShipDetail ? { remoteShipDetail } : {}),
     cernoBridge: { platform, isWorkspaceAllowed },
     shipWorktreeDetacher,
     backgroundBridge,

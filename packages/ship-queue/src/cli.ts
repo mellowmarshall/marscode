@@ -155,12 +155,17 @@ function stageOf(logText: string): string {
 export function watcherBlock(
   id: string,
   bound: boolean,
-  options?: { readonly remote?: boolean | undefined },
+  options?: {
+    readonly remote?: boolean | undefined;
+    readonly boundRemote?: boolean | undefined;
+  },
 ): string {
   const heading = options?.remote
-    ? bound
-      ? "This job was forwarded to a remote controller (thread notices are not delivered back here yet); follow it with:"
-      : "This job was forwarded to a remote controller without a verified thread (thread notices are not delivered back here yet). Arm the watcher now, before anything else: the job does not start without one."
+    ? bound && options.boundRemote
+      ? "The job is bound to your thread on the controller, so it runs without a watch: T3 tells your thread when the owner decides, when it is CHALLENGED, and when the job ends. To follow it anyway:"
+      : bound
+        ? "This job was forwarded to a remote controller (thread notices are not delivered back here yet); follow it with:"
+        : "This job was forwarded to a remote controller without a verified thread. Arm the watcher now, before anything else: the job does not start without one."
     : bound
       ? "The job is bound to your thread, so it runs without a watch: T3 tells your thread when the owner decides, when it is CHALLENGED, and when the job ends. To follow it anyway:"
       : "Arm the watcher now, before anything else: the job does not start without one.";

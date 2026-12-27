@@ -15,15 +15,18 @@ import * as RuntimeRequestService from "../orchestration-v2/RuntimeRequestServic
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerRuntimeStartup from "../serverRuntimeStartup.ts";
 import type { GuardGrantBroker } from "./GuardGrantBroker.ts";
+import { isRemoteOwnedJob } from "./GuardGrantBrokerService.ts";
 import {
   dismissEndedShipQueueGuards,
   respondToGuardApproval,
   watchShipQueueJobsDir,
+  type ServerApprovalActionError,
   type TrackedGuardApproval,
 } from "./ServerApprovalGuardDecision.ts";
 import {
   guardNativeRequestId,
   parseGuardNativeRequestId,
+  parseRemoteGuardNativeRequestId,
   presentGuardRequest,
   type NativeApprovalSpec,
 } from "./ServerApprovalPresentation.ts";
@@ -32,7 +35,10 @@ import {
   SYSTEM_APPROVALS_THREAD_ID,
 } from "./ServerApprovalThreadTarget.ts";
 import { makeShipQueueJobEndNotices } from "./ShipQueueJobEndNotice.ts";
-import { makeShipQueueThreadHolds } from "./ShipQueueThreadHoldSync.ts";
+import {
+  makeShipQueueThreadHolds,
+  type ShipQueueHoldCoordinator,
+} from "./ShipQueueThreadHoldSync.ts";
 
 const LEGACY_DEP_REQUEST_PREFIX = `${SERVER_APPROVAL_REQUEST_ID_PREFIX}dep:`;
 const MAX_STALE_CARD_SKIPS = 8;
@@ -44,6 +50,12 @@ export interface ServerApprovalBridgeHandle {
 export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")(function* (input: {
   readonly broker: GuardGrantBroker;
   readonly shipQueueRootOverride?: string | undefined;
+  readonly remoteGuardResponder?:
+    | ((
+        input: RuntimeRequestService.ServerApprovalRespondInput,
+      ) => Effect.Effect<void, ServerApprovalActionError>)
+    | undefined;
+  readonly holdCoordinator?: ShipQueueHoldCoordinator | undefined;
 }): Effect.fn.Return<ServerApprovalBridgeHandle | undefined, never, Scope.Scope> {
   const threadsOpt = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
   const runtimeRequestsOpt = yield* Effect.serviceOption(
@@ -165,10 +177,12 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
       .pipe(Effect.ignore);
   });
 
+  const queueRoot = input.shipQueueRootOverride ?? resolveQueueRoot(process.env);
   const openGuardApproval = Effect.fn("ServerApprovalBridge.openGuard")(function* (
     request: PendingGuardRequest,
   ) {
     yield* awaitStartupReady;
+    if (isRemoteOwnedJob(input.broker, queueRoot, request.jobId)) return;
     if (trackedGuards.has(request.requestId) || openingGuards.has(request.requestId)) return;
     openingGuards.add(request.requestId);
     try {
@@ -248,10 +262,14 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
     },
   );
 
-  const queueRoot = input.shipQueueRootOverride ?? resolveQueueRoot(process.env);
   const jobEndNotices = makeShipQueueJobEndNotices({ queueRoot, threads });
   const threadHolds = Option.isSome(projectionsOpt)
-    ? makeShipQueueThreadHolds({ queueRoot, threads, findThread: projectionsOpt.value.findThread })
+    ? makeShipQueueThreadHolds({
+        queueRoot,
+        threads,
+        findThread: projectionsOpt.value.findThread,
+        holdCoordinator: input.holdCoordinator,
+      })
     : undefined;
   const jobEndLock = yield* Semaphore.make(1);
   let legacyDepsDismissed = false;
@@ -287,6 +305,7 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
             }
           }
           for (const liveReq of pendingById.values()) {
+            if (isRemoteOwnedJob(input.broker, queueRoot, liveReq.jobId)) continue;
             if (!trackedGuards.has(liveReq.requestId) && !openingGuards.has(liveReq.requestId)) {
               yield* openGuardApproval(liveReq);
             }
@@ -343,6 +362,21 @@ export const startServerApprovalBridge = Effect.fn("ServerApprovalBridge.start")
           }),
         ).pipe(Effect.ignore),
       });
+    }
+    if (parseRemoteGuardNativeRequestId(respondInput.requestId) !== null) {
+      if (input.remoteGuardResponder) {
+        return yield* input.remoteGuardResponder(respondInput);
+      }
+      yield* threads
+        .dispatch({
+          type: "server_approval.close",
+          commandId: yield* nextCommandId("expire-unhandled-remote-guard"),
+          threadId: respondInput.threadId,
+          requestId: respondInput.requestId,
+          status: "expired",
+        })
+        .pipe(Effect.ignore);
+      return;
     }
     if (respondInput.requestId.startsWith(LEGACY_DEP_REQUEST_PREFIX)) {
       yield* threads

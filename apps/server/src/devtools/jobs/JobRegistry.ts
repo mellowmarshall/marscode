@@ -20,7 +20,7 @@ import { BridgeTeardownGrace, raceWithTimeout } from "./jobRegistryLifecycle.ts"
 import { JobProcessLoadTracker, type ProcessTableRow } from "./jobProcessLoad.ts";
 import { buildJobRegistryLayerOptions } from "./JobRegistryRuntimeWiring.ts";
 import { stripJobSummaryCmdline } from "./managedJobHelpers.ts";
-import { ShipQueueBridge } from "./ShipQueueBridge.ts";
+import { ShipQueueBridge, type RemoteShipJobDetailSource } from "./ShipQueueBridge.ts";
 import { attachShipJobCernoDetail, attachShipJobCernoSummary } from "./shipQueueJobAdapter.ts";
 import {
   ShipQueueWorktreeDetacher,
@@ -41,6 +41,7 @@ export type BackgroundBridgeConfig = Omit<
 
 export interface JobRegistryOptions {
   readonly enableShipBridge?: boolean | undefined;
+  readonly remoteShipDetail?: RemoteShipJobDetailSource | undefined;
   readonly enableCernoBridge?: boolean | undefined;
   readonly cernoBridge?: CernoProcessBridgeOptions | null | undefined;
   readonly delegateHealth?: DelegateShellHealthOptions | undefined;
@@ -59,7 +60,7 @@ export interface JobRegistryService {
     readonly includeCmdline?: boolean | undefined;
   }): Promise<ReadonlyArray<JobSummary>>;
   getQueueMeta(): JobsQueueMeta;
-  getJobDetail(id: string): Promise<JobDetail | null>;
+  getJobDetail(id: string, signal?: AbortSignal): Promise<JobDetail | null>;
   cancelJob(
     id: string,
     signal?: AbortSignal,
@@ -71,8 +72,7 @@ export interface JobRegistryService {
   setDefaultStallMinutes(minutes: number): void;
   setCernoEnabled(enabled: boolean): void;
   setShipQueueEnabled(enabled: boolean): void;
-  /** Feeds the host process table sampled by the Fleet sessions scan into live job loads. */
-  /** Settles once the table's loads are applied; callers may ignore it. */
+  /** Feeds the host process table into live job loads and settles once applied. */
   applyProcessTable(rows: ReadonlyArray<ProcessTableRow>): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -96,20 +96,23 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
   const shipBridge =
     options.enableShipBridge === false
       ? null
-      : new ShipQueueBridge((update) => {
-          if (!shipQueueEnabled) return;
-          shipJobs.clear();
-          for (const [id, summary] of update.jobs) shipJobs.set(id, summary);
-          queueMeta = update.queueMeta;
-          lastShipRefreshAtMs = Date.now();
-          const urgentIds = update.urgentChangedIds ? new Set(update.urgentChangedIds) : null;
-          for (const id of update.changedIds) {
-            broadcaster.markDirty(id, urgentIds === null || urgentIds.has(id));
-          }
-          for (const id of update.removedIds) broadcaster.markRemoved(id);
-          if (update.queueMetaChanged) broadcaster.markMetaDirty();
-          void worktreeDetacher?.handleUpdate(update);
-        });
+      : new ShipQueueBridge(
+          (update) => {
+            if (!shipQueueEnabled) return;
+            shipJobs.clear();
+            for (const [id, summary] of update.jobs) shipJobs.set(id, summary);
+            queueMeta = update.queueMeta;
+            lastShipRefreshAtMs = Date.now();
+            const urgentIds = update.urgentChangedIds ? new Set(update.urgentChangedIds) : null;
+            for (const id of update.changedIds) {
+              broadcaster.markDirty(id, urgentIds === null || urgentIds.has(id));
+            }
+            for (const id of update.removedIds) broadcaster.markRemoved(id);
+            if (update.queueMetaChanged) broadcaster.markMetaDirty();
+            void worktreeDetacher?.handleUpdate(update);
+          },
+          { remoteDetail: options.remoteShipDetail },
+        );
 
   const backgroundBridge = options.backgroundBridge
     ? new BackgroundTaskBridge({
@@ -346,7 +349,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       return queueMeta;
     },
 
-    async getJobDetail(id) {
+    async getJobDetail(id, signal) {
       await ensureLoaded();
       if (id.startsWith("cerno:")) {
         return cernoBridge && cernoEnabled && visibility?.visibleCernoIds.has(id)
@@ -374,7 +377,7 @@ export function makeJobRegistry(options: JobRegistryOptions = {}): JobRegistrySe
       }
       const ship = shipJobs.get(id);
       if (!ship) return null;
-      const detail = shipBridge?.getDetail(ship) ?? {
+      const detail = (await shipBridge?.getDetailAsync(ship, signal)) ?? {
         id: ship.id,
         revision: ship.revision,
         series: [],

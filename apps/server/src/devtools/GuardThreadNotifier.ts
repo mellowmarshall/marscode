@@ -29,6 +29,7 @@ export const makeGuardThreadNotifier = Effect.fn("GuardThreadNotifier.make")(fun
     if (notice.jobId) {
       const job = readJob(queueRoot, notice.jobId);
       if (!job) return;
+      if (job.origin_environment_id || job.origin_session_id) return;
       if (cancelRequested(queueRoot, notice.jobId)) return;
       const failedForThisDecision =
         job.state === "failed" &&

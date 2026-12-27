@@ -65,8 +65,11 @@ import { handleNativeFleetRequest } from "./fleet/FleetRoutes.ts";
 import type { NativeFleetService } from "./fleet/NativeFleetService.ts";
 import { makeNativeFleetFromContext } from "./fleet/NativeFleetWiring.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
+import { GuardGrantBrokerService } from "./GuardGrantBrokerService.ts";
 import { makeGuardThreadNotifier } from "./GuardThreadNotifier.ts";
 import { startServerApprovalBridge } from "./ServerApprovalBridge.ts";
+import { createShipQueueHoldCoordinator } from "./ShipQueueThreadHoldSync.ts";
+import { startPeerShipQueueSpokeSync } from "../peer/PeerShipQueueSpokeSync.ts";
 import * as JobRegistry from "./jobs/JobRegistry.ts";
 import { handleMrpRoute } from "./mrp/DevtoolsMrpRoutes.ts";
 import * as Reaper from "./reaper/ReaperService.ts";
@@ -252,7 +255,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   if (method === "GET" && jobDetailMatch?.[1]) {
     const jobId = decodeSafeJobIdParam(jobDetailMatch[1]);
     if (!jobId) return jsonResponse({ error: "Invalid job id" }, 400);
-    const detail = yield* Effect.promise(() => jobRegistry.getJobDetail(jobId));
+    const detail = yield* Effect.promise((signal) => jobRegistry.getJobDetail(jobId, signal));
     if (!detail) return jsonResponse({ error: "Job not found" }, 404);
     return jsonResponse(detail);
   }
@@ -313,21 +316,33 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
       const signingStateDir = Option.isSome(serverConfig)
         ? pathSvc.join(serverConfig.value.stateDir, "guards")
         : undefined;
+      const sharedBrokerOpt = yield* Effect.serviceOption(GuardGrantBrokerService);
+      const ownsFallbackBroker = deps.broker === undefined && Option.isNone(sharedBrokerOpt);
       const broker =
         deps.broker ??
-        new GuardGrantBroker({
-          getTrustedCodexAppServers: trustedProviders.snapshotCodexAppServers,
-          bundlePersistence,
-          secretGrants,
-          signingStateDir,
-          notifyThread: yield* makeGuardThreadNotifier(),
-        });
+        (Option.isSome(sharedBrokerOpt)
+          ? sharedBrokerOpt.value.broker
+          : new GuardGrantBroker({
+              getTrustedCodexAppServers: trustedProviders.snapshotCodexAppServers,
+              bundlePersistence,
+              secretGrants,
+              signingStateDir,
+              notifyThread: yield* makeGuardThreadNotifier(),
+            }));
       const jobRegistry = yield* JobRegistry.JobRegistry;
       const sseLimiter = createSseLimiter();
       const shouldStart = deps.startBroker ?? shouldAutoStartBroker(pathSvc, serverConfig);
       yield* startGuardMergeInvalidation({ broker, pullRequestSvc });
       yield* startSecurityModalTracking(broker);
-      yield* startServerApprovalBridge({ broker });
+      const holdCoordinator = createShipQueueHoldCoordinator();
+      const spokeSync = shouldStart
+        ? yield* startPeerShipQueueSpokeSync({ holdCoordinator })
+        : undefined;
+      yield* startServerApprovalBridge({
+        broker,
+        holdCoordinator,
+        ...(spokeSync ? { remoteGuardResponder: spokeSync.respondToRemoteApproval } : {}),
+      });
       const nativeFleet = yield* makeNativeFleetFromContext({
         override: deps.nativeFleet,
         enableBackground: shouldStart,
@@ -358,7 +373,9 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
         );
         yield* startPluginCliSync(serverConfig);
         yield* startHostGpuGuard();
-        yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
+        if (ownsFallbackBroker) {
+          yield* Effect.addFinalizer(() => Effect.promise(() => broker.close()));
+        }
       }
 
       const shipQueueGate = yield* makePluginStreamAbortGate((s) => s.plugins.shipQueue.enabled);

@@ -28,6 +28,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerShipQueueReceiver from "./PeerShipQueueReceiver.ts";
+import { makeSpokeLifecycleRoutes } from "./shipQueueSpokeHttp.ts";
 
 const ACCESS_RECHECK_INTERVAL = Duration.seconds(30);
 const PING_INTERVAL_MS = 20_000;
@@ -301,6 +302,7 @@ function makeSubmitRoute(receiver: PeerShipQueueReceiver.PeerShipQueueReceiver["
             ...(typeof body.session === "string" ? { session: body.session } : {}),
             ...(typeof body.threadId === "string" ? { threadId: body.threadId } : {}),
             originEnvironmentId,
+            originSessionId: admitted.caller.sessionId,
             noStart: body.noStart as boolean,
             skipPreflight: body.skipPreflight as boolean,
             bundleBase64: body.bundleBase64 as string,
@@ -486,6 +488,12 @@ export const layer = Layer.unwrap(
       makeWatchRoute(receiver),
       makeResumeRoute(receiver),
       makeDeployRoute(receiver),
+      makeSpokeLifecycleRoutes(receiver, {
+        admitFullAccessLink,
+        readJsonObject,
+        jsonError,
+        withLinkExpiry,
+      }),
     );
   }),
 );

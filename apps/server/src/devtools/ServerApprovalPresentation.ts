@@ -15,6 +15,7 @@ import {
 } from "./ServerDeployApprovalPresentation.ts";
 
 const SERVER_GUARD_REQUEST_PREFIX = `${SERVER_APPROVAL_REQUEST_ID_PREFIX}guard:`;
+const SERVER_REMOTE_GUARD_REQUEST_PREFIX = `${SERVER_APPROVAL_REQUEST_ID_PREFIX}remote-guard:`;
 
 const UNSAFE_SHELL_RE = /[^A-Za-z0-9_./:@=+-]/;
 const CONTROL_AND_BIDI_RE =
@@ -51,6 +52,21 @@ export function guardNativeRequestId(guardRequestId: string, attempt = 0): Runti
 export function parseGuardNativeRequestId(requestId: string): string | null {
   if (!requestId.startsWith(SERVER_GUARD_REQUEST_PREFIX)) return null;
   const rest = requestId.slice(SERVER_GUARD_REQUEST_PREFIX.length);
+  const sep = rest.indexOf(":");
+  return sep === -1 ? rest : rest.slice(0, sep);
+}
+
+export function remoteGuardNativeRequestId(guardRequestId: string, attempt = 0): RuntimeRequestId {
+  return RuntimeRequestId.make(
+    attempt > 0
+      ? `${SERVER_REMOTE_GUARD_REQUEST_PREFIX}${guardRequestId}:${attempt}`
+      : `${SERVER_REMOTE_GUARD_REQUEST_PREFIX}${guardRequestId}`,
+  );
+}
+
+export function parseRemoteGuardNativeRequestId(requestId: string): string | null {
+  if (!requestId.startsWith(SERVER_REMOTE_GUARD_REQUEST_PREFIX)) return null;
+  const rest = requestId.slice(SERVER_REMOTE_GUARD_REQUEST_PREFIX.length);
   const sep = rest.indexOf(":");
   return sep === -1 ? rest : rest.slice(0, sep);
 }

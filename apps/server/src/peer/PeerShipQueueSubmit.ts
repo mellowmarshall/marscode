@@ -23,6 +23,11 @@ import {
 import { bodyProblem, premiseProblem, submitJob } from "@t3tools/ship-queue/submit";
 import type { ShipQueueDeps } from "@t3tools/ship-queue/types";
 
+import type { RemoteJobBindInput } from "../devtools/GuardJobBindings.ts";
+import {
+  formatUnboundRemoteWarning,
+  isValidRemoteSubmitThreadId,
+} from "./PeerShipQueueSpokeReceiver.ts";
 import {
   canonicalPath,
   findOpenJobsForBranchBounded,
@@ -63,6 +68,7 @@ export interface PeerShipQueueSubmitPayload {
   readonly session?: string | undefined;
   readonly threadId?: string | undefined;
   readonly originEnvironmentId: string;
+  readonly originSessionId?: string | undefined;
   readonly noStart: boolean;
   readonly skipPreflight: boolean;
   readonly bundleBase64: string;
@@ -127,6 +133,9 @@ export async function handlePeerSubmit(input: {
   readonly withBranchLock: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
   readonly withRepoLock: <T>(repo: string, fn: () => Promise<T>) => Promise<T>;
   readonly inFlightWorktrees: Set<string>;
+  readonly bindRemoteJob?:
+    | ((input: RemoteJobBindInput) => { readonly ok: boolean; readonly error?: string })
+    | undefined;
 }): Promise<PeerShipQueueJsonResult> {
   const { root, deps, payload, startWorker, withBranchLock, withRepoLock, inFlightWorktrees } =
     input;
@@ -165,6 +174,9 @@ export async function handlePeerSubmit(input: {
   }
   if (payload.review.threadId && !SAFE_THREAD_ID_RE.test(payload.review.threadId)) {
     return refuse("invalid review thread id", 400);
+  }
+  if (payload.threadId && !isValidRemoteSubmitThreadId(payload.threadId, SAFE_THREAD_ID_RE)) {
+    return refuse("invalid submit thread id", 400);
   }
   const bundleBytes = decodeStrictBase64(payload.bundleBase64);
   if (!bundleBytes) return refuse("invalid git bundle payload", 400);
@@ -395,9 +407,28 @@ export async function handlePeerSubmit(input: {
           ...(payload.review.threadId ? { threadId: payload.review.threadId } : {}),
         },
         originEnvironmentId,
+        ...(payload.originSessionId?.trim()
+          ? { originSessionId: payload.originSessionId.trim() }
+          : {}),
       });
       if (!res.ok) return refuse(res.reason);
       keepWorktree = true;
+      const verifiedThreadId = res.record.thread_id?.trim() ?? "";
+      const hasVerifiedThread = Boolean(verifiedThreadId);
+      let remoteBound = false;
+      let bindError: string | undefined;
+      if (hasVerifiedThread && payload.originSessionId?.trim() && input.bindRemoteJob) {
+        const bindRes = input.bindRemoteJob({
+          jobId: res.id,
+          threadId: verifiedThreadId,
+          originEnvironmentId,
+          originSessionId: payload.originSessionId.trim(),
+          worktree: wtPath,
+          branch,
+        });
+        remoteBound = bindRes.ok;
+        if (!bindRes.ok) bindError = bindRes.error;
+      }
       recordRemoteBranchTip(root, repo, branch, payload.headSha);
       if (detachedExistingHolder) {
         const postChanges = await worktreeChanges(deps.run, detachedExistingHolder).catch(() => [
@@ -418,10 +449,8 @@ export async function handlePeerSubmit(input: {
         detachedExistingHolder = null;
       }
       for (const warning of res.warnings) stderr += `ship-queue: warning: ${warning}\n`;
-      stderr +=
-        "ship-queue: warning: remote PeerLink submits are not bound to a controller-local guard thread; if the job changes protected files it fails with reason=unbound on the controller instead of prompting here\n";
-      const hasVerifiedThread = Boolean(res.record.thread_id?.trim());
-      stdout += `job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id, hasVerifiedThread, { remote: true })}\n`;
+      if (!remoteBound) stderr += formatUnboundRemoteWarning(hasVerifiedThread, bindError);
+      stdout += `job=${res.id} log=${jobLogPath(root, res.id)}\n${watcherBlock(res.id, hasVerifiedThread, { remote: true, boundRemote: remoteBound })}\n`;
       if (!payload.noStart) stdout += `${startWorker(root, res.id)}\n`;
       return { httpStatus: 200, exitCode: 0, stdout, stderr, jobId: res.id };
     } finally {

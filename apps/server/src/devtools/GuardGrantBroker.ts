@@ -37,7 +37,7 @@ import {
 import { GuardGrantStore } from "./GuardGrantStore.ts";
 import { defaultResolvePeerThreadId, type PeerThreadResolution } from "./GuardPeerIdentity.ts";
 import { readCachedPlaybookRepos, type PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
-import { GuardJobBindings } from "./GuardJobBindings.ts";
+import { GuardJobBindings, type RemoteJobBindInput } from "./GuardJobBindings.ts";
 import {
   defaultQueueWorkerTrust,
   queueJobEndedAtMs,
@@ -174,22 +174,13 @@ export class GuardGrantBroker {
     readonly defaultGrantTtlMs?: number | undefined;
     readonly defaultRequestTimeoutMs?: number | undefined;
   }): void {
-    if (
-      typeof options.defaultGrantTtlMs === "number" &&
-      Number.isFinite(options.defaultGrantTtlMs) &&
-      options.defaultGrantTtlMs >= 10_000 &&
-      options.defaultGrantTtlMs <= 3_600_000
-    ) {
-      this.defaultGrantTtlMs = Math.round(options.defaultGrantTtlMs);
-    }
-    if (
-      typeof options.defaultRequestTimeoutMs === "number" &&
-      Number.isFinite(options.defaultRequestTimeoutMs) &&
-      options.defaultRequestTimeoutMs >= MIN_REQUEST_TIMEOUT_MS &&
-      options.defaultRequestTimeoutMs <= MAX_REQUEST_TIMEOUT_MS
-    ) {
-      this.defaultRequestTimeoutMs = Math.round(options.defaultRequestTimeoutMs);
-    }
+    const valid = (v: number | undefined, min: number, max: number) =>
+      typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? Math.round(v) : null;
+    this.defaultGrantTtlMs =
+      valid(options.defaultGrantTtlMs, 10_000, 3_600_000) ?? this.defaultGrantTtlMs;
+    this.defaultRequestTimeoutMs =
+      valid(options.defaultRequestTimeoutMs, MIN_REQUEST_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS) ??
+      this.defaultRequestTimeoutMs;
   }
 
   start(platform: NodeJS.Platform = "linux"): Promise<void> {
@@ -369,6 +360,14 @@ export class GuardGrantBroker {
     readonly branch: string;
   }) {
     return this.jobBindings.bindSystem(this.queueWorkerTrust.queueRoot, input);
+  }
+
+  bindRemoteJob(input: RemoteJobBindInput) {
+    return this.jobBindings.bindRemote(this.queueWorkerTrust.queueRoot, input);
+  }
+
+  getJobBinding(jobId: string) {
+    return this.jobBindings.get(jobId);
   }
 
   dismissPending(requestId: string, reason = "dismissed"): boolean {

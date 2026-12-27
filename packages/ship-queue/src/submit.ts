@@ -72,6 +72,8 @@ export interface SubmitInput {
   readonly resolvedReview?: ReviewLog | undefined;
   /** Originating peer environment ID for a PeerLink-forwarded submit. */
   readonly originEnvironmentId?: string | undefined;
+  /** Authenticated PeerLink session ID for a PeerLink-forwarded submit. */
+  readonly originSessionId?: string | undefined;
   readonly autoDeps?: boolean | undefined;
 }
 
@@ -380,6 +382,9 @@ export async function submitJob(deps: ShipQueueDeps, input: SubmitInput): Promis
           ...(input.identity.thread?.trim() ? { thread_id: input.identity.thread.trim() } : {}),
           ...(input.originEnvironmentId?.trim()
             ? { origin_environment_id: input.originEnvironmentId.trim() }
+            : {}),
+          ...(input.originSessionId?.trim()
+            ? { origin_session_id: input.originSessionId.trim() }
             : {}),
           ...reviewFields,
           ...(pinnedVersion

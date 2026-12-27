@@ -1565,16 +1565,28 @@ describe("DevtoolsHttp routes", () => {
           liveTaggedChild.kill("SIGKILL");
         }
 
-        // macOS (darwin) with default resolver MUST NOT bind socket
+        // macOS (darwin) binds the broker socket with default libproc peer verification,
+        // while unsupported platforms (win32/freebsd) MUST NOT bind a socket.
         const macDir = mkTempDir("t3-guard-mac-");
         const macSock = NodePath.join(macDir, "t3-guard-grant.sock");
         const macBroker = new GuardGrantBroker({ socketPath: macSock });
         yield* Effect.promise(() => macBroker.start("darwin"));
         try {
-          expect(macBroker.listening).toBe(false);
-          expect(NodeFS.existsSync(macSock)).toBe(false);
+          expect(macBroker.listening).toBe(true);
+          expect(NodeFS.existsSync(macSock)).toBe(true);
         } finally {
           yield* Effect.promise(() => macBroker.close());
+        }
+
+        const winDir = mkTempDir("t3-guard-win-");
+        const winSock = NodePath.join(winDir, "t3-guard-grant.sock");
+        const winBroker = new GuardGrantBroker({ socketPath: winSock });
+        yield* Effect.promise(() => winBroker.start("win32"));
+        try {
+          expect(winBroker.listening).toBe(false);
+          expect(NodeFS.existsSync(winSock)).toBe(false);
+        } finally {
+          yield* Effect.promise(() => winBroker.close());
         }
 
         // Failed peer verification MUST fail closed on socket RPC
