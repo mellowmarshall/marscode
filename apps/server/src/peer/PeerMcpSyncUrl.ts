@@ -3,9 +3,6 @@ import { normalizeHostname } from "@t3tools/shared/hostClassification";
 export const PLAIN_ENV_REF = /^\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
 export const NON_EMPTY_ENV_FALLBACK_REF = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*:-([^}]+)\}/;
 
-export const SENSITIVE_CREDENTIAL_KEY =
-  /(?:^|[_-])(?:key|keys|token|tokens|secret|secrets|password|passwords|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth|authorization|credential|credentials|cookie|cookies|session|dsn|connection[_-]?string|sig|signature|jwt|pat|bearer)(?:$|[_-])|(?:api|access|private|auth)Key|(?:access|refresh|auth|bearer|client)Token|clientSecret/i;
-
 const INLINE_CREDENTIAL_URI = /[a-z][a-z0-9+.-]*:\/\/[^/\s]*@/i;
 const URI_SCHEME_START = /[a-z][a-z0-9+.-]*:\/\//gi;
 
@@ -69,19 +66,22 @@ function isHostLocalIpv6(hextets: readonly number[]): boolean {
   return (hextets[0]! & 0xffc0) === 0xfe80;
 }
 
-function hasLiteralParams(params: URLSearchParams): boolean {
+function hasNonEnvRefParams(params: URLSearchParams): boolean {
+  let count = 0;
   for (const [, paramValue] of params) {
-    if (paramValue !== "" && !PLAIN_ENV_REF.test(paramValue)) {
+    count += 1;
+    if (!PLAIN_ENV_REF.test(paramValue)) {
       return true;
     }
   }
-  return false;
+  return count === 0;
 }
 
 function hasLiteralUrlParamsOrHash(parsed: URL): boolean {
-  if (hasLiteralParams(parsed.searchParams)) return true;
-  if (parsed.hash.length > 1 && parsed.hash.includes("=")) {
-    return hasLiteralParams(new URLSearchParams(parsed.hash.slice(1)));
+  if (parsed.search.length > 1 && hasNonEnvRefParams(parsed.searchParams)) return true;
+  if (parsed.hash.length > 1) {
+    if (!parsed.hash.includes("=")) return true;
+    if (hasNonEnvRefParams(new URLSearchParams(parsed.hash.slice(1)))) return true;
   }
   return false;
 }

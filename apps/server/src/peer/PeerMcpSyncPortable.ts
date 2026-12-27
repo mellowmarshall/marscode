@@ -15,12 +15,15 @@ import {
   isSyncableHttpUrl,
   NON_EMPTY_ENV_FALLBACK_REF,
   PLAIN_ENV_REF,
-  SENSITIVE_CREDENTIAL_KEY,
 } from "./PeerMcpSyncUrl.ts";
 
 export const MAX_SYNC_MCP_SERVERS = 64;
 
 const PLAIN_HEADER_REF = /^(?:(?:Bearer|Basic|Token) )?\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
+const AUTH_SCHEME_PREFIX = /^(?:Bearer|Basic|Token)\s+\S/i;
+const ENV_VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SENSITIVE_CREDENTIAL_FLAG =
+  /password|passwd|passphrase|secret|token|apikey|accesskey|privatekey|secretkey|credential|cookie|bearer|authorization|basicauth|connstr|connectionstring|(?:^|[_-])(?:key|keys|auth|pass|pwd|cred|creds|session|dsn|sig|signature|jwt|pat)(?:$|[_-])|(?:key|pass|pwd|cred|dsn|jwt|sig)$/i;
 
 const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:$/;
 const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
@@ -95,32 +98,19 @@ export function expandSyncHomePath(
 function sanitizePortableVariables(
   variables: ReadonlyArray<McpServerVariable>,
   kind: "env" | "header",
-  transformValue: (value: string) => string | null,
 ): ReadonlyArray<McpServerVariable> | null {
+  const allowedValue = kind === "header" ? PLAIN_HEADER_REF : PLAIN_ENV_REF;
   const sanitized: Array<McpServerVariable> = [];
   for (const variable of variables) {
     if (variable.sensitive || variable.valueRedacted === true || variable.storedAs !== undefined) {
       return null;
     }
-    if (NON_EMPTY_ENV_FALLBACK_REF.test(variable.value)) return null;
-    if (kind === "env" && hasPlaintextCredentialUri(variable.value)) return null;
-    const trimmedName = variable.name.trim();
-    if (kind === "header") {
-      if (variable.value !== "" && !PLAIN_HEADER_REF.test(variable.value)) {
-        return null;
-      }
-    } else if (
-      SENSITIVE_CREDENTIAL_KEY.test(trimmedName) &&
-      variable.value !== "" &&
-      !PLAIN_ENV_REF.test(variable.value)
-    ) {
+    if (variable.value !== "" && !allowedValue.test(variable.value)) {
       return null;
     }
-    const nextValue = transformValue(variable.value);
-    if (nextValue === null) return null;
     sanitized.push({
       name: variable.name,
-      value: nextValue,
+      value: variable.value,
       sensitive: false,
     });
   }
@@ -166,41 +156,82 @@ function isPlaintextCredentialHeaderSpec(rawHeader: string): boolean {
 }
 
 function isHeaderFlag(flag: string): boolean {
+  return flag === "H" || /(?:^|[_-])headers?$/i.test(flag);
+}
+
+function isEnvArgFlag(flag: string): boolean {
   const lower = flag.toLowerCase();
-  return flag === "H" || lower === "header" || lower === "headers";
+  return flag === "e" || lower === "env";
+}
+
+function isUserFlag(flag: string): boolean {
+  const lower = flag.toLowerCase();
+  return flag === "u" || lower === "user";
+}
+
+function isSafeEnvArgSpec(rawSpec: string): boolean {
+  const eqIndex = rawSpec.indexOf("=");
+  if (eqIndex < 0) return ENV_VAR_NAME.test(rawSpec);
+  const name = rawSpec.slice(0, eqIndex);
+  const value = rawSpec.slice(eqIndex + 1);
+  return ENV_VAR_NAME.test(name) && (value === "" || PLAIN_ENV_REF.test(value));
+}
+
+function hasPlaintextBasicAuthPair(rawValue: string): boolean {
+  if (rawValue.includes("://")) return false;
+  const colonIndex = rawValue.indexOf(":");
+  if (colonIndex < 0) return false;
+  const secretPart = rawValue.slice(colonIndex + 1);
+  return secretPart !== "" && !PLAIN_ENV_REF.test(secretPart);
+}
+
+function isUnsafeFlagValue(flag: string, value: string): boolean {
+  if (isHeaderFlag(flag) && isPlaintextCredentialHeaderSpec(value)) return true;
+  if (isEnvArgFlag(flag) && !isSafeEnvArgSpec(value)) return true;
+  if (isUserFlag(flag) && hasPlaintextBasicAuthPair(value)) return true;
+  return SENSITIVE_CREDENTIAL_FLAG.test(flag) && value !== "" && !PLAIN_HEADER_REF.test(value);
 }
 
 function hasPlaintextCredentialArgs(args: ReadonlyArray<string>): boolean {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
     if (hasPlaintextCredentialUri(arg)) return true;
-    if (!arg.startsWith("-")) continue;
+    const trimmed = arg.trim();
+    if (AUTH_SCHEME_PREFIX.test(trimmed) && !PLAIN_HEADER_REF.test(trimmed)) return true;
+    if (!arg.startsWith("-")) {
+      const eqIndex = arg.indexOf("=");
+      if (eqIndex > 0 && ENV_VAR_NAME.test(arg.slice(0, eqIndex))) {
+        const value = arg.slice(eqIndex + 1);
+        if (value !== "" && !PLAIN_ENV_REF.test(value)) return true;
+      }
+      continue;
+    }
     if (arg.startsWith("-H") && arg.length > 2) {
       const attached = arg[2] === "=" ? arg.slice(3) : arg.slice(2);
       if (isPlaintextCredentialHeaderSpec(attached)) return true;
+      continue;
+    }
+    if (arg.startsWith("-e") && arg.length > 2) {
+      const attached = arg[2] === "=" ? arg.slice(3) : arg.slice(2);
+      if (!isSafeEnvArgSpec(attached)) return true;
+      continue;
+    }
+    if (arg.startsWith("-u") && arg.length > 2) {
+      const attached = arg[2] === "=" ? arg.slice(3) : arg.slice(2);
+      if (hasPlaintextBasicAuthPair(attached)) return true;
       continue;
     }
     const eqIndex = arg.indexOf("=");
     if (eqIndex > 0) {
       const flag = arg.slice(0, eqIndex).replace(/^-+/, "");
       const value = arg.slice(eqIndex + 1);
-      if (SENSITIVE_CREDENTIAL_KEY.test(flag) && value !== "" && !PLAIN_HEADER_REF.test(value)) {
-        return true;
-      }
-      if (isHeaderFlag(flag) && isPlaintextCredentialHeaderSpec(value)) {
-        return true;
-      }
+      if (isUnsafeFlagValue(flag, value)) return true;
       continue;
     }
     const flag = arg.replace(/^-+/, "");
     const next = args[i + 1];
     if (next === undefined) continue;
-    if (SENSITIVE_CREDENTIAL_KEY.test(flag) && next !== "" && !PLAIN_HEADER_REF.test(next)) {
-      return true;
-    }
-    if (isHeaderFlag(flag) && isPlaintextCredentialHeaderSpec(next)) {
-      return true;
-    }
+    if (isUnsafeFlagValue(flag, next)) return true;
   }
   return false;
 }
@@ -219,9 +250,7 @@ function sanitizeOutgoingTransport(
     }
     const command = normalizeHomePrefix(transport.command, homeDir);
     if (!isPortableStdioCommand(command)) return null;
-    const env = sanitizePortableVariables(transport.env, "env", (value) =>
-      normalizeHomePrefix(value, homeDir),
-    );
+    const env = sanitizePortableVariables(transport.env, "env");
     if (env === null) return null;
     return {
       type: "stdio",
@@ -231,7 +260,7 @@ function sanitizeOutgoingTransport(
     };
   }
   if (!isSyncableHttpUrl(transport.url)) return null;
-  const headers = sanitizePortableVariables(transport.headers, "header", (value) => value);
+  const headers = sanitizePortableVariables(transport.headers, "header");
   if (headers === null) return null;
   const oauth = sanitizePortableOAuth(transport.oauth);
   if (oauth === null) return null;
@@ -265,9 +294,7 @@ export function sanitizeIncomingMcpTransport(
       if (expanded === null) return null;
       args.push(expanded);
     }
-    const env = sanitizePortableVariables(transport.env, "env", (value) =>
-      expandSyncHomePath(value, homeDir, pathService),
-    );
+    const env = sanitizePortableVariables(transport.env, "env");
     if (env === null) return null;
     return {
       type: "stdio",
@@ -277,7 +304,7 @@ export function sanitizeIncomingMcpTransport(
     } satisfies McpStdioTransport;
   }
   if (!isSyncableHttpUrl(transport.url)) return null;
-  const headers = sanitizePortableVariables(transport.headers, "header", (value) => value);
+  const headers = sanitizePortableVariables(transport.headers, "header");
   if (headers === null) return null;
   const oauth = sanitizePortableOAuth(transport.oauth);
   if (oauth === null) return null;

@@ -74,9 +74,49 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
               "${SEARCH_KEY}",
             ],
             env: [
-              { name: "SEARCH_DIR", value: "/home/alice/.cache/search", sensitive: false },
+              { name: "SEARCH_DIR", value: "${SEARCH_DIR}", sensitive: false },
               { name: "API_TOKEN", value: "${SEARCH_API_TOKEN}", sensitive: false },
             ],
+          },
+        },
+        [McpServerName.make("docker-env-ref-stdio")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "docker",
+            args: [
+              "run",
+              "-i",
+              "--rm",
+              "-e",
+              "PGPASSWORD",
+              "-e",
+              "API_TOKEN=${API_TOKEN}",
+              "-u",
+              "alice",
+              "-u",
+              "https://mcp.example.com/v1",
+              "mcp/example",
+            ],
+            env: [],
+          },
+        },
+        [McpServerName.make("pgpassword-env-stdio")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/pg-mcp",
+            args: [],
+            env: [{ name: "PGPASSWORD", value: "hunter2", sensitive: false }],
+          },
+        },
+        [McpServerName.make("literal-env-stdio")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/custom-mcp",
+            args: [],
+            env: [{ name: "CUSTOM_SETTING", value: "plaintext-value", sensitive: false }],
           },
         },
         [McpServerName.make("secret-stdio")]: {
@@ -162,6 +202,105 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
             env: [],
           },
         },
+        [McpServerName.make("arg-pgpassword-flag")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/db-mcp",
+            args: ["--pgpassword", "hunter2"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-dbpwd-eq")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/db-mcp",
+            args: ["--db-pwd=hunter2"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-docker-env-secret")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "docker",
+            args: ["run", "-i", "-e", "PGPASSWORD=hunter2", "mcp/postgres"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-attached-env-secret")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "docker",
+            args: ["run", "-i", "-ePGPASSWORD=hunter2", "mcp/postgres"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-bare-env-assign")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "env",
+            args: ["PGPASSWORD=hunter2", "db-mcp"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-user-basic-auth")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["-u", "admin:hunter2"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-attached-user-basic-auth")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["-uadmin:hunter2"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-http-header-flag")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["--http-header", "X-Api-Key: sk-live-literal"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-bearer-literal")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["serve", "Bearer sk-live-literal"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-bare-query-token")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/proxy-mcp",
+            args: ["https://mcp.example.com/v1?sk_live_bare_token"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-bare-hash-token")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/proxy-mcp",
+            args: ["https://mcp.example.com/v1#sk_live_bare_token"],
+            env: [],
+          },
+        },
         [McpServerName.make("arg-comma-url-token")]: {
           enabled: true,
           transport: {
@@ -234,6 +373,22 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
           transport: {
             type: "http",
             url: "https://mcp.example.com/v1?key=plaintext_key_123",
+            headers: [],
+          },
+        },
+        [McpServerName.make("query-bare-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1?sk_live_bare_token",
+            headers: [],
+          },
+        },
+        [McpServerName.make("hash-bare-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1#sk_live_bare_token",
             headers: [],
           },
         },
@@ -384,13 +539,35 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
 
   expect(entries).toEqual([
     {
+      name: McpServerName.make("docker-env-ref-stdio"),
+      transport: {
+        type: "stdio",
+        command: "docker",
+        args: [
+          "run",
+          "-i",
+          "--rm",
+          "-e",
+          "PGPASSWORD",
+          "-e",
+          "API_TOKEN=${API_TOKEN}",
+          "-u",
+          "alice",
+          "-u",
+          "https://mcp.example.com/v1",
+          "mcp/example",
+        ],
+        env: [],
+      },
+    },
+    {
       name: McpServerName.make("local-search"),
       transport: {
         type: "stdio",
         command: "~/.local/bin/search-mcp",
         args: ["serve", "--config", "~/.config/search.json", "--api-key", "${SEARCH_KEY}"],
         env: [
-          { name: "SEARCH_DIR", value: "~/.cache/search", sensitive: false },
+          { name: "SEARCH_DIR", value: "${SEARCH_DIR}", sensitive: false },
           { name: "API_TOKEN", value: "${SEARCH_API_TOKEN}", sensitive: false },
         ],
       },
@@ -563,6 +740,53 @@ it.effect(
             command: "~/.local/bin/tool",
             args: ["https://example.com/a,b?token=plaintext"],
             env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/tool",
+            args: [],
+            env: [{ name: "PGPASSWORD", value: "hunter2", sensitive: false }],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "docker",
+            args: ["run", "-i", "-e", "PGPASSWORD=hunter2", "mcp/postgres"],
+            env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/tool",
+            args: ["--pgpassword=hunter2"],
+            env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "http",
+            url: "https://mcp.example.com/v1?sk_live_bare_token",
+            headers: [],
           },
           "/Users/bob",
           pathService,
@@ -752,14 +976,8 @@ it.effect(
               transport: {
                 type: "stdio",
                 command: presentBin,
-                args: ["serve"],
-                env: [
-                  {
-                    name: "CACHE_DIR",
-                    value: path.join(hostHome, ".cache", "mcp"),
-                    sensitive: false,
-                  },
-                ],
+                args: ["serve", "--cache", path.join(hostHome, ".cache", "mcp")],
+                env: [{ name: "CACHE_TOKEN", value: "${CACHE_TOKEN}", sensitive: false }],
               },
             },
             [laterName]: {
@@ -815,10 +1033,8 @@ it.effect(
           transport: {
             type: "stdio",
             command: presentBin,
-            args: ["serve"],
-            env: [
-              { name: "CACHE_DIR", value: path.join(hostHome, ".cache", "mcp"), sensitive: false },
-            ],
+            args: ["serve", "--cache", path.join(hostHome, ".cache", "mcp")],
+            env: [{ name: "CACHE_TOKEN", value: "${CACHE_TOKEN}", sensitive: false }],
           },
         });
         expect(firstSettings.eagerMcpServers).toContain(presentName);
