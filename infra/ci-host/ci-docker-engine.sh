@@ -24,6 +24,7 @@
 #
 # /bin/bash on a Mac is 3.2, and launchd runs this with it: no bash 4 here.
 set -u
+umask 022
 
 LABEL=ship-queue-ci.docker-watchdog
 # The watchdog's version: the docker-watchdog tool's probe reads it, and a

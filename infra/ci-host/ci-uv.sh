@@ -32,6 +32,7 @@
 # existing virtual environments keep working. #838's data root copy
 # (<data root>/ship-queue-ci/cpython-* and its link) is such a previous build.
 set -euo pipefail
+umask 022
 
 ci_tool_name="ci-uv"
 # shellcheck source=infra/ci-host/ci-download.sh

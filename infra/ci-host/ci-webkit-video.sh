@@ -55,6 +55,7 @@
 # refresh in progress, a full disk) leaves the record as it was; only a run
 # that measured every path, or a missing GL plugin, writes presents=0.
 set -euo pipefail
+umask 022
 
 ci_tool_name="ci-webkit-video"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

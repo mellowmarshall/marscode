@@ -23,6 +23,7 @@ import { isT3ServerHookOverrideAllowed, isT3ServerWorktreeBranchOp } from "./t3S
 
 const SKIP_CI_SUBS = new Set(["commit", "push", "merge"]);
 const STASH_READS = new Set(["list", "show", "create"]);
+const BUNDLE_READ_SUBS = new Set(["create", "verify", "list-heads"]);
 const COMMIT_CREATING_SUBS = new Set([
   "commit",
   "merge",
@@ -122,6 +123,7 @@ const BUILTINS = new Set([
   "apply",
   "blame",
   "branch",
+  "bundle",
   "cat-file",
   "checkout",
   "cherry-pick",
@@ -392,6 +394,7 @@ export function decideGit(
 
   const isReadOnlyNoHook =
     READ_ONLY_NO_HOOK_SUBS.has(name) ||
+    (name === "bundle" && sub[1] !== undefined && BUNDLE_READ_SUBS.has(sub[1])) ||
     (name === "remote" && (sub.length === 1 || REMOTE_READ_SUBS.has(sub[1]!))) ||
     (name === "branch" && isReadOnlyBranchList(sub)) ||
     (name === "worktree" && sub[1] === "list") ||

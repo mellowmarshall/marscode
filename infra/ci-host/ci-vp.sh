@@ -22,6 +22,7 @@
 # shims, so other repos keep ship-queue-ci's pinned Node and pnpm), and
 # `vp env on` puts Vite+ in managed mode for Node and package managers.
 set -euo pipefail
+umask 022
 
 ci_tool_name="ci-vp"
 # shellcheck source=infra/ci-host/ci-download.sh

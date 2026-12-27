@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/guard-protocol/root-provision-request";
 
 import { normalizeArch, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
+import { HOST_PREFIX_POLICY_REPO } from "./hostPrefixPolicy.ts";
 import {
   buildRootGrantRequest,
   buildWslProvisionLines,
@@ -121,7 +122,9 @@ export function buildRootDriftProvisionContext(input: {
   readonly grantPlan: HostRootGrantPlan;
   readonly cooldownMinutes: number;
 }): { readonly rootProvision: GuardRootProvisionSpec; readonly reason: string } {
-  const affectedRepos = [...new Set(input.hostDrift.affectedRepos)].toSorted();
+  const affectedRepos = [
+    ...new Set(input.hostDrift.affectedRepos.filter((r) => r !== HOST_PREFIX_POLICY_REPO)),
+  ].toSorted();
   const affectedSet = new Set(affectedRepos);
   const affectedStatuses = input.report.repos.filter((r) => affectedSet.has(r.repo));
   const zeroRepos = affectedStatuses.filter((r) => r.zeroSatisfyingHosts);

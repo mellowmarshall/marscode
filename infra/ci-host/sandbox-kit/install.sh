@@ -7,6 +7,7 @@
 # A reinstall replaces them. The tests and their fixture are not installed.
 
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${1:-$HOME/.local/bin}"

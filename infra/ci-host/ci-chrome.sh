@@ -115,6 +115,7 @@
 # by default, and the probe here does; a gate that starts Chrome another way
 # (Puppeteer, Lighthouse) must pass it itself.
 set -euo pipefail
+umask 022
 
 ci_tool_name="ci-chrome"
 # shellcheck source=infra/ci-host/ci-download.sh

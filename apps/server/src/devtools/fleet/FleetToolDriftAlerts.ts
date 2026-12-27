@@ -30,17 +30,24 @@ export function buildToolDriftAlerts(report: ToolDriftReport): ReadonlyArray<Fle
   }
 
   for (const host of report.hosts) {
-    const specs = host.missing.map((m) => m.spec).join(", ");
-    const rootNote =
-      host.rootRequiredTools.length > 0
-        ? ` (needs owner root approval: ${host.rootRequiredTools.join(", ")})`
-        : "";
+    const parts: string[] = [];
+    if (host.missing.length > 0) {
+      const specs = host.missing.map((m) => m.spec).join(", ");
+      const rootNote =
+        host.rootRequiredTools.length > 0
+          ? ` (needs owner root approval: ${host.rootRequiredTools.join(", ")})`
+          : "";
+      parts.push(`missing ${specs}${rootNote}`);
+    }
+    if (host.prefixDrift && host.prefixDrift.length > 0) {
+      parts.push(`prefix ${host.prefixDrift.map((p) => p.raw).join(", ")}`);
+    }
     items.push({
       source: CI_TOOLCHAIN_SOURCE,
-      name: `tool drift: ${host.host}`,
+      name: host.missing.length > 0 ? `tool drift: ${host.host}` : `prefix drift: ${host.host}`,
       state: "firing",
       since: report.at,
-      detail: `missing ${specs}${rootNote}`,
+      detail: parts.length > 0 ? parts.join("; ") : "host drift detected",
     });
   }
 

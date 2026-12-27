@@ -480,6 +480,7 @@ function isInvokedAsMain(): boolean {
 }
 
 if (isInvokedAsMain()) {
+  process.umask(0o022);
   migrateLegacyMarscodeConfig();
   runShipQueueCli(process.argv.slice(2))
     .then((code) => {

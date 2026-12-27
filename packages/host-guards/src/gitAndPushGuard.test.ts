@@ -631,4 +631,37 @@ describe("gitGuard and pushGuard against real git repos", () => {
     expect(invoked).toContain("config -- core.hooksPath /dev/null");
     expect(invoked).toContain("-c core.hooksPath=/tmp/evil fetch");
   });
+
+  it("allows -c core.hooksPath=/dev/null for read-only git bundle ops while still denying unbundle", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hg-git-bundle-"));
+    tempDirs.push(root);
+    const { config, worktreeDir } = setupRepoFixture(root);
+
+    for (const sub of ["create", "verify", "list-heads"]) {
+      expect(
+        decideGit(
+          ["-c", "core.hooksPath=/dev/null", "bundle", sub, "/tmp/out.bundle"],
+          {},
+          worktreeDir,
+          config,
+        ).verdict,
+      ).toBe("allow");
+    }
+    for (const args of [
+      ["-c", "core.hooksPath=/dev/null", "bundle", "unbundle", "/tmp/in.bundle"],
+      ["-c", "core.hooksPath=/dev/null", "bundle"],
+      ["-c", "core.hooksPath=/tmp/evil", "bundle", "create", "/tmp/out.bundle"],
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "alias.bundle=rev-parse",
+        "bundle",
+        "unbundle",
+        "/tmp/in.bundle",
+      ],
+    ]) {
+      expect(decideGit(args, {}, worktreeDir, config).verdict, args.join(" ")).toBe("deny");
+    }
+  });
 });

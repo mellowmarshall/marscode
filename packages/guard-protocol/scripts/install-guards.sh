@@ -12,6 +12,7 @@
 #   <LIB_DIR>/hg_t3_grant.py                      (only with --install-legacy-bridge)
 
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -159,6 +160,7 @@ done
 cat > "$WRAPPER_TMP" <<EOF
 #!/bin/bash -p
 set -euo pipefail
+umask 022
 env_args=(PATH=/usr/bin:/bin HOME="\${HOME:-}")
 for k in T3CODE_THREAD_ID T3_GUARD_REQUEST_TIMEOUT HOST_GUARD_OVERRIDE HOST_GUARDS_TEST T3_GUARD_GRANT_SOCKET SHIP_QUEUE_DEPLOY_APPROVAL_FILE SHIP_QUEUE_GH_REPO SHIP_QUEUE_REPO SHIP_QUEUE_DEPLOY_ENV SHIP_QUEUE_DEPLOY_SHA; do
   if [ -n "\${!k+x}" ]; then

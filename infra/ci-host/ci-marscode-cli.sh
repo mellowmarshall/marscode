@@ -12,6 +12,7 @@
 #
 # Usage: ci-marscode-cli.sh runlog|playbook
 set -euo pipefail
+umask 022
 
 # The marker line every MarsCode wrapper carries (marscode-sync writes the same one).
 wrapper_marker='# Installed by MarsCode; reinstalls replace this file.'

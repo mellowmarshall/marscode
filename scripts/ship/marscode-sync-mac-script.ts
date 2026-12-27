@@ -218,6 +218,7 @@ export function buildMacDeployScript(input: {
 
   return [
     "set -eu",
+    "umask 022",
     'export PATH="$HOME/.local/share/ship-queue-ci/bin:$HOME/.local/bin:$HOME/.local/share/vite-plus/bin:$HOME/.vite-plus/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
     'if [ -d "$HOME/.local/share/ship-queue-ci/vite-plus" ]; then export VP_HOME="$HOME/.local/share/ship-queue-ci/vite-plus"; fi',
     `REPO=${repoExpr}`,

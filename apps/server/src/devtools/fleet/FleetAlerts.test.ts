@@ -544,6 +544,43 @@ describe("NativeFleetService alerts + worktrees panels", () => {
           state: "ok",
         }),
       ]);
+
+      // Prefix-only drift emits a prefix drift alert (never broken "missing ").
+      writeProbeFile(NodePath.join(queueRoot, "hosts", "ci-x86-2.probe"), {
+        __os: "linux",
+        __arch: "x86_64",
+        __prefix_drift: "mode:.local:0775,symlink:.local/lib",
+        git: "2.45.0",
+        vp: "0.1.18",
+      });
+      const prefixOnly = fleet.getAlerts().items.filter((i) => i.source === "CI toolchain");
+      expect(prefixOnly).toContainEqual(
+        expect.objectContaining({
+          source: "CI toolchain",
+          name: "prefix drift: ci-x86-2",
+          state: "firing",
+          detail: "prefix mode:.local:0775, symlink:.local/lib",
+        }),
+      );
+      expect(prefixOnly.some((i) => i.detail === "missing ")).toBe(false);
+
+      // Combined tool + prefix drift reports both cleanly in one alert.
+      writeProbeFile(NodePath.join(queueRoot, "hosts", "ci-x86-2.probe"), {
+        __os: "linux",
+        __arch: "x86_64",
+        __prefix_drift: "mode:.local:0775",
+        git: "2.45.0",
+        vp: "missing",
+      });
+      const combined = fleet.getAlerts().items.filter((i) => i.source === "CI toolchain");
+      expect(combined).toContainEqual(
+        expect.objectContaining({
+          source: "CI toolchain",
+          name: "tool drift: ci-x86-2",
+          state: "firing",
+          detail: "missing vp@>=0.1; prefix mode:.local:0775",
+        }),
+      );
     } finally {
       fleet.close();
     }

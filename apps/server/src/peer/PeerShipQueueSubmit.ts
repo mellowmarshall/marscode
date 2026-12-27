@@ -237,10 +237,18 @@ export async function handlePeerSubmit(input: {
 
     NodeFS.writeFileSync(bundlePath, bundleBytes, { mode: 0o600 });
     try {
-      let verified = await git(deps.run, primary, ["bundle", "verify", bundlePath]);
+      // `git bundle verify` executes no hooks, so skip `-c core.hooksPath=/dev/null` for compatibility with older host-guards.
+      const verifyBundle = () =>
+        deps.run({
+          command: "git",
+          args: ["bundle", "verify", bundlePath],
+          cwd: primary,
+          env: { GIT_TERMINAL_PROMPT: "0" },
+        });
+      let verified = await verifyBundle();
       if (verified.exitCode !== 0) {
         await git(deps.run, primary, ["fetch", "-q", "origin"]);
-        verified = await git(deps.run, primary, ["bundle", "verify", bundlePath]);
+        verified = await verifyBundle();
       }
       if (verified.exitCode !== 0) {
         const detail = (verified.stderr || verified.stdout).trim().split("\n").at(-1) ?? "";

@@ -15,6 +15,11 @@ import {
 } from "./ciHosts.ts";
 import { dataRootUnderHome, dataRootUnderHomeNote } from "./dataRootPolicy.ts";
 import { evaluateToolState, type ToolCheckState } from "./ciToolVersion.ts";
+import {
+  buildHostPrefixProbeScript,
+  formatPrefixDriftRow,
+  parsePrefixDrift,
+} from "./hostPrefixPolicy.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { buildRootGrantRequest, planToolProvides } from "./rootGrant.ts";
 import { sshRemoteCommandRunner, type RemoteCommandRunner } from "./sshExec.ts";
@@ -173,10 +178,12 @@ function safeUsername(): string {
  */
 export function buildHostProbeScript(manifest: CiHostsManifest): string {
   const lines: string[] = [
+    'printf "__umask\\t%s\\n" "$(umask)"',
     buildToolchainShellSetup(),
     'printf "__os\\t%s\\n" "$(uname -s | tr "[:upper:]" "[:lower:]")"',
     'printf "__arch\\t%s\\n" "$(uname -m)"',
     'printf "__home\\t%s\\n" "$HOME"',
+    buildHostPrefixProbeScript(manifest.prefix_policy),
     'pd=$(mktemp -d) || { echo "ci probe: no temporary directory" >&2; exit 1; }',
     "trap 'rm -rf \"$pd\"' EXIT",
   ];
@@ -241,10 +248,13 @@ export async function execOnHost(
     return runRemote(host.ssh, bashScript, options);
   }
   const runLocal = deps.runLocal ?? nodeProcessRunner;
-  const env = buildToolchainEnv(process.env, {
-    homeDir: deps.homeDir,
-    dataRoot: expandDataRoot(host.data_root, deps.homeDir),
-  });
+  const env = buildToolchainEnv(
+    deps.homeDir ? { ...process.env, HOME: deps.homeDir } : process.env,
+    {
+      homeDir: deps.homeDir,
+      dataRoot: expandDataRoot(host.data_root, deps.homeDir),
+    },
+  );
   return runLocal({
     command: "bash",
     args: ["-c", bashScript],
@@ -275,7 +285,13 @@ export async function probeCiHost(input: {
         : 0;
     if (st.mtimeMs >= manifestMtime && nowMs - st.mtimeMs < ttlMs) {
       const cached = readProbeFile(probePath);
-      if (cached && Object.keys(input.manifest.toolchain).every((k) => k in cached)) return cached;
+      if (
+        cached &&
+        "__prefix_drift" in cached &&
+        Object.keys(input.manifest.toolchain).every((k) => k in cached)
+      ) {
+        return cached;
+      }
     }
   }
 
@@ -328,6 +344,10 @@ export function evaluateHostCheckEntry(input: {
   }
 
   const platform = probe.__os ?? null;
+  for (const item of parsePrefixDrift(probe.__prefix_drift)) {
+    drift.push(formatPrefixDriftRow(item, host.name));
+    hasDrift = true;
+  }
   const tools: HostCheckToolRow[] = [];
   const needsRootLacks: string[] = [];
   for (const [toolName, toolSpec] of Object.entries(manifest.toolchain)) {

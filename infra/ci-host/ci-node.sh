@@ -26,6 +26,7 @@
 # node while it runs and is at or above the provisioned build (an nvm Node the
 # owner keeps current), otherwise the provisioned build.
 set -euo pipefail
+umask 022
 
 t="$HOME/.local/share/ship-queue-ci"
 

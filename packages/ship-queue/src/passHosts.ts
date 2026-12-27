@@ -15,6 +15,7 @@ import {
 import { computeHostLacks } from "./ciToolVersion.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { buildHostProbeScript, parseProbeOutput } from "./hostProbe.ts";
+import { stripHostMetaProbeKeys } from "./hostPrefixPolicy.ts";
 import { dumpPassClaims, ingestPassClaims } from "./passRecord.ts";
 import type { PassContext } from "./passTypes.ts";
 import { buildToolchainEnv, buildToolchainShellSetup } from "./toolchainEnv.ts";
@@ -91,7 +92,7 @@ export async function probeThisHost(
     timeoutMs: 120_000,
   });
   if (res.exitCode !== 0 || !res.stdout.includes("\t")) return null;
-  const probe = parseProbeOutput(res.stdout);
+  const probe = stripHostMetaProbeKeys(parseProbeOutput(res.stdout));
   return Object.keys(probe).length > 0 ? probe : null;
 }
 

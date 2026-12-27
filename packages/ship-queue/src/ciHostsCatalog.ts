@@ -54,10 +54,20 @@ export function applyToolCatalog(
       ],
     };
   }
+  if (manifest.prefix_policy !== undefined) {
+    return {
+      raw: manifest,
+      catalogApplied: false,
+      warnings: [
+        `the host-local manifest declares prefix_policy without a toolchain; keep only "hosts" in the host-local file (${TOOL_CATALOG_SOURCE} holds catalog policy)`,
+      ],
+    };
+  }
   const merged: Record<string, unknown> = {
     ...manifest,
     toolchain: catalog.toolchain,
     ...(catalog.guards !== undefined ? { guards: catalog.guards } : {}),
+    ...(catalog.prefix_policy !== undefined ? { prefix_policy: catalog.prefix_policy } : {}),
   };
   if (merged.note === undefined && typeof catalog.note === "string") merged.note = catalog.note;
   return { raw: merged, catalogApplied: true, warnings: [] };
