@@ -185,35 +185,41 @@ export async function readRemotePayloadSha(
   return PAYLOAD_SHA_RE.test(sha) ? sha : null;
 }
 
-/** Reads the post-reconciliation commit SHA stamped inside `REMOTE_PAYLOAD_DIR` on `host`, or `null` if absent. */
+/**
+ * Reads the post-reconciliation commit SHA stamped inside `REMOTE_PAYLOAD_DIR` on `host`,
+ * returning `null` if absent or if the unpacked payload SHA no longer matches it.
+ */
 export async function readRemoteReconciledSha(
   host: CiHostEntry,
   deps?: HostExecDeps,
 ): Promise<string | null> {
-  const res = await execOnHost(
-    host,
-    `cat "${REMOTE_PAYLOAD_DIR}/${REMOTE_RECONCILED_SHA_FILE}" 2>/dev/null || true`,
-    deps,
-    { timeoutMs: 15_000 },
-  ).catch(() => null);
+  const script = [
+    `d="${REMOTE_PAYLOAD_DIR}"`,
+    `read_pair() { r=$(cat "$d/${REMOTE_RECONCILED_SHA_FILE}" 2>/dev/null || true); p=$(cat "$d/${REMOTE_PAYLOAD_SHA_FILE}" 2>/dev/null || true); if [ -n "$r" ] && [ "$r" = "$p" ]; then printf '%s\\n' "$r"; fi; }`,
+    'if [ -d "$d" ] && command -v flock >/dev/null 2>&1; then (flock -s -w 15 9 && read_pair) 9>"$d.lock"; else read_pair; fi',
+  ].join("; ");
+  const res = await execOnHost(host, script, deps, { timeoutMs: 15_000 }).catch(() => null);
   if (!res || res.exitCode !== 0) return null;
   const sha = res.stdout.trim();
   return PAYLOAD_SHA_RE.test(sha) ? sha : null;
 }
 
-/** Atomically stamps `REMOTE_RECONCILED_SHA_FILE` inside `REMOTE_PAYLOAD_DIR` after tool reconciliation succeeds. */
+/**
+ * Atomically stamps `REMOTE_RECONCILED_SHA_FILE` inside `REMOTE_PAYLOAD_DIR` under the same
+ * `"$d.lock"` used by `syncCiHostPayload`, refusing to stamp if the unpacked payload SHA changed.
+ */
 export async function writeRemoteReconciledSha(
   host: CiHostEntry,
   sha: string,
   deps?: HostExecDeps,
 ): Promise<boolean> {
   if (!PAYLOAD_SHA_RE.test(sha)) return false;
-  const res = await execOnHost(
-    host,
-    `d="${REMOTE_PAYLOAD_DIR}"; [ -d "$d" ] && tmp="$d/${REMOTE_RECONCILED_SHA_FILE}.tmp.$$" && printf '%s\\n' '${sha}' > "$tmp" && mv "$tmp" "$d/${REMOTE_RECONCILED_SHA_FILE}"`,
-    deps,
-    { timeoutMs: 15_000 },
-  ).catch(() => null);
+  const script = [
+    `d="${REMOTE_PAYLOAD_DIR}"`,
+    `stamp() { [ -d "$d" ] || return 1; cur=$(cat "$d/${REMOTE_PAYLOAD_SHA_FILE}" 2>/dev/null || true); [ "$cur" = '${sha}' ] || return 1; tmp="$d/${REMOTE_RECONCILED_SHA_FILE}.tmp.$$"; printf '%s\\n' '${sha}' > "$tmp" && mv "$tmp" "$d/${REMOTE_RECONCILED_SHA_FILE}"; }`,
+    'if command -v flock >/dev/null 2>&1; then (flock -w 120 9 && stamp) 9>"$d.lock"; else stamp; fi',
+  ].join("; ");
+  const res = await execOnHost(host, script, deps, { timeoutMs: 15_000 }).catch(() => null);
   return Boolean(res && res.exitCode === 0);
 }
 

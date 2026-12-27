@@ -178,6 +178,25 @@ export function recordHostSyncSuccessStamp(queueRoot: string, hostName: string, 
   writeStamp(attemptStampPath(queueRoot, hostName), sha);
 }
 
+/** Records a failed sync/reconcile attempt with cooldown so pre-route checks retry after expiry. */
+export function recordHostSyncFailureStamp(
+  queueRoot: string,
+  hostName: string,
+  sha: string,
+  nowMs: number = Date.now(),
+): void {
+  writeStamp(attemptStampPath(queueRoot, hostName), sha, nowMs);
+}
+
+/** Clears any prior local sync stamp before replacing a remote host's payload. */
+export function clearHostSyncStamp(queueRoot: string, hostName: string): void {
+  try {
+    NodeFS.rmSync(attemptStampPath(queueRoot, hostName), { force: true });
+  } catch {
+    // Non-fatal: stamp may not exist.
+  }
+}
+
 export type RemoteHostSyncOutcome =
   | { readonly status: "skipped"; readonly reason: string }
   | { readonly status: "already_checked"; readonly sha: string }

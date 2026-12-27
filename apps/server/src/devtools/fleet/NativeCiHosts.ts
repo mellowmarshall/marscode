@@ -215,14 +215,18 @@ export class NativeCiHosts {
       this.lastError = `hosts check: ${res.error ?? "failed"}`;
       return { ok: false, message: this.lastError };
     }
+    const reportFp = res.report.catalog_fingerprint;
+    const stampedHosts = (
+      res.report.hosts as unknown as ReadonlyArray<Record<string, unknown>>
+    ).map((row) =>
+      reportFp && !row.catalog_fingerprint ? { ...row, catalog_fingerprint: reportFp } : row,
+    );
     const wireReport: FleetHostsReport = {
       schema: 1,
       at: res.report.at,
       ...(res.report.manifest ? { manifest: res.report.manifest } : {}),
-      ...(res.report.catalog_fingerprint
-        ? { catalog_fingerprint: res.report.catalog_fingerprint }
-        : {}),
-      hosts: res.report.hosts as unknown as ReadonlyArray<Record<string, unknown>>,
+      ...(reportFp ? { catalog_fingerprint: reportFp } : {}),
+      hosts: stampedHosts,
       settings: res.report.settings,
     };
     const merged =

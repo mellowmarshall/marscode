@@ -25,6 +25,7 @@ import {
   readRemoteReconciledSha,
   REMOTE_PAYLOAD_SHA_FILE,
   REMOTE_RECONCILED_SHA_FILE,
+  writeRemoteReconciledSha,
 } from "./payloadBundles.ts";
 import { fixtureCleanups, makeFixture } from "./testing/shipStepsFixture.ts";
 
@@ -837,5 +838,148 @@ describe("ciHostSync", () => {
       "utf8",
     ).trim();
     expect(stampedSha).toBe(originSha);
+  });
+
+  it("invalidates prior local success stamp when a repeat hosts sync fails at the same SHA and refuses mismatched remote reconcile stamps", async () => {
+    const { root: marscodeRoot, sha } = makeFakeMarscodeRepo();
+    const work = mkTempDir("sq-repeat-sync-fail-");
+    const queueRoot = NodePath.join(work, "queue");
+    const dataRoot = NodePath.join(work, "data");
+    const remoteHome = mkTempDir("sq-repeat-sync-remote-");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    seedPayloadCache(dataRoot, sha);
+    writeManifest(manifestPath, dataRoot);
+    const host: CiHostEntry & { readonly ssh: string } = {
+      name: "remote-a",
+      priority: 1,
+      ssh: "remote-a-ssh",
+      role: "ci",
+      data_root: "/srv/ci",
+    };
+
+    let failPlaybook = false;
+    let nowMs = 1_798_000_000_000;
+    const hostDeps: HostExecDeps = {
+      homeDir: work,
+      nowMs: () => nowMs,
+      runRemote: async (_ssh, script, opts) => {
+        if (script.includes("MARSCODE_EXCEPTIONS_SYNC=")) {
+          return { exitCode: 0, stdout: "MARSCODE_EXCEPTIONS_SYNC=removed\n", stderr: "" };
+        }
+        if (script.includes("install-playbook")) {
+          return failPlaybook
+            ? { exitCode: 1, stdout: "", stderr: "playbook install boom" }
+            : { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (script.includes("install-runlog") || script.includes("install-guards")) {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (script.includes("__os")) {
+          return {
+            exitCode: 0,
+            stdout:
+              "__os\tlinux\n__arch\tx86_64\n__prefix_drift\tok\nplaybook\t6.0.0\nrunlog\tpresent\n",
+            stderr: "",
+          };
+        }
+        const res = NodeChildProcess.spawnSync("bash", ["-c", script], {
+          cwd: remoteHome,
+          env: { ...process.env, HOME: remoteHome },
+          input: opts?.stdin ?? "",
+          encoding: "utf8",
+        });
+        return { exitCode: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+      },
+    };
+
+    // 1. Initial hosts sync succeeds and writes both local success stamp and remote reconciled SHA.
+    const rc1 = await runHostsSyncSubcommand({
+      root: queueRoot,
+      rest: ["remote-a", "--source", marscodeRoot, "--ref", sha, "--reconcile-tools"],
+      manifestPath,
+      usage: "usage\n",
+      io: { stdout: () => {}, stderr: () => {}, env: {}, cwd: marscodeRoot },
+      hostDeps,
+    });
+    expect(rc1).toBe(0);
+    expect(await readRemoteReconciledSha(host, hostDeps)).toBe(sha);
+
+    // 2. Repeat hosts sync at the same SHA swaps payload (clearing remote reconciled SHA) then fails.
+    failPlaybook = true;
+    const rc2 = await runHostsSyncSubcommand({
+      root: queueRoot,
+      rest: ["remote-a", "--source", marscodeRoot, "--ref", sha, "--reconcile-tools"],
+      manifestPath,
+      usage: "usage\n",
+      io: { stdout: () => {}, stderr: () => {}, env: {}, cwd: marscodeRoot },
+      hostDeps,
+    });
+    expect(rc2).toBe(1);
+    expect(await readRemoteReconciledSha(host, hostDeps)).toBeNull();
+
+    // 3. After cooldown, pre-route check must NOT return already_checked; it recovers cleanly.
+    failPlaybook = false;
+    nowMs += FAILED_RETRY_COOLDOWN_MS + 1;
+    const recovered = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: () => {},
+      manifestPath,
+      marscodeRoot,
+      nowMs,
+      deps: hostDeps,
+    });
+    expect(recovered).toEqual({ status: "synced", sha });
+    expect(await readRemoteReconciledSha(host, hostDeps)).toBe(sha);
+
+    // 4. Concurrent sync safety: refuse to stamp a SHA that disagrees with .marscode-payload-sha.
+    const otherSha = "b".repeat(40);
+    expect(await writeRemoteReconciledSha(host, otherSha, hostDeps)).toBe(false);
+    expect(await readRemoteReconciledSha(host, hostDeps)).toBe(sha);
+
+    // Manually corrupting .marscode-reconciled-sha to mismatch .marscode-payload-sha yields null.
+    NodeFS.writeFileSync(
+      NodePath.join(
+        remoteHome,
+        ".local/share/ship-queue-ci/marscode-ci-host",
+        REMOTE_RECONCILED_SHA_FILE,
+      ),
+      `${otherSha}\n`,
+      "utf8",
+    );
+    expect(await readRemoteReconciledSha(host, hostDeps)).toBeNull();
+  });
+
+  it("terminates detached nodeProcessRunner child trees when the parent receives SIGTERM", () => {
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- POSIX process-group SIGTERM test outside Effect runtime.
+    if (NodeOS.platform() === "win32") return;
+    const work = mkTempDir("sq-sigterm-tree-");
+    const readyFile = NodePath.join(work, "ready");
+    const lateMarker = NodePath.join(work, "late-write");
+    const runnerPath = NodePath.resolve(import.meta.dirname, "nodeProcess.ts");
+    const helper = NodePath.join(work, "parent.mjs");
+    NodeFS.writeFileSync(
+      helper,
+      `import { nodeProcessRunner } from ${JSON.stringify(`file://${runnerPath}`)};
+await nodeProcessRunner({
+  command: "bash",
+  args: ["-c", "trap '' TERM; printf ready > '$1'; sleep 0.6; printf escaped > '$2'", "--", ${JSON.stringify(readyFile)}, ${JSON.stringify(lateMarker)}],
+  cwd: ${JSON.stringify(work)},
+  timeoutMs: 60000,
+});
+`,
+      "utf8",
+    );
+
+    const proc = NodeChildProcess.spawnSync(process.execPath, [helper], {
+      cwd: work,
+      encoding: "utf8",
+      timeout: 350,
+    });
+    expect(proc.status).not.toBe(0);
+    // Even after waiting past the child's 600ms delay, SIGKILL must have stopped the detached group.
+    const wait = NodeChildProcess.spawnSync("sleep", ["0.7"], { encoding: "utf8" });
+    expect(wait.status).toBe(0);
+    expect(NodeFS.existsSync(lateMarker)).toBe(false);
   });
 });

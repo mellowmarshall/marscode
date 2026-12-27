@@ -2,7 +2,12 @@ import * as NodeOS from "node:os";
 
 import { syncExceptionsToRemoteHost } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest } from "./ciHosts.ts";
-import { reconcileMarscodeToolsOnHost, recordHostSyncSuccessStamp } from "./ciHostSync.ts";
+import {
+  clearHostSyncStamp,
+  reconcileMarscodeToolsOnHost,
+  recordHostSyncFailureStamp,
+  recordHostSyncSuccessStamp,
+} from "./ciHostSync.ts";
 import { DEFAULT_HOST_IDLE_WAIT_MS, withHostMaintenanceLock } from "./hostMaintenanceLock.ts";
 import { syncCiHostPayload } from "./hostPayloadSync.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
@@ -122,6 +127,7 @@ export async function runHostsSyncSubcommand(input: {
           io.stdout(`waiting for active CI job(s) on ${host.name}: ${ids.join(",")}\n`),
       },
       async (): Promise<boolean> => {
+        clearHostSyncStamp(root, host.name);
         const res = await syncCiHostPayload({
           host,
           marscodeRoot,
@@ -130,6 +136,7 @@ export async function runHostsSyncSubcommand(input: {
           deps: hostDeps,
         });
         if (!res.ok) {
+          if (res.sha) recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
           io.stderr(`ship-queue hosts sync: ${host.name}: ${res.error ?? "failed"}\n`);
           return false;
         }
@@ -159,6 +166,7 @@ export async function runHostsSyncSubcommand(input: {
               })
             : null;
           if (syncedManifest && (!syncedManifest.ok || !syncedManifest.manifest)) {
+            if (res.sha) recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
             io.stderr(`ship-queue hosts sync: ${syncedManifest.errors.join("; ")}\n`);
             return false;
           }
@@ -169,11 +177,13 @@ export async function runHostsSyncSubcommand(input: {
             deps: hostDeps,
           });
           if (!rec.ok) {
+            if (res.sha) recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
             io.stderr(`ship-queue hosts sync: ${rec.message}\n`);
             return false;
           }
           if (res.sha) {
             if (host.ssh !== null && !(await writeRemoteReconciledSha(host, res.sha, hostDeps))) {
+              recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
               io.stderr(
                 `ship-queue hosts sync: ${host.name}: failed to write remote reconciled SHA stamp\n`,
               );
@@ -195,11 +205,13 @@ export async function runHostsSyncSubcommand(input: {
             deps: hostDeps,
           });
           if (!prov.ok) {
+            if (res.sha) recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
             io.stderr(`ship-queue hosts sync: ${prov.message}\n`);
             return false;
           }
           if (res.sha) {
             if (host.ssh !== null && !(await writeRemoteReconciledSha(host, res.sha, hostDeps))) {
+              recordHostSyncFailureStamp(root, host.name, res.sha, hostDeps?.nowMs?.());
               io.stderr(
                 `ship-queue hosts sync: ${host.name}: failed to write remote reconciled SHA stamp\n`,
               );
