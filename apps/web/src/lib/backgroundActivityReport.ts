@@ -5,6 +5,7 @@ import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as DateTime from "effect/DateTime";
 import type * as Fiber from "effect/Fiber";
 
+import { isPageInView } from "./documentActivity";
 import { randomUUID } from "./utils";
 
 const CLIENT_ID_STORAGE_KEY = "t3.backgroundActivity.clientId";
@@ -128,10 +129,10 @@ export function createActivityReport(
     environmentId,
     clientId: getClientId(),
     clientKind: resolveClientKind(),
-    visible: document.visibilityState === "visible",
+    visible: isPageInView(window),
     focused: document.hasFocus(),
     recentlyInteracted: wasRecentlyInteracted(lastInteractionAtMs, observedAtMs),
-    appState: document.visibilityState === "visible" ? "active" : "background",
+    appState: isPageInView(window) ? "active" : "background",
     scopes,
     ttlMs: LEASE_TTL_MS,
     observedAt: DateTime.makeUnsafe(observedAtMs),

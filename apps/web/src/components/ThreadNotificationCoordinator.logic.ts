@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import {
   effectiveSnoozed,
+  hasUnseenPermissionDenial,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -62,7 +63,8 @@ export function deriveThreadNotificationState(
       ? `${status}:${requestId}`
       : `${thread.latestRun?.runId ?? ""}:${status}`;
   const completed = status === "ready" && thread.latestRun?.status === "completed";
-  const settled = completed && !monitorHoldsWakeCompletion(rawThread);
+  const settled =
+    completed && (hasUnseenPermissionDenial(thread) || !monitorHoldsWakeCompletion(rawThread));
   const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
   const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
   return {

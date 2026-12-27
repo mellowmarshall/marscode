@@ -21,6 +21,21 @@ export default defineConfig({
         command: "node scripts/typecheck.mjs",
         cache: { input: [{ auto: true }, "!.astro/**"] },
       },
+      test: {
+        command: "vp test run",
+        cache: {
+          // Vitest reads and rewrites these caches while running otherwise unchanged tests;
+          // ignore Astro's generated .astro/ directory to match typecheck above.
+          input: [
+            { auto: true },
+            "!.astro/**",
+            "!**/node_modules/.vite/**",
+            "!**/node_modules/.vitest-cache/**",
+          ],
+          output: [],
+          untrackedEnv: ["GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY"],
+        },
+      },
     },
   },
 });

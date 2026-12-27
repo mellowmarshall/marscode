@@ -1213,6 +1213,15 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (191, '1970-01-01 00:00:00', 'ResumingMessageIndex');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (192, '1970-01-01 00:00:00', 'RunningNativeSubagentIndex');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (193, '1970-01-01 00:00:00', 'RefreshMultilineInlineCodeSearchText');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (194, '1970-01-01 00:00:00', 'SharedSessionSubagentIndexes');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (2, '1970-01-01 00:00:00', 'OrchestrationCommandReceipts');
 
 -- @statement
@@ -1599,9 +1608,6 @@ CREATE INDEX orchestration_v2_projection_provider_sessions_provider_status_idx O
 CREATE INDEX orchestration_v2_projection_provider_threads_thread_idx ON orchestration_v2_projection_provider_threads(thread_id);
 
 -- @statement
-CREATE INDEX orchestration_v2_projection_provider_threads_session_idx ON orchestration_v2_projection_provider_threads(provider_session_id);
-
--- @statement
 CREATE INDEX orchestration_v2_projection_provider_threads_owner_idx ON orchestration_v2_projection_provider_threads(owner_node_id);
 
 -- @statement
@@ -1672,9 +1678,6 @@ CREATE INDEX orchestration_v2_projection_subagents_thread_idx ON orchestration_v
 
 -- @statement
 CREATE INDEX orchestration_v2_projection_subagents_parent_node_idx ON orchestration_v2_projection_subagents(parent_node_id);
-
--- @statement
-CREATE INDEX orchestration_v2_projection_subagents_provider_thread_idx ON orchestration_v2_projection_subagents(provider_thread_id);
 
 -- @statement
 CREATE INDEX orchestration_v2_projection_subagents_child_thread_idx ON orchestration_v2_projection_subagents(child_thread_id);
@@ -2473,6 +2476,19 @@ CREATE INDEX orchestration_v2_projection_messages_resuming_idx
     OR (json_extract(payload_json, '$.createdBy') = 'agent'
       AND json_extract(payload_json, '$.creationSource') = 'mcp')
   END;
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_subagents_running_native_idx
+    ON orchestration_v2_projection_subagents(thread_id)
+    WHERE origin = 'provider_native' AND status = 'running';
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_provider_threads_session_idx
+    ON orchestration_v2_projection_provider_threads(provider_session_id, provider_thread_id);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_subagents_provider_thread_idx
+    ON orchestration_v2_projection_subagents(provider_thread_id, thread_id);
 
 -- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert

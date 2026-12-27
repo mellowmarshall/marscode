@@ -223,7 +223,11 @@ export const make = Effect.gen(function* () {
   // Starts now so the first client does not wait for its timeout.
   if (config.privateNetworkOnly) yield* Effect.forkDetach(onCloudVm);
 
-  const servedEndpoint = yield* Ref.make<Option.Option<string>>(Option.none());
+  const serveState = yield* Ref.make<{
+    readonly servedUrl: Option.Option<string>;
+    readonly httpsOwnsPort: boolean;
+    readonly tailnetIpv4Addresses: ReadonlyArray<string>;
+  }>({ servedUrl: Option.none(), httpsOwnsPort: false, tailnetIpv4Addresses: [] });
   const magicDnsEndpoint = yield* Ref.make<Option.Option<string>>(Option.none());
   let tailscaleSeq = 0;
   let latestMagicDnsSeq = 0;
@@ -289,17 +293,25 @@ export const make = Effect.gen(function* () {
     const endpoints = yield* config.loopbackByDefault
       ? resolveConnectOnly
       : resolveBound(config.host);
-    const servedUrl = yield* Ref.get(servedEndpoint);
+    const { servedUrl, httpsOwnsPort, tailnetIpv4Addresses } = yield* Ref.get(serveState);
     const magicDnsUrl = yield* Ref.get(magicDnsEndpoint);
     const hasBoundTailnet = endpoints.some((endpoint) => endpoint.kind === "tailnet");
+    // Serve answers plain HTTP on its HTTPS port with a 400, so those addresses cannot connect.
+    const usable = httpsOwnsPort
+      ? endpoints.filter(
+          (endpoint) =>
+            endpoint.kind !== "tailnet" &&
+            !tailnetIpv4Addresses.includes(new URL(endpoint.httpBaseUrl).hostname),
+        )
+      : endpoints;
     const extra: Array<ServerDirectEndpoint> = [];
     if (Option.isSome(servedUrl)) {
       extra.push({ kind: "tailnet", httpBaseUrl: servedUrl.value });
     }
-    if (hasBoundTailnet && Option.isSome(magicDnsUrl)) {
+    if (!httpsOwnsPort && hasBoundTailnet && Option.isSome(magicDnsUrl)) {
       extra.push({ kind: "tailnet", httpBaseUrl: magicDnsUrl.value });
     }
-    return extra.length === 0 ? endpoints : [...endpoints, ...extra];
+    return extra.length === 0 ? usable : [...usable, ...extra];
   });
 
   const runTailscaleDiscovery = Effect.gen(function* () {
@@ -310,11 +322,21 @@ export const make = Effect.gen(function* () {
         latestMagicDnsSeq = seq;
         return Ref.set(magicDnsEndpoint, value);
       });
-    const setServed = (value: Option.Option<string>) =>
+    const setServed = (
+      update: (current: {
+        readonly servedUrl: Option.Option<string>;
+        readonly httpsOwnsPort: boolean;
+        readonly tailnetIpv4Addresses: ReadonlyArray<string>;
+      }) => {
+        readonly servedUrl: Option.Option<string>;
+        readonly httpsOwnsPort: boolean;
+        readonly tailnetIpv4Addresses: ReadonlyArray<string>;
+      },
+    ) =>
       Effect.suspend(() => {
         if (seq < latestServedSeq) return Effect.void;
         latestServedSeq = seq;
-        return Ref.set(servedEndpoint, value);
+        return Ref.update(serveState, update);
       });
 
     const hasBoundTailnet = resolveBoundEndpoints({
@@ -332,15 +354,21 @@ export const make = Effect.gen(function* () {
           Effect.gen(function* () {
             statusRead = true;
             const magicDnsName = status.running === false ? null : status.magicDnsName;
+            const tailnetIpv4Addresses =
+              status.running === false ? [] : status.tailnetIpv4Addresses;
             const magicDnsHttpUrl =
               hasBoundTailnet && magicDnsName !== null
                 ? Option.fromNullishOr(buildTailnetHttpBaseUrl(magicDnsName, config.port))
                 : Option.none<string>();
             yield* setMagicDns(magicDnsHttpUrl);
             if (!config.tailscaleServeEnabled) return;
-            const servedUrl =
+            const nextState =
               magicDnsName === null
-                ? Option.none<string>()
+                ? {
+                    servedUrl: Option.none<string>(),
+                    httpsOwnsPort: false,
+                    tailnetIpv4Addresses,
+                  }
                 : yield* Effect.suspend(() => {
                     const httpBaseUrl = buildTailscaleHttpsBaseUrl({
                       magicDnsName,
@@ -350,12 +378,16 @@ export const make = Effect.gen(function* () {
                       baseUrl: httpBaseUrl,
                       environmentId,
                     }).pipe(
-                      Effect.map((reachable) =>
-                        reachable ? Option.some(httpBaseUrl) : Option.none<string>(),
-                      ),
+                      Effect.map((result) => ({
+                        servedUrl:
+                          result === "matched" ? Option.some(httpBaseUrl) : Option.none<string>(),
+                        httpsOwnsPort:
+                          result !== "unreachable" && config.tailscaleServePort === config.port,
+                        tailnetIpv4Addresses,
+                      })),
                     );
                   });
-            yield* setServed(servedUrl);
+            yield* setServed(() => nextState);
           }),
         ),
         Effect.timeoutOption(TAILSCALE_ENDPOINT_TIMEOUT),
@@ -365,7 +397,10 @@ export const make = Effect.gen(function* () {
       );
       if (Option.isNone(completed)) {
         if (!statusRead) yield* setMagicDns(Option.none());
-        if (config.tailscaleServeEnabled) yield* setServed(Option.none());
+        // No answer does not show that Serve released the port, so only the unverified URL goes.
+        if (config.tailscaleServeEnabled) {
+          yield* setServed((current) => ({ ...current, servedUrl: Option.none<string>() }));
+        }
       }
     } else {
       yield* setMagicDns(Option.none());

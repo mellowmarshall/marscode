@@ -31,6 +31,7 @@ import {
   type PendingRetry,
   type ReportAttempt,
 } from "./backgroundActivityReport";
+import { isPageInView, subscribePageInView } from "./documentActivity";
 
 const REPORT_INTERVAL_MS = 75_000;
 // Capped tightly so a stalled lookup cannot push renewals past the 120s lease.
@@ -90,6 +91,7 @@ export const layer = Layer.effectDiscard(
     const stateWatchers = new Map<EnvironmentId, Fiber.Fiber<void, never>>();
     let nextAttemptSeq = 0;
     let disposed = false;
+    let stopWatchingView = () => {};
 
     const cancelPendingLookup = (environmentId: EnvironmentId) => {
       const pending = lookupInFlightByEnvironment.get(environmentId);
@@ -157,7 +159,7 @@ export const layer = Layer.effectDiscard(
       requestReport();
     };
     const handleVisibilityChange = () => {
-      if (document.visibilityState !== "visible") {
+      if (!isPageInView(window)) {
         cancelAllPendingRetries();
       }
       requestReport();
@@ -238,7 +240,7 @@ export const layer = Layer.effectDiscard(
               retryRecord.cancelled ||
               pendingRetryByEnvironment.get(environmentId) !== retryRecord ||
               latestAttemptByEnvironment.get(environmentId)?.attemptSeq !== attemptSeq ||
-              document.visibilityState !== "visible"
+              !isPageInView(window)
             ) {
               return;
             }
@@ -399,12 +401,7 @@ export const layer = Layer.effectDiscard(
                 }
                 if (Exit.isFailure(exit)) {
                   lastSentByEnvironment.delete(environmentId);
-                  if (
-                    !attemptIsRetry &&
-                    payload.visible &&
-                    !disposed &&
-                    document.visibilityState === "visible"
-                  ) {
+                  if (!attemptIsRetry && payload.visible && !disposed && isPageInView(window)) {
                     yield* scheduleRetry(environmentId, currentEntry, attemptSeq);
                   }
                   return;
@@ -445,7 +442,7 @@ export const layer = Layer.effectDiscard(
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         addRetainedScopeListener(requestReport);
-        document.addEventListener("visibilitychange", handleVisibilityChange);
+        stopWatchingView = subscribePageInView(handleVisibilityChange, window);
         window.addEventListener("focus", requestReport);
         window.addEventListener("blur", requestReport);
         window.addEventListener("online", handleOnline);
@@ -462,7 +459,7 @@ export const layer = Layer.effectDiscard(
             cancelPendingLookup(environmentId);
           }
           removeRetainedScopeListener(requestReport);
-          document.removeEventListener("visibilitychange", handleVisibilityChange);
+          stopWatchingView();
           window.removeEventListener("focus", requestReport);
           window.removeEventListener("blur", requestReport);
           window.removeEventListener("online", handleOnline);

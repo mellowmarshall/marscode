@@ -17,6 +17,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -275,7 +276,7 @@ const layerConnect = (
     }),
   );
 
-const layerServeConfig = (host = "127.0.0.1", tailscaleServeEnabled = true) =>
+const layerServeConfig = (host = "127.0.0.1", tailscaleServeEnabled = true, servePort = 443) =>
   Layer.effect(
     ServerConfig.ServerConfig,
     Effect.map(ServerConfig.ServerConfig, (config) => ({
@@ -283,7 +284,7 @@ const layerServeConfig = (host = "127.0.0.1", tailscaleServeEnabled = true) =>
       host,
       port: 3773,
       tailscaleServeEnabled,
-      tailscaleServePort: 443,
+      tailscaleServePort: servePort,
     })),
   ).pipe(
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-direct-" })),
@@ -531,6 +532,146 @@ describe("DirectEndpoints Tailscale Serve", () => {
         yield* Ref.set(probeStatus, 502);
         expect(yield* service.resolve()).toEqual([
           { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+          { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+          { kind: "tailnet", httpBaseUrl: "http://bb-1.tail1234.ts.net:3773/" },
+        ]);
+      }),
+  );
+
+  effectIt.effect(
+    "omits HTTP tailnet addresses while Serve answers HTTPS on the backend port",
+    () =>
+      Effect.gen(function* () {
+        const probeStatus = yield* Ref.make<number | "refused">(200);
+        const service = yield* DirectEndpoints.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              layerServeConfig("0.0.0.0", true, 3773),
+              layerConnect(),
+              Layer.succeed(HostProcess.Platform, "darwin"),
+              // Without a Tailscale IPv6 address only `tailscale status` identifies the tunnel.
+              Layer.succeed(HostProcess.NetworkInterfaces, () => ({
+                en0: INTERFACES.en0,
+                utun5: virtualInterface("100.64.1.2"),
+              })),
+              NodeFileSystem.layer,
+              layerTailscaleUp,
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make((request) =>
+                  Effect.flatMap(Ref.get(probeStatus), (status) =>
+                    status === "refused"
+                      ? Effect.fail(
+                          new HttpClientError.HttpClientError({
+                            reason: new HttpClientError.TransportError({ request }),
+                          }),
+                        )
+                      : Effect.succeed(serveProbeResponse(request, status)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        const lan = { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" };
+
+        expect(yield* service.resolve()).toEqual([
+          lan,
+          { kind: "tailnet", httpBaseUrl: "https://bb-1.tail1234.ts.net:3773/" },
+        ]);
+        yield* Ref.set(probeStatus, 502);
+        expect(yield* service.resolve()).toEqual([lan]);
+        yield* Ref.set(probeStatus, "refused");
+        expect(yield* service.resolve()).toEqual([
+          lan,
+          { kind: "lan", httpBaseUrl: "http://100.64.1.2:3773/" },
+        ]);
+      }),
+  );
+
+  effectIt.effect(
+    "omits plain HTTP MagicDNS and tailnet addresses while Serve owns the backend port on Linux",
+    () =>
+      Effect.gen(function* () {
+        const probeMode = yield* Ref.make<number | "refused">(200);
+        const statusHang = yield* Ref.make(false);
+        const statusStarted = yield* Deferred.make<void>();
+        const service = yield* DirectEndpoints.make.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              layerServeConfig("0.0.0.0", true, 3773),
+              layerConnect(),
+              Layer.succeed(HostProcess.Platform, "linux"),
+              Layer.succeed(HostProcess.NetworkInterfaces, () => INTERFACES),
+              Layer.succeed(FileSystem.FileSystem, FileSystem.makeNoop({})),
+              Layer.succeed(
+                ChildProcessSpawner.ChildProcessSpawner,
+                ChildProcessSpawner.make(() =>
+                  Effect.succeed(
+                    ChildProcessSpawner.makeHandle({
+                      pid: ChildProcessSpawner.ProcessId(1),
+                      exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                      exitStatus: Effect.succeed({
+                        _tag: "Exited",
+                        code: ChildProcessSpawner.ExitCode(0),
+                      }),
+                      isRunning: Effect.succeed(false),
+                      kill: () => Effect.void,
+                      unref: Effect.succeed(Effect.void),
+                      stdin: Sink.drain,
+                      stdout: Stream.fromEffect(
+                        Ref.get(statusHang).pipe(
+                          Effect.flatMap((shouldHang) =>
+                            shouldHang
+                              ? Deferred.succeed(statusStarted, undefined).pipe(
+                                  Effect.andThen(Effect.never),
+                                )
+                              : Effect.succeed(new TextEncoder().encode(TAILSCALE_STATUS_JSON)),
+                          ),
+                        ),
+                      ),
+                      stderr: Stream.empty,
+                      all: Stream.empty,
+                      getInputFd: () => Sink.drain,
+                      getOutputFd: () => Stream.empty,
+                    }),
+                  ),
+                ),
+              ),
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make((request) =>
+                  Effect.flatMap(Ref.get(probeMode), (mode) =>
+                    mode === "refused"
+                      ? Effect.fail(
+                          new HttpClientError.HttpClientError({
+                            reason: new HttpClientError.TransportError({ request }),
+                          }),
+                        )
+                      : Effect.succeed(serveProbeResponse(request, mode)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        const lan = { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" };
+
+        expect(yield* service.resolve()).toEqual([
+          lan,
+          { kind: "tailnet", httpBaseUrl: "https://bb-1.tail1234.ts.net:3773/" },
+        ]);
+        yield* Ref.set(probeMode, 502);
+        expect(yield* service.resolve()).toEqual([lan]);
+        yield* Ref.set(statusHang, true);
+        const revalidating = yield* Effect.forkScoped(service.resolve());
+        yield* Deferred.await(statusStarted);
+        yield* TestClock.adjust(Duration.seconds(4));
+        expect(yield* Fiber.join(revalidating)).toEqual([lan]);
+        yield* Ref.set(statusHang, false);
+        yield* Ref.set(probeMode, "refused");
+        expect(yield* service.resolve()).toEqual([
+          lan,
           { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
           { kind: "tailnet", httpBaseUrl: "http://bb-1.tail1234.ts.net:3773/" },
         ]);

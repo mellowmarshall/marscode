@@ -69,6 +69,12 @@ const inNodeModules = /(^|\/)node_modules\//;
 // tracked sources the key already covers, so a dev server can't change the key mid-run.
 const metroOutputs =
   /^apps\/mobile\/\.generated\/(device-stream|preview-stream|third-party-licenses)\//;
+// Astro regenerates these declarations before checking them. Counting its own
+// outputs as inputs prevents a fresh worktree's first pass from being cached.
+const astroOutputs = new Set([
+  "apps/marketing/.astro/content.d.ts",
+  "apps/marketing/.astro/types.d.ts",
+]);
 
 // Pathspecs don't stop git from walking an ignored directory, and on Windows it follows pnpm's
 // junctions in node_modules until MAX_PATH. `--directory` lists one without entering it.
@@ -104,6 +110,7 @@ export const ignoredCheckInputs = Effect.fn("checkChanged.ignoredCheckInputs")(f
       (file) =>
         !inNodeModules.test(file) &&
         !metroOutputs.test(file) &&
+        !astroOutputs.has(file) &&
         (file.endsWith("/") || checkInput.test(file)),
     )
     .sort();
@@ -162,13 +169,20 @@ export const computeInputKey = Effect.fn("checkChanged.computeInputKey")(functio
   const records = raw.toString().split("\0");
   const trailing = records.pop();
   const rawPaths = records.filter((_, i) => i % 2);
-  const regular = /^:(?:100644|100755|000000) (?:100644|100755|000000) [a-f0-9]+ [a-f0-9]+ [AMD]$/;
+  // Staging replaces Git's zero destination ID with a blob ID. Hash the modes
+  // and worktree bytes so staging an unchanged edit keeps the passing result.
+  const regular =
+    /^:((?:100644|100755|000000) (?:100644|100755|000000)) [a-f0-9]+ [a-f0-9]+ [AMD]$/;
+  const modes = records.filter((_, i) => i % 2 === 0).map((meta) => regular.exec(meta)?.[1]);
   // Links, submodules, unmerged records and non-UTF8 paths still need the full patch.
   const needsPatch =
     trailing !== "" ||
     records.length % 2 !== 0 ||
-    records.some((value, i) => (i % 2 ? value.includes("\uFFFD") : !regular.test(value)));
-  const diff = needsPatch ? yield* git(options.root, ["diff", "--binary", ...flags]) : raw;
+    modes.includes(undefined) ||
+    rawPaths.some((file) => file.includes("\uFFFD"));
+  const diff = needsPatch
+    ? yield* git(options.root, ["diff", "--binary", ...flags])
+    : Buffer.from(modes.join("\0"));
   const changed = needsPatch ? yield* listChangedFiles(options.root, options.base) : rawPaths;
   hash.update(diff);
   options.inputDigests.set(
