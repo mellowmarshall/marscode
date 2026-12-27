@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as HostStateSync from "../peer/HostStateSync.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as CernoStats from "./CernoStats.ts";
@@ -29,8 +30,33 @@ export const handleConfigAndStatsRoute = Effect.fn("DevtoolsConfigRoutes.handle"
     readonly broker: GuardGrantBroker;
     readonly jobRegistry: JobRegistry.JobRegistryService;
     readonly shipQueueRootOverride?: string | undefined;
+    readonly hostStateSync?: HostStateSync.HostStateSync["Service"] | undefined;
   }) {
-    const { method, subPath, url, broker, jobRegistry, shipQueueRootOverride } = input;
+    const { method, subPath, url, broker, jobRegistry, shipQueueRootOverride, hostStateSync } =
+      input;
+
+    if (method === "GET" && subPath === "/host-state") {
+      const svc =
+        hostStateSync ??
+        Option.getOrUndefined(yield* Effect.serviceOption(HostStateSync.HostStateSync));
+      if (!svc) {
+        return jsonResponse({ error: "Host state sync service unavailable" }, 503);
+      }
+      const report = yield* svc.getFleetHostState;
+      return jsonResponse(report);
+    }
+
+    if (method === "POST" && subPath === "/host-state/sync") {
+      const svc =
+        hostStateSync ??
+        Option.getOrUndefined(yield* Effect.serviceOption(HostStateSync.HostStateSync));
+      if (!svc) {
+        return jsonResponse({ error: "Host state sync service unavailable" }, 503);
+      }
+      yield* svc.syncNow;
+      const report = yield* svc.getFleetHostState;
+      return jsonResponse({ ok: true, ...report });
+    }
 
     if (method === "GET" && subPath === "/config/fleet") {
       const providerRegOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);

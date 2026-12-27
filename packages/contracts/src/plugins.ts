@@ -10,6 +10,10 @@ export type PluginId = typeof PluginId.Type;
 export const MANAGED_CLI_PLUGIN_IDS = ["shipQueue", "playbook", "hostGuards"] as const;
 export type ManagedCliPluginId = (typeof MANAGED_CLI_PLUGIN_IDS)[number];
 
+const SOURCE_MANAGED_PLUGIN_IDS = ["cerno"] as const;
+export const SourceManagedPluginId = Schema.Literals(SOURCE_MANAGED_PLUGIN_IDS);
+export type SourceManagedPluginId = typeof SourceManagedPluginId.Type;
+
 export interface PluginCliManifest {
   readonly schema: 1;
   readonly plugins: Readonly<Record<ManagedCliPluginId, { readonly digest: string }>>;

@@ -6,7 +6,7 @@ import type {
   McpServerVariable,
   McpStdioTransport,
 } from "@t3tools/contracts/agentTools";
-import type { PeerLinkMcpSyncEntry } from "@t3tools/contracts/peerLink";
+import type { HostStateMcpEntry } from "@t3tools/contracts/hostState";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import type * as Path from "effect/Path";
 
@@ -225,9 +225,9 @@ export function sanitizeIncomingMcpTransport(
 export function collectSyncableMcpServers(
   settings: Pick<ServerSettings, "mcpServers" | "eagerMcpServers">,
   homeDir: string,
-): ReadonlyArray<PeerLinkMcpSyncEntry> {
+): ReadonlyArray<HostStateMcpEntry> {
   const eagerSet = new Set<string>(settings.eagerMcpServers);
-  const entries: Array<PeerLinkMcpSyncEntry> = [];
+  const entries: Array<HostStateMcpEntry> = [];
   const sortedNames = Object.keys(settings.mcpServers).toSorted();
   for (const rawName of sortedNames) {
     if (entries.length >= MAX_SYNC_MCP_SERVERS) break;
@@ -243,68 +243,4 @@ export function collectSyncableMcpServers(
     });
   }
   return entries;
-}
-
-function variablesEqual(
-  left: ReadonlyArray<McpServerVariable>,
-  right: ReadonlyArray<McpServerVariable>,
-): boolean {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i += 1) {
-    const a = left[i]!;
-    const b = right[i]!;
-    if (a.name !== b.name || a.value !== b.value || a.sensitive !== b.sensitive) return false;
-  }
-  return true;
-}
-
-function oauthEqual(left: McpServerOAuth | undefined, right: McpServerOAuth | undefined): boolean {
-  if (left === right) return true;
-  if (left === undefined || right === undefined) return false;
-  if (
-    left.clientId !== right.clientId ||
-    left.issuer !== right.issuer ||
-    left.tokenEndpoint !== right.tokenEndpoint
-  ) {
-    return false;
-  }
-  const ls = left.clientSecret;
-  const rs = right.clientSecret;
-  if (ls === rs) return true;
-  if (ls === undefined || rs === undefined) return false;
-  return ls.value === rs.value && ls.sensitive === rs.sensitive;
-}
-
-function transportEqual(left: McpServerTransport, right: McpServerTransport): boolean {
-  if (left.type !== right.type) return false;
-  if (left.type === "stdio" && right.type === "stdio") {
-    if (left.command !== right.command || left.args.length !== right.args.length) return false;
-    for (let i = 0; i < left.args.length; i += 1) {
-      if (left.args[i] !== right.args[i]) return false;
-    }
-    return variablesEqual(left.env, right.env);
-  }
-  if (left.type === "http" && right.type === "http") {
-    return (
-      left.url === right.url &&
-      variablesEqual(left.headers, right.headers) &&
-      oauthEqual(left.oauth, right.oauth)
-    );
-  }
-  return false;
-}
-
-export function areMcpSyncEntriesEqual(
-  left: ReadonlyArray<PeerLinkMcpSyncEntry>,
-  right: ReadonlyArray<PeerLinkMcpSyncEntry>,
-): boolean {
-  if (left.length !== right.length) return false;
-  for (let i = 0; i < left.length; i += 1) {
-    const a = left[i]!;
-    const b = right[i]!;
-    if (a.name !== b.name || a.eager !== b.eager || !transportEqual(a.transport, b.transport)) {
-      return false;
-    }
-  }
-  return true;
 }

@@ -87,6 +87,10 @@ export interface PluginCliPaths {
   readonly hostGuardsConfigPath: string;
   readonly legacyHostGuardsConfPath: string;
   readonly receiptPath: string;
+  readonly pluginReposDir: string;
+  readonly cernoShareDir: string;
+  readonly cernoReceiptPath: string;
+  readonly cernoLockPath: string;
 }
 
 export function resolvePluginCliPaths(prefix: string): PluginCliPaths {
@@ -111,6 +115,10 @@ export function resolvePluginCliPaths(prefix: string): PluginCliPaths {
     hostGuardsConfigPath: NodePath.join(hostGuardsLibDir, "host-guards.json"),
     legacyHostGuardsConfPath: NodePath.join(libDir, "host-guards.conf"),
     receiptPath: NodePath.join(toolsLibDir, ".app-plugin-clis.json"),
+    pluginReposDir: NodePath.join(hostGuardsLibDir, "plugin-repos"),
+    cernoShareDir: NodePath.join(prefix, "share", "cerno"),
+    cernoReceiptPath: NodePath.join(hostGuardsLibDir, "plugin-repos", ".cerno-install.json"),
+    cernoLockPath: NodePath.join(hostGuardsLibDir, "plugin-repos", ".cerno-install.lock"),
   };
 }
 

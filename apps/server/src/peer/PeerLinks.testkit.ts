@@ -31,11 +31,10 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as PeerHttp from "./http.ts";
-import * as PeerAgentConfigSync from "./PeerAgentConfigSync.ts";
+import * as HostStateStore from "./HostStateStore.ts";
+import * as HostStateSyncReceiver from "./HostStateSyncReceiver.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 import * as PeerLinks from "./PeerLinks.ts";
-import * as PeerMcpSync from "./PeerMcpSync.ts";
-import * as PeerProviderSync from "./PeerProviderSync.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -86,6 +85,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
   tools: Layer.Layer<never, E, R>,
   /** More of its HTTP routes, whose handlers get the same auth and settings. */
   routes: Layer.Layer<never, E2, R2> = Layer.empty,
+  hostStateOptions?: HostStateSyncReceiver.HostStateSyncReceiverOptions,
 ) =>
   Effect.gen(function* () {
     const descriptor = yield* Ref.make(initial);
@@ -131,9 +131,10 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
             Layer.provide(
               Layer.mergeAll(
                 PeerClientPairing.layerIssuer,
-                PeerProviderSync.layerReceiver,
-                PeerMcpSync.layerReceiver,
-                PeerAgentConfigSync.layerReceiver,
+                HostStateSyncReceiver.makeReceiverLayer({
+                  reconcileSourcePlugins: false,
+                  ...hostStateOptions,
+                }).pipe(Layer.provide(HostStateStore.layerHostStateStore)),
               ),
             ),
           ),

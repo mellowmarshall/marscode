@@ -160,6 +160,7 @@ export function readDevtoolsHostConfig(
 export function writeDevtoolsHostConfig(
   patch: Record<string, unknown>,
   configPath: string = defaultHostConfigPath(),
+  options?: { readonly mtimeMs?: number | undefined },
 ):
   | { readonly ok: true; readonly config: DevtoolsHostConfig }
   | { readonly ok: false; readonly error: string } {
@@ -176,6 +177,14 @@ export function writeDevtoolsHostConfig(
     NodeFS.writeFileSync(tmpPath, `${JSON.stringify(prepared.toPersist, null, 2)}\n`, {
       mode: 0o600,
     });
+    if (options?.mtimeMs !== undefined && Number.isFinite(options.mtimeMs) && options.mtimeMs > 0) {
+      const sec = Math.floor(options.mtimeMs / 1000);
+      try {
+        NodeFS.utimesSync(tmpPath, sec, sec);
+      } catch {
+        // Non-fatal if filesystem rejects utimes.
+      }
+    }
     NodeFS.renameSync(tmpPath, configPath);
     hostConfigReadCache.delete(configPath);
     return { ok: true, config: prepared.config };

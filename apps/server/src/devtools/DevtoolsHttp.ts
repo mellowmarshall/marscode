@@ -21,6 +21,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as ServerConfig from "../config.ts";
 import * as GuardGrants from "../persistence/GuardGrants.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as HostStateSync from "../peer/HostStateSync.ts";
 import {
   checkDevtoolsPluginRoute,
   makePluginStreamAbortGate,
@@ -115,6 +116,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
   shipQueueGate?: PluginStreamAbortGate,
   hostGuardsGate?: PluginStreamAbortGate,
   mrpGate?: PluginStreamAbortGate,
+  hostStateSync?: HostStateSync.HostStateSync["Service"],
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = requestUrl(request);
@@ -276,6 +278,7 @@ export const makeHandler = Effect.fn("DevtoolsHttp.makeHandler")(function* (
     broker,
     jobRegistry,
     shipQueueRootOverride,
+    hostStateSync,
   });
   if (configStatsRes !== null) return configStatsRes;
 
@@ -381,6 +384,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
       const shipQueueGate = yield* makePluginStreamAbortGate((s) => s.plugins.shipQueue.enabled);
       const hostGuardsGate = yield* makePluginStreamAbortGate((s) => s.plugins.hostGuards.enabled);
       const mrpGate = yield* makePluginStreamAbortGate((s) => s.plugins.mrp.enabled);
+      const hostStateSyncOpt = yield* Effect.serviceOption(HostStateSync.HostStateSync);
 
       return HttpRouter.add(
         "*",
@@ -394,6 +398,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
           shipQueueGate,
           hostGuardsGate,
           mrpGate,
+          Option.getOrUndefined(hostStateSyncOpt),
         ).pipe(
           Effect.catchDefect((defect) =>
             Effect.logError("DevtoolsHttp unhandled defect", defect).pipe(

@@ -40,6 +40,7 @@ export const DEVTOOLS_ROUTE_OWNERS: ReadonlyArray<DevtoolsRouteOwnerEntry> = [
   { owner: "core", prefix: "/devdeck" },
   { owner: "core", prefix: "/events" },
   { owner: "core", prefix: "/fleet" },
+  { owner: "core", prefix: "/host-state" },
   { owner: "core", prefix: "/jobs" },
   { owner: "core", prefix: "/reaper" },
   { owner: "core", prefix: "/storage" },
