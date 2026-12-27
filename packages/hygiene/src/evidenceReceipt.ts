@@ -77,7 +77,8 @@ export function detectLayers(
   probes: LayerProbes,
 ): ReadonlyArray<HygieneLayer> {
   const layers: HygieneLayer[] = [];
-  const conf = showFile(root, rev, ".tree-guard.conf") ?? "";
+  const conf =
+    showFile(root, rev, ".ship-queue.conf") ?? showFile(root, rev, ".tree-guard.conf") ?? "";
   const hooksDir = declaredValue(conf, "ship_hooks_path") || ".githooks";
   const preCommit = showFile(root, rev, `${hooksDir}/pre-commit`) ?? "";
   if (new RegExp(`${HYGIENE_BIN}staged\\b`).test(preCommit)) layers.push("pre-commit");

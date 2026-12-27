@@ -120,6 +120,65 @@ describe("the CI turn by hand", () => {
     });
     expect(busy.code).toBe(0);
   });
+
+  it("ci-busy supports --take/--pid/--repo flags and passes through inside SHIP_QUEUE_CI=1", async () => {
+    const fx = makeFixture();
+    const slug = "acme-fixture/sample-repo";
+    const run = liveProcess();
+    const taken = await cli(fx, ["ci-busy", "--take", "--pid", String(run.pid), "--repo", slug]);
+    expect(taken.code).toBe(1);
+    const other = liveProcess();
+    const blocked = await cli(fx, [
+      "ci-busy",
+      "--take",
+      "--pid",
+      String(other.pid),
+      "--repo",
+      slug,
+    ]);
+    expect(blocked.code).toBe(0);
+    expect(blocked.out).toContain(`pid ${run.pid}`);
+    const inCi = await cli(fx, ["ci-busy", "--take", "--pid", String(other.pid), "--repo", slug], {
+      SHIP_QUEUE_CI: "1",
+    });
+    expect(inCi.code).toBe(1);
+  });
+
+  it("ci-turn is re-entrant for an ancestor lock holder and passes through inside SHIP_QUEUE_CI=1", async () => {
+    const fx = makeFixture();
+    const slug = "acme-fixture/sample-repo";
+    const marker1 = NodePath.join(fx.tmp, "reentrant-ancestor");
+    const marker2 = NodePath.join(fx.tmp, "reentrant-ci");
+
+    // Lock held by current process (an ancestor of itself): nested ci-turn passes through without releasing the ancestor lock.
+    const selfTicks = processStartTicks(process.pid);
+    claimLock(repoLockPath(fx.root, slug), { pid: process.pid, startTicks: selfTicks }, () => true);
+    const nested = await cli(fx, [
+      "ci-turn",
+      "--repo",
+      slug,
+      "nested",
+      "--",
+      "bash",
+      "-c",
+      `touch ${marker1}`,
+    ]);
+    expect(nested.code).toBe(0);
+    expect(NodeFS.existsSync(marker1)).toBe(true);
+    expect(NodeFS.existsSync(repoLockPath(fx.root, slug))).toBe(true);
+
+    // Lock held by an unrelated process: SHIP_QUEUE_CI=1 still passes through.
+    const foreign = liveProcess();
+    NodeFS.rmSync(repoLockPath(fx.root, slug), { force: true });
+    claimLock(repoLockPath(fx.root, slug), foreign, () => true);
+    const inCi = await cli(
+      fx,
+      ["ci-turn", "--repo", slug, "ci", "--", "bash", "-c", `touch ${marker2}`],
+      { SHIP_QUEUE_CI: "1" },
+    );
+    expect(inCi.code).toBe(0);
+    expect(NodeFS.existsSync(marker2)).toBe(true);
+  });
 });
 
 describe("deploy", () => {

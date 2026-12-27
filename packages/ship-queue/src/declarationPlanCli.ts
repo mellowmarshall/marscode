@@ -11,6 +11,7 @@ import { unmatchedExactPins } from "./ciToolPins.ts";
 import { parseToolSpec } from "./ciToolVersion.ts";
 import type { SubcommandIo } from "./cliSubcommands.ts";
 import { parseShipDeclaration, scriptOfCommand, type ShipDeclaration } from "./declaration.ts";
+import { readShipConfAtCommit } from "./declarationFile.ts";
 import { declaredKeys, declarationKeyProblems } from "./declarationKeys.ts";
 import { git, gitOut } from "./gitQueries.ts";
 import { readProbeFile } from "./hostProbe.ts";
@@ -114,16 +115,17 @@ export async function runPlanSubcommand(
     (await gitOut(deps.run, dir, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])) ??
     "refs/remotes/origin/main";
   const sha = await gitOut(deps.run, dir, ["rev-parse", "-q", "--verify", `${at}^{commit}`]);
-  const conf = sha ? await gitOut(deps.run, dir, ["show", `${sha}:.tree-guard.conf`]) : null;
-  if (!sha || conf === null) {
-    io.stderr(`ship-queue: plan: ${dir} has no .tree-guard.conf at ${at}\n`);
+  const confRead = sha ? await readShipConfAtCommit(deps.run, dir, sha) : null;
+  if (!sha || confRead === null) {
+    io.stderr(`ship-queue: plan: ${dir} has no .ship-queue.conf (or .tree-guard.conf) at ${at}\n`);
     return 1;
   }
+  const conf = confRead.text;
   const playbookText = (await gitOut(deps.run, dir, ["show", `${sha}:playbook.json`])) ?? "";
-  const decl = parseShipDeclaration(conf, playbookText, ".tree-guard.conf");
+  const decl = parseShipDeclaration(conf, playbookText, confRead.file);
   const problems = [...declarationKeyProblems(conf)];
   io.stdout(`plan ${decl.repo || dir} at ${at} (${sha.slice(0, 12)})\n`);
-  io.stdout("keys (.tree-guard.conf):\n");
+  io.stdout(`keys (${confRead.file}):\n`);
   for (const k of declaredKeys(conf)) {
     io.stdout(
       `  ${k.status === "unknown" ? "UNHANDLED" : k.status === "retired" ? "RETIRED  " : "handled  "} ${k.key}  -> ${k.what}\n`,

@@ -4,8 +4,9 @@ import * as NodeFS from "node:fs";
 import { parseGithubSlug } from "@t3tools/host-guards/repo-scope";
 
 import { parseShipDeclaration } from "./declaration.ts";
+import { readShipConfAtCommit } from "./declarationFile.ts";
 import { migrateStorageConfig } from "./storageConfigMigration.ts";
-import { git, gitOut } from "./gitQueries.ts";
+import { gitOut } from "./gitQueries.ts";
 import { discoverRegisteredRepos } from "./repoRequirements.ts";
 import type { ProcessRunner } from "./types.ts";
 
@@ -97,10 +98,10 @@ export async function declNamesRepo(
 ): Promise<boolean> {
   const sha =
     (await gitOut(run, primary, ["rev-parse", "-q", "--verify", `${rev}^{commit}`])) ?? rev;
-  const conf = await git(run, primary, ["show", `${sha}:.tree-guard.conf`]);
-  if (conf.exitCode !== 0) return false;
+  const conf = await readShipConfAtCommit(run, primary, sha);
+  if (conf === null) return false;
   const playbook = (await gitOut(run, primary, ["show", `${sha}:playbook.json`])) ?? "";
-  return parseShipDeclaration(conf.stdout, playbook, ".tree-guard.conf").repo !== "";
+  return parseShipDeclaration(conf.text, playbook, conf.file).repo !== "";
 }
 
 export interface BranchPr {

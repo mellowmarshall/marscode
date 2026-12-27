@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 
 import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
 import { parseShipDeclaration } from "./declaration.ts";
+import { readShipConfAtCommit } from "./declarationFile.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { declaredDeployTargets, hasAnyDeployTarget } from "./deployState.ts";
 import { currentBranch, git, gitOut, revParse, trackedWorktreeChanges } from "./gitQueries.ts";
@@ -147,12 +148,11 @@ export async function runPostMergeSync(
     const base = await fastForwardPrimaryBase(deps, job);
     if (!base) return;
 
-    const confText =
-      (await gitOut(deps.run, job.primary, ["show", `${base.baseSha}:.tree-guard.conf`])) ?? "";
-    if (!confText.trim()) return;
+    const confRead = await readShipConfAtCommit(deps.run, job.primary, base.baseSha);
+    if (!confRead || !confRead.text.trim()) return;
     const playbookText =
       (await gitOut(deps.run, job.primary, ["show", `${base.baseSha}:playbook.json`])) ?? "";
-    const decl = parseShipDeclaration(confText, playbookText, ".tree-guard.conf");
+    const decl = parseShipDeclaration(confRead.text, playbookText, confRead.file);
     const cmdline = decl.postMerge.trim();
     const deployTargets = declaredDeployTargets(decl);
     const hasDeployTargets = hasAnyDeployTarget(deployTargets);

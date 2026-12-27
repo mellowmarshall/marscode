@@ -7,13 +7,14 @@ import { evaluatePlaybookDeclarationApproval } from "@t3tools/playbook/checks";
 import { ciOutputPath, combinedOutput, runCiSteps, type CiStep } from "./ciSteps.ts";
 import type { RemoteStep } from "./ciRemote.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { readShipConfAtCommit, readShipConfAtCommitStrict } from "./declarationFile.ts";
 import { declarationKeyProblems } from "./declarationKeys.ts";
 import { extractBaseStepTree } from "./declarationValidation.ts";
 import { failureExcerpt } from "./failureExcerpt.ts";
 import { failureStageSummary } from "./failureSummary.ts";
 import { recordJobCiPass, reuseJobCiPass } from "./jobCiReuse.ts";
 import { jobPassRecord, jobPassReuse } from "./jobPassRecords.ts";
-import { checkoutIsPinned, git, gitOut, passKey } from "./gitQueries.ts";
+import { checkoutIsPinned, gitOut, passKey } from "./gitQueries.ts";
 import { composeCiBody } from "./passCiBody.ts";
 import { proofObservations } from "./proofObservations.ts";
 import { planPrePush, prePushStep } from "./prePushCi.ts";
@@ -38,20 +39,18 @@ const stepTreePath = (root: string, id: string) =>
 
 /**
  * The declaration at COMMIT, the pull request's own rebased head: a change ships by the steps it
- * carries, so a change to the steps proves itself in its own CI. A commit with no
- * `.tree-guard.conf` declares nothing; one git cannot read throws, so the job fails.
+ * carries, so a change to the steps proves itself in its own CI. A commit with no declaration
+ * declares nothing; one git cannot read throws, so the job fails.
  */
 export async function readShipDeclaration(
   deps: ShipQueueDeps,
   job: JobRecord,
   commit: string,
 ): Promise<ShipDeclaration | null> {
-  const spec = `${commit}:.tree-guard.conf`;
-  if ((await git(deps.run, job.primary, ["cat-file", "-e", spec])).exitCode !== 0) return null;
-  const conf = await gitOut(deps.run, job.primary, ["show", spec]);
-  if (conf === null) throw new Error(`cannot read ${spec} in ${job.primary}`);
+  const conf = await readShipConfAtCommitStrict(deps.run, job.primary, commit);
+  if (conf === null) return null;
   const playbook = (await gitOut(deps.run, job.primary, ["show", `${commit}:playbook.json`])) ?? "";
-  return parseShipDeclaration(conf, playbook, ".tree-guard.conf");
+  return parseShipDeclaration(conf.text, playbook, conf.file);
 }
 
 const OPEN_ISSUE_NUM_RE = /#(\d+)\b/g;
@@ -186,8 +185,8 @@ export async function runDeclaredSteps(
   const baseDecl = await readShipDeclaration(deps, job, rebase.onto);
   const log = (text: string) => appendLog(deps.root, job.id, text);
   // A key no phase runs fails the job: a declared step is never skipped without a word.
-  const conf = await gitOut(deps.run, job.primary, ["show", `${rebase.head}:.tree-guard.conf`]);
-  const problems = declarationKeyProblems(conf ?? "");
+  const conf = await readShipConfAtCommit(deps.run, job.primary, rebase.head);
+  const problems = declarationKeyProblems(conf?.text ?? "");
   if (problems.length > 0) {
     log(`the declaration cannot run as declared: ${problems.join("; ")}`);
     return { kind: "fail", reason: `declaration ${problems.join("; ")}` };

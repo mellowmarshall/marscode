@@ -42,6 +42,10 @@
       "types": "./src/declaration.ts",
       "import": "./src/declaration.ts"
     },
+    "./declarationFile": {
+      "types": "./src/declarationFile.ts",
+      "import": "./src/declarationFile.ts"
+    },
     "./declarationValidation": {
       "types": "./src/declarationValidation.ts",
       "import": "./src/declarationValidation.ts"

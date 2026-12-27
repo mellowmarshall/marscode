@@ -5,6 +5,7 @@ import * as NodeCrypto from "node:crypto";
 
 import { COMPOSE_FILES, COMPOSE_OVERRIDES, resolveComposeFiles } from "./ciNeeds.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { SHIP_DECLARATION_FILES } from "./declarationFile.ts";
 import { git, gitOut } from "./gitQueries.ts";
 import type { ProcessRunner } from "./types.ts";
 
@@ -103,13 +104,15 @@ export async function planCiServices(input: {
   | { readonly ok: false; readonly reason: string }
 > {
   const { run, worktree, tip, decl } = input;
-  const confSpec = `${tip}:.tree-guard.conf`;
   let tipServices: ReadonlyArray<string> = [];
-  if ((await git(run, worktree, ["cat-file", "-e", confSpec])).exitCode === 0) {
+  for (const file of SHIP_DECLARATION_FILES) {
+    const confSpec = `${tip}:${file}`;
+    if ((await git(run, worktree, ["cat-file", "-e", confSpec])).exitCode !== 0) continue;
     const conf = await gitOut(run, worktree, ["show", confSpec]);
     if (conf === null) return { ok: false, reason: `cannot read ${confSpec}` };
     const playbook = (await gitOut(run, worktree, ["show", `${tip}:playbook.json`])) ?? "";
-    tipServices = parseShipDeclaration(conf, playbook, ".tree-guard.conf").ciServices;
+    tipServices = parseShipDeclaration(conf, playbook, file).ciServices;
+    break;
   }
   if (decl.ciServices.length === 0 && tipServices.length === 0) return { ok: true, plan: null };
   const merged = mergeServiceLists(decl.ciServices, tipServices);

@@ -2,6 +2,7 @@
 import * as NodePath from "node:path";
 
 import { declaredStepPaths, parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { SHIP_DECLARATION_FILE, SHIP_DECLARATION_FILES } from "./declarationFile.ts";
 import { loadCiHostsManifest, type CiHostsManifest } from "./ciHosts.ts";
 import { trackedCatalogToolchain } from "./ciPathConfinement.ts";
 import { validateShipDeclaration } from "./declarationValidation.ts";
@@ -9,7 +10,6 @@ import { resolveRepoSlug } from "./gitQueries.ts";
 import { PASS_NET_TIMEOUT_MS, passGit, passGitOut, type PassGit } from "./passTree.ts";
 import { PassRefusal, type PassContext } from "./passTypes.ts";
 
-const DECL_FILE = ".tree-guard.conf";
 const PLAYBOOK_FILE = "playbook.json";
 
 export interface PassRepo {
@@ -37,9 +37,18 @@ export async function readPassDeclaration(
 ): Promise<ShipDeclaration | null> {
   const sha = await passGitOut(g, wt, ["rev-parse", "-q", "--verify", `${rev}^{commit}`]);
   if (!sha) return null;
-  const conf = (await passGitOut(g, wt, ["show", `${sha}:${DECL_FILE}`])) ?? "";
+  let conf = "";
+  let declFile = SHIP_DECLARATION_FILE;
+  for (const file of SHIP_DECLARATION_FILES) {
+    const read = await passGitOut(g, wt, ["show", `${sha}:${file}`]);
+    if (read !== null) {
+      conf = read;
+      declFile = file;
+      break;
+    }
+  }
   const playbook = (await passGitOut(g, wt, ["show", `${sha}:${PLAYBOOK_FILE}`])) ?? "";
-  return parseShipDeclaration(conf, playbook, DECL_FILE);
+  return parseShipDeclaration(conf, playbook, declFile);
 }
 
 /** DIR's checkout and origin's default branch as this checkout has it (no network). */
@@ -158,12 +167,14 @@ export async function loadPassRepo(ctx: PassContext, wt: string): Promise<PassRe
       throw new PassRefusal(`cannot read the declaration at ${firstRef} ${baseSha.slice(0, 12)}`);
     }
     if (!decl.repo) {
-      throw new PassRefusal(`${firstRef} has no ship declaration (${DECL_FILE} with ship_repo)`);
+      throw new PassRefusal(
+        `${firstRef} has no ship declaration (${SHIP_DECLARATION_FILE} with ship_repo)`,
+      );
     }
     const baseRef = decl.baseRef || `origin/${branch}`;
     if (baseRef !== firstRef) {
       throw new PassRefusal(
-        `${DECL_FILE} names base_ref ${firstRef} on the default branch but ${baseRef} on it`,
+        `${SHIP_DECLARATION_FILE} names base_ref ${firstRef} on the default branch but ${baseRef} on it`,
       );
     }
   }

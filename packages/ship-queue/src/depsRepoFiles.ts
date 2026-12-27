@@ -15,6 +15,7 @@ import {
 import { readRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { computePinDigests, validatePinsSpec } from "./pins.ts";
+import { resolveShipConfInDir } from "./declarationFile.ts";
 import type { ProcessRunner } from "./types.ts";
 
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9._/@^{}-]+$/;
@@ -159,10 +160,10 @@ export async function resolveBaseBranchAndWorktreeRoot(
 ): Promise<{ readonly baseBranch: string; readonly worktreeRoot: string }> {
   let baseBranch = "";
   let worktreeRoot = "";
-  const confPath = NodePath.join(primary, ".tree-guard.conf");
-  if (NodeFS.existsSync(confPath)) {
+  const confMatch = resolveShipConfInDir(primary);
+  if (confMatch.exists) {
     try {
-      for (const line of NodeFS.readFileSync(confPath, "utf8").split("\n")) {
+      for (const line of NodeFS.readFileSync(confMatch.path, "utf8").split("\n")) {
         const trimmed = line.trim();
         const baseMatch = /^base_ref\s*=\s*(.+)$/.exec(trimmed);
         if (baseMatch?.[1]) baseBranch = baseMatch[1].trim().replace(/^origin\//, "");

@@ -8,6 +8,7 @@ import {
 } from "@t3tools/guard-protocol/deploy-approval";
 
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
+import { readShipConfAtCommit } from "./declarationFile.ts";
 import {
   declaredDeployTargets,
   normalizeDeployRepoKey,
@@ -64,10 +65,10 @@ export async function loadDeployRepo(
     (await gitOut(deps.run, primary, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])) ??
     "refs/remotes/origin/main";
   const sha = await gitOut(deps.run, primary, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
-  const conf = sha ? await gitOut(deps.run, primary, ["show", `${sha}:.tree-guard.conf`]) : null;
+  const conf = sha ? await readShipConfAtCommit(deps.run, primary, sha) : null;
   if (!sha || conf === null) return `cannot read the declaration of ${primary} at ${ref}`;
   const playbook = (await gitOut(deps.run, primary, ["show", `${sha}:playbook.json`])) ?? "";
-  const decl = parseShipDeclaration(conf, playbook, ".tree-guard.conf");
+  const decl = parseShipDeclaration(conf.text, playbook, conf.file);
   const repoKey = normalizeDeployRepoKey(decl) || NodePath.basename(primary);
   return { primary, ref, sha, decl, repoKey, targets: declaredDeployTargets(decl) };
 }

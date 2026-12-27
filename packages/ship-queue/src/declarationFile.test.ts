@@ -1,0 +1,76 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Verifies `.ship-queue.conf` resolution with legacy `.tree-guard.conf` fallback.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import {
+  readShipConfAtCommit,
+  readShipConfAtCommitStrict,
+  resolveShipConfInDir,
+} from "./declarationFile.ts";
+import { createDeclarationReloader, loadRepoDeclarationFromDir } from "./policyReload.ts";
+import type { ProcessRunner } from "./types.ts";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const runProcess: ProcessRunner = async (req) => {
+  const res = NodeChildProcess.spawnSync(req.command, [...req.args], {
+    cwd: req.cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...req.env },
+  });
+  return {
+    exitCode: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+function makeGitRepo(): string {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sq-decl-file-"));
+  tempDirs.push(dir);
+  NodeChildProcess.execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+  NodeChildProcess.execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+  NodeChildProcess.execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  return dir;
+}
+
+describe("declarationFile resolution", () => {
+  it("prefers .ship-queue.conf over legacy .tree-guard.conf in commits and directories", async () => {
+    const dir = makeGitRepo();
+    NodeFS.writeFileSync(NodePath.join(dir, ".tree-guard.conf"), "ship_repo=legacy-repo\n");
+    NodeChildProcess.execFileSync("git", ["add", ".tree-guard.conf"], { cwd: dir });
+    NodeChildProcess.execFileSync("git", ["commit", "-q", "-m", "legacy"], { cwd: dir });
+
+    expect(resolveShipConfInDir(dir).file).toBe(".tree-guard.conf");
+    expect((await readShipConfAtCommit(runProcess, dir, "HEAD"))?.file).toBe(".tree-guard.conf");
+    expect((await readShipConfAtCommitStrict(runProcess, dir, "HEAD"))?.text).toContain(
+      "legacy-repo",
+    );
+    expect(loadRepoDeclarationFromDir(dir).declaration.repo).toBe("legacy-repo");
+
+    const reloader = createDeclarationReloader(dir);
+    expect(reloader.reload().declaration.repo).toBe("legacy-repo");
+
+    NodeFS.writeFileSync(NodePath.join(dir, ".ship-queue.conf"), "ship_repo=new-repo\n");
+    NodeChildProcess.execFileSync("git", ["add", ".ship-queue.conf"], { cwd: dir });
+    NodeChildProcess.execFileSync("git", ["commit", "-q", "-m", "new"], { cwd: dir });
+
+    expect(resolveShipConfInDir(dir).file).toBe(".ship-queue.conf");
+    expect((await readShipConfAtCommit(runProcess, dir, "HEAD"))?.file).toBe(".ship-queue.conf");
+    expect((await readShipConfAtCommitStrict(runProcess, dir, "HEAD"))?.text).toContain("new-repo");
+    expect(loadRepoDeclarationFromDir(dir).declaration.repo).toBe("new-repo");
+
+    const reloaded = reloader.reload();
+    expect(reloaded.changed).toBe(true);
+    expect(reloaded.declaration.repo).toBe("new-repo");
+  });
+});

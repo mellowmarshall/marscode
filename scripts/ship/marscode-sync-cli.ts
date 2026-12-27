@@ -83,13 +83,16 @@ function resolveDefaultPrimary(cwd: string): string {
 }
 
 function readDeclaredWorktreeRoot(primary: string): string | undefined {
-  try {
-    const raw = NodeFS.readFileSync(NodePath.join(primary, ".tree-guard.conf"), "utf8");
-    const match = /^\s*ship_worktree_root\s*=\s*(.+?)\s*$/m.exec(raw);
-    return match?.[1]?.trim() || undefined;
-  } catch {
-    return undefined;
+  for (const file of [".ship-queue.conf", ".tree-guard.conf"]) {
+    try {
+      const raw = NodeFS.readFileSync(NodePath.join(primary, file), "utf8");
+      const match = /^\s*ship_worktree_root\s*=\s*(.+?)\s*$/m.exec(raw);
+      return match?.[1]?.trim() || undefined;
+    } catch {
+      // try next candidate
+    }
   }
+  return undefined;
 }
 
 export function resolveSafeDataRoot(primary: string, explicit?: string): string {

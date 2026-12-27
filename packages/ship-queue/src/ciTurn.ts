@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- A repo's CI turn by hand: `ci-busy` (the host tree guard asks it before a gate run), `ci-turn` (run a command holding it), and `ci-status`. The turn is the repo's lock a job's worker holds.
+// oxlint-disable effecttsgo/node-builtin-import -- A repo's CI turn by hand: `ci-busy` (checks or claims the repo turn for a caller PID), `ci-turn` (run a command holding it), and `ci-status`. The turn is the repo's lock a job's worker holds.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -16,9 +16,13 @@ async function slugOfDir(deps: ShipQueueDeps, dir: string): Promise<string> {
   return (await resolveRepoSlug(deps.run, dir, "origin")) ?? "";
 }
 
-function liveHolder(root: string, slug: string): ProcessIdentity | null {
+function liveHolder(
+  root: string,
+  slug: string,
+  alive: (id: ProcessIdentity) => boolean = isProcessAlive,
+): ProcessIdentity | null {
   const holder = repoLockHolder(root, slug);
-  return holder && isProcessAlive(holder) ? holder : null;
+  return holder && alive(holder) ? holder : null;
 }
 
 /** An open job of the repo that is running or next in line: a hand run never jumps it. */
@@ -36,41 +40,106 @@ function jobInLine(root: string, slug: string): string | null {
   return null;
 }
 
+interface CiBusyParsed {
+  readonly take: boolean;
+  readonly pidRaw?: string | undefined;
+  readonly repo?: string | undefined;
+}
+
+function parseCiBusyArgs(
+  args: ReadonlyArray<string>,
+):
+  | { readonly ok: true; readonly value: CiBusyParsed }
+  | { readonly ok: false; readonly error: string } {
+  let take = false;
+  let pidRaw: string | undefined;
+  let repo: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!;
+    if (a === "--take") {
+      take = true;
+    } else if (a === "--pid") {
+      const next = args[i + 1];
+      if (!next) return { ok: false, error: "--pid requires a value" };
+      pidRaw = next;
+      i += 1;
+    } else if (a.startsWith("--pid=")) {
+      pidRaw = a.slice("--pid=".length);
+    } else if (a === "--repo") {
+      const next = args[i + 1];
+      if (!next) return { ok: false, error: "--repo requires a value" };
+      repo = next;
+      i += 1;
+    } else if (a.startsWith("--repo=")) {
+      repo = a.slice("--repo=".length);
+    } else {
+      return { ok: false, error: `unknown ci-busy option '${a}'` };
+    }
+  }
+  return { ok: true, value: { take, pidRaw, repo } };
+}
+
+function runChildCommand(cmd: string, cmdArgs: ReadonlyArray<string>, io: SubcommandIo): number {
+  const child = NodeChildProcess.spawnSync(cmd, cmdArgs, {
+    cwd: io.cwd,
+    stdio: "inherit",
+    env: { ...process.env, ...io.env },
+  });
+  if (child.error) {
+    io.stderr(`ship-queue: cannot run ${cmd}: ${child.error.message}\n`);
+    return 127;
+  }
+  return child.status ?? 128 + (child.signal ? 1 : 0);
+}
+
 /**
- * `ci-busy`: exit 0 with the holder on stdout while anything else holds the run's repo turn (the
- * guard refuses the run); exit 1 when the run may go. Asked by the guard (TREE_GUARD_RUN_PID), a
- * free turn is taken for that run until it exits; asked by hand, it only answers.
+ * `ci-busy [--take] [--pid PID] [--repo SLUG]`: exit 0 with the holder on stdout while anything
+ * else holds the run's repo turn (refuse the run); exit 1 when the run may go. With `--take` (or
+ * `SHIP_QUEUE_TURN_PID` / legacy `TREE_GUARD_RUN_PID`), a free turn is claimed for that PID until
+ * it exits. Inside an active `SHIP_QUEUE_CI=1` run, always exits 1.
  */
 export async function runCiBusy(
   root: string,
   io: SubcommandIo,
   deps: ShipQueueDeps,
+  args: ReadonlyArray<string> = [],
 ): Promise<number> {
-  const take = Boolean(io.env.TREE_GUARD_RUN_PID);
-  const pid = Number.parseInt(io.env.TREE_GUARD_RUN_PID ?? String(process.ppid), 10);
-  const start = Number.isInteger(pid) && pid > 0 ? processStartTicks(pid) : null;
+  const parsed = parseCiBusyArgs(args);
+  if (!parsed.ok) {
+    io.stderr(`ship-queue: ${parsed.error}\n`);
+    return 64;
+  }
+  if (io.env.SHIP_QUEUE_CI === "1") return 1;
+
+  const envPid = io.env.SHIP_QUEUE_TURN_PID?.trim() || io.env.TREE_GUARD_RUN_PID?.trim();
+  const take = parsed.value.take || Boolean(envPid);
+  const pidStr = parsed.value.pidRaw?.trim() || envPid || String(process.ppid);
+  const pid = Number.parseInt(pidStr, 10);
+  const start = Number.isInteger(pid) && pid > 1 ? processStartTicks(pid) : null;
   if (!start) {
-    io.stderr(`ci-busy: no live run process '${io.env.TREE_GUARD_RUN_PID ?? process.ppid}'\n`);
+    io.stderr(`ci-busy: no live run process '${pidStr}'\n`);
     return 2;
   }
   const run: ProcessIdentity = { pid, startTicks: start };
-  let slug = (io.env.TREE_GUARD_RUN_REPO ?? "").trim().toLowerCase();
+  let slug = (parsed.value.repo ?? io.env.SHIP_QUEUE_TURN_REPO ?? io.env.TREE_GUARD_RUN_REPO ?? "")
+    .trim()
+    .toLowerCase();
   if (!slug) {
-    let cwd = "/";
+    let cwd = io.cwd;
     try {
       cwd = NodeFS.readlinkSync(`/proc/${pid}/cwd`);
     } catch {
-      cwd = "/";
+      cwd = io.cwd || "/";
     }
     slug = await slugOfDir(deps, cwd);
   }
   if (!slug) {
     io.stdout(
-      `nothing: the repo of run ${pid} cannot be told (TREE_GUARD_RUN_REPO='${io.env.TREE_GUARD_RUN_REPO ?? ""}'); re-run the host guard install\n`,
+      `nothing: the repo of run ${pid} cannot be determined (pass --repo OWNER/REPO or run inside a git checkout)\n`,
     );
     return 0;
   }
-  const holder = liveHolder(root, slug);
+  const holder = liveHolder(root, slug, deps.isProcessAlive);
   if (holder) {
     if (heldByAncestor(holder, run)) return 1;
     io.stdout(`${describeTurnHolder(root, slug)}\n`);
@@ -82,12 +151,12 @@ export async function runCiBusy(
     return 0;
   }
   if (!take) return 1;
-  if (claimLock(repoLockPath(root, slug), run, isProcessAlive)) return 1;
+  if (claimLock(repoLockPath(root, slug), run, deps.isProcessAlive)) return 1;
   io.stdout(`${describeTurnHolder(root, slug)}\n`);
   return 0;
 }
 
-/** `ci-turn [--repo SLUG] LABEL -- CMD...`: CMD by hand under its repo's turn, refused while it is held. */
+/** `ci-turn [--repo SLUG] LABEL -- CMD...`: CMD by hand under its repo's turn, refused while it is held. Re-entrant for ancestors and `SHIP_QUEUE_CI=1`. */
 export async function runCiTurn(
   root: string,
   args: ReadonlyArray<string>,
@@ -107,12 +176,19 @@ export async function runCiTurn(
     io.stderr(usage);
     return 64;
   }
+  if (io.env.SHIP_QUEUE_CI === "1") {
+    return runChildCommand(rest[0]!, rest.slice(1), io);
+  }
   if (!slug) slug = await slugOfDir(deps, io.cwd);
   if (!slug) {
     io.stderr(
       `ship-queue: ci-turn runs in a checkout whose origin is on GitHub; ${io.cwd} is not one\n`,
     );
     return 1;
+  }
+  const existingHolder = liveHolder(root, slug, deps.isProcessAlive);
+  if (existingHolder && heldByAncestor(existingHolder, deps.self)) {
+    return runChildCommand(rest[0]!, rest.slice(1), io);
   }
   const refuse = () => {
     io.stderr(
@@ -127,20 +203,11 @@ export async function runCiTurn(
     );
     return 1;
   }
-  if (liveHolder(root, slug) || !tryAcquireRepoLock(root, slug, deps.self, deps.isProcessAlive)) {
+  if (existingHolder || !tryAcquireRepoLock(root, slug, deps.self, deps.isProcessAlive)) {
     return refuse();
   }
   try {
-    const child = NodeChildProcess.spawnSync(rest[0]!, rest.slice(1), {
-      cwd: io.cwd,
-      stdio: "inherit",
-      env: { ...process.env, ...io.env },
-    });
-    if (child.error) {
-      io.stderr(`ship-queue: cannot run ${rest[0]}: ${child.error.message}\n`);
-      return 127;
-    }
-    return child.status ?? 128 + (child.signal ? 1 : 0);
+    return runChildCommand(rest[0]!, rest.slice(1), io);
   } finally {
     releaseRepoLock(root, slug, deps.self);
   }

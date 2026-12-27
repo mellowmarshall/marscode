@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 
 import type { CliIo } from "@t3tools/ship-queue/cli";
 import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
+import { readShipConfAtCommit } from "@t3tools/ship-queue/declarationFile";
 import {
   git,
   gitOut,
@@ -284,14 +285,13 @@ export async function runDetachedChecks(input: {
 
   const baseSha = await revParse(deps.run, preflightWt, `origin/${baseBranch}`);
   const baseRef = baseSha ?? baseBranch;
-  const conf = baseSha
-    ? await gitOut(deps.run, preflightWt, ["show", `${baseSha}:.tree-guard.conf`])
-    : null;
+  const confRead = baseSha ? await readShipConfAtCommit(deps.run, preflightWt, baseSha) : null;
   const playbook =
-    baseSha && conf !== null
+    baseSha && confRead !== null
       ? ((await gitOut(deps.run, preflightWt, ["show", `${baseSha}:playbook.json`])) ?? "")
       : "";
-  const decl = conf !== null ? parseShipDeclaration(conf, playbook, ".tree-guard.conf") : null;
+  const decl =
+    confRead !== null ? parseShipDeclaration(confRead.text, playbook, confRead.file) : null;
   const declWhy = decl ? junkAllowProblem(decl, `origin/${baseBranch}`) : null;
   if (declWhy) return fail(`ship-queue: refused: ${declWhy}\n`);
 

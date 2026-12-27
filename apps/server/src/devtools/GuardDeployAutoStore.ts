@@ -9,6 +9,7 @@ import {
 } from "@t3tools/guard-protocol/deploy-approval";
 import type { GuardDeployRequestSpec } from "@t3tools/guard-protocol/deploy-request";
 import { normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
+import { SHIP_DECLARATION_FILES } from "@t3tools/guard-protocol/protected-rules";
 import { parseShipDeclaration } from "@t3tools/ship-queue/declaration";
 import {
   declaredDeployCommands,
@@ -376,15 +377,18 @@ function listKnownAutoDeployTargets(queueRoot: string): ReadonlyArray<KnownAutoD
     if (state.primary) primaries.add(state.primary);
   }
   for (const primary of primaries) {
-    const confPath = NodePath.join(primary, ".tree-guard.conf");
-    if (!isOwnedRegularFile(confPath, MAX_CONF_BYTES)) continue;
+    const matched = SHIP_DECLARATION_FILES.map((file) => ({
+      file,
+      path: NodePath.join(primary, file),
+    })).find((entry) => isOwnedRegularFile(entry.path, MAX_CONF_BYTES));
+    if (!matched) continue;
     try {
-      const conf = NodeFS.readFileSync(confPath, "utf8");
+      const conf = NodeFS.readFileSync(matched.path, "utf8");
       const pbPath = NodePath.join(primary, "playbook.json");
       const pb = isOwnedRegularFile(pbPath, MAX_CONF_BYTES)
         ? NodeFS.readFileSync(pbPath, "utf8")
         : "";
-      const decl = parseShipDeclaration(conf, pb, ".tree-guard.conf");
+      const decl = parseShipDeclaration(conf, pb, matched.file);
       const repo = normalizeValidRepo(normalizeDeployRepoKey(decl) || NodePath.basename(primary));
       if (!repo) continue;
       const targets = declaredDeployTargets(decl);

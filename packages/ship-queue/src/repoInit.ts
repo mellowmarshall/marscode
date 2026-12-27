@@ -3,21 +3,17 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { SubcommandIo } from "./cliSubcommands.ts";
+import { resolveShipConfInDir } from "./declarationFile.ts";
 import { gitOut } from "./gitQueries.ts";
 import { originDefault } from "./originHead.ts";
 import { defaultWorktreeRoot, detectCiEntry, initSlug } from "./repoInitDetect.ts";
 import { runInitDoctor } from "./repoInitDoctor.ts";
-import {
-  SHIP_STEPS,
-  TREE_GUARD,
-  shipStepsTemplate,
-  treeGuardTemplate,
-} from "./repoInitTemplates.ts";
+import { SHIP_CONF, SHIP_STEPS, shipConfTemplate, shipStepsTemplate } from "./repoInitTemplates.ts";
 import type { ShipQueueDeps } from "./types.ts";
 
 export const INIT_USAGE = `usage: ship-queue init [OPTIONS] [DIR]
 
-Scaffold .tree-guard.conf and scripts/ship/ship-steps.sh for a repository.
+Scaffold .ship-queue.conf and scripts/ship/ship-steps.sh for a repository.
 
 Options:
   --dry-run             report what would be written without writing
@@ -75,13 +71,14 @@ function writeScaffold(
   force: boolean,
   io: SubcommandIo,
 ): void {
-  const confPath = NodePath.join(root, TREE_GUARD);
+  const existingConf = resolveShipConfInDir(root);
+  const confPath = NodePath.join(root, SHIP_CONF);
   const stepsPath = NodePath.join(root, SHIP_STEPS);
-  if (NodeFS.existsSync(confPath) && !force) {
-    io.stdout(`skip  ${TREE_GUARD}: exists (use --force to overwrite)\n`);
+  if (existingConf.exists && !force) {
+    io.stdout(`skip  ${existingConf.file}: exists (use --force to overwrite)\n`);
   } else {
     NodeFS.writeFileSync(confPath, files.conf, "utf8");
-    io.stdout(`wrote ${TREE_GUARD}\n`);
+    io.stdout(`wrote ${SHIP_CONF}\n`);
   }
   if (NodeFS.existsSync(stepsPath) && !force) {
     io.stdout(`skip  ${SHIP_STEPS}: exists (use --force to overwrite)\n`);
@@ -141,11 +138,11 @@ export async function runInitSubcommand(
   const ciEntry = parsed.values.get("--ci-entry") || detectCiEntry(root);
 
   const files = {
-    conf: treeGuardTemplate({ name, slug, base, worktreeRoot }),
+    conf: shipConfTemplate({ name, slug, base, worktreeRoot }),
     steps: shipStepsTemplate(name, ciEntry),
   };
   if (parsed.dryRun) {
-    io.stdout(`=== would write ${NodePath.join(root, TREE_GUARD)} ===\n${files.conf}\n`);
+    io.stdout(`=== would write ${NodePath.join(root, SHIP_CONF)} ===\n${files.conf}\n`);
     io.stdout(`\n=== would write ${NodePath.join(root, SHIP_STEPS)} ===\n${files.steps}\n`);
     return 0;
   }

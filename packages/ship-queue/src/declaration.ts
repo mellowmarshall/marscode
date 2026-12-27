@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Repository ship declaration (`.tree-guard.conf` + `playbook.json`) parser.
+// oxlint-disable effecttsgo/node-builtin-import -- Repository ship declaration (`.ship-queue.conf` + `playbook.json`) parser.
 import * as NodePath from "node:path";
 
 import { normalizeArch } from "./ciHosts.ts";
@@ -133,11 +133,11 @@ export function declaredStepPaths(decl: ShipDeclaration): ReadonlyArray<string> 
   return [...out].toSorted();
 }
 
-/** Parses `.tree-guard.conf` and optional `playbook.json` read at the same base commit. */
+/** Parses `.ship-queue.conf` (or legacy `.tree-guard.conf`) and optional `playbook.json` read at the same base commit. */
 export function parseShipDeclaration(
   confText: string,
   playbookText = "",
-  declName = ".tree-guard.conf",
+  declName = ".ship-queue.conf",
 ): ShipDeclaration {
   const scalars: MutableDeclScalars = {
     baseRef: "",
