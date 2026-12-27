@@ -8,10 +8,14 @@ import { syncCiHostPayload } from "./hostPayloadSync.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
 import { maybeRepairHostPrefix, verifyPrefixDriftAfterRepair } from "./hostPrefixPolicy.ts";
 import {
+  clearHostSyncStamp,
   payloadBundleCacheDir,
   readRemotePayloadSha,
+  recordHostSyncFailureStamp,
+  recordHostSyncSuccessStamp,
   REMOTE_PAYLOAD_DIR,
   resolveTargetPayloadSha,
+  writeRemoteReconciledSha,
 } from "./payloadBundles.ts";
 import { runHostRootProvision, type RootDriftApprovalFn } from "./toolDriftRootApproval.ts";
 import { buildToolchainShellSetup, formatDataRootShell } from "./toolchainEnv.ts";
@@ -136,6 +140,7 @@ async function provisionCiHostUnlocked(
   catalogMtimeMs: number,
   host: CiHostEntry,
 ): Promise<ProvisionCiHostResult> {
+  let syncedPayloadSha: string | undefined;
   if (input.marscodeRoot && !input.skipPayloadSync) {
     const bundleCacheDir = payloadBundleCacheDir(
       manifest.hosts,
@@ -152,9 +157,9 @@ async function provisionCiHostUnlocked(
       }
     } else {
       let needsSync = true;
-      let resolvedRef =
-        input.sourceRef ??
-        (catalogFingerprint?.startsWith("git:") ? catalogFingerprint.slice(4) : undefined);
+      let resolvedRef = catalogFingerprint?.startsWith("git:")
+        ? catalogFingerprint.slice(4)
+        : input.sourceRef;
       if (input.syncPayloadIfStale) {
         const targetSha = await resolveTargetPayloadSha(
           input.marscodeRoot,
@@ -173,14 +178,24 @@ async function provisionCiHostUnlocked(
         }
       }
       if (needsSync) {
+        clearHostSyncStamp(input.queueRoot, host.name);
         const synced = await syncCiHostPayload({
           host,
           marscodeRoot: input.marscodeRoot,
           sourceRef: resolvedRef,
           bundleCacheDir,
+          queueRoot: input.queueRoot,
           deps: input.deps,
         });
         if (!synced.ok) {
+          if (synced.sha) {
+            recordHostSyncFailureStamp(
+              input.queueRoot,
+              host.name,
+              synced.sha,
+              input.deps?.nowMs?.(),
+            );
+          }
           if (input.syncPayloadIfStale) {
             input.onProgress?.(`PROVISION host=${host.name} sync result=warning: ${synced.error}`);
           } else {
@@ -189,6 +204,7 @@ async function provisionCiHostUnlocked(
             return { ok: false, message: msg };
           }
         } else {
+          syncedPayloadSha = synced.sha;
           input.onProgress?.(
             `PROVISION host=${host.name} sync result=ok (${synced.paths.join(", ")})`,
           );
@@ -208,6 +224,14 @@ async function provisionCiHostUnlocked(
     deps: input.deps,
   });
   if (!probe) {
+    if (syncedPayloadSha && host.ssh !== null) {
+      recordHostSyncFailureStamp(
+        input.queueRoot,
+        host.name,
+        syncedPayloadSha,
+        input.deps?.nowMs?.(),
+      );
+    }
     return { ok: false, message: `PROVISION host=${host.name} result=failed: host unreachable` };
   }
 
@@ -366,6 +390,30 @@ async function provisionCiHostUnlocked(
   if (host.ssh !== null && !onlyNames) {
     const excErr = await syncProvisionHostExceptions(host, input.onProgress, input.deps);
     if (excErr && !failed) failed = excErr;
+  }
+
+  if (syncedPayloadSha && host.ssh !== null) {
+    if (failed) {
+      recordHostSyncFailureStamp(
+        input.queueRoot,
+        host.name,
+        syncedPayloadSha,
+        input.deps?.nowMs?.(),
+      );
+    } else if (!onlyNames) {
+      if (await writeRemoteReconciledSha(host, syncedPayloadSha, input.deps)) {
+        recordHostSyncSuccessStamp(input.queueRoot, host.name, syncedPayloadSha);
+      } else {
+        failed = `PROVISION host=${host.name} result=failed: failed to write remote reconciled SHA stamp`;
+        input.onProgress?.(failed);
+        recordHostSyncFailureStamp(
+          input.queueRoot,
+          host.name,
+          syncedPayloadSha,
+          input.deps?.nowMs?.(),
+        );
+      }
+    }
   }
 
   return failed

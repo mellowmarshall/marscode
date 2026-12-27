@@ -16,6 +16,73 @@ export const REMOTE_PAYLOAD_SHA_FILE = ".marscode-payload-sha";
 /** Commit SHA stamped atomically inside `REMOTE_PAYLOAD_DIR` only after MarsCode tool reconciliation succeeds. */
 export const REMOTE_RECONCILED_SHA_FILE = ".marscode-reconciled-sha";
 const PAYLOAD_SHA_RE = /^[0-9a-f]{40,64}$/;
+const SAFE_HOST_STAMP_RE = /[^A-Za-z0-9._-]/g;
+export const FAILED_RETRY_COOLDOWN_MS = 10 * 60_000;
+
+function hostSyncStampPath(queueRoot: string, hostName: string): string {
+  const safe = hostName.replace(SAFE_HOST_STAMP_RE, "_");
+  return NodePath.join(queueRoot, "ci-host-sync-attempted", `${safe}.sha`);
+}
+
+export function readHostSyncStamp(
+  queueRoot: string,
+  hostName: string,
+  nowMs: number,
+): { readonly sha: string | null; readonly skip: boolean } {
+  try {
+    const text = NodeFS.readFileSync(hostSyncStampPath(queueRoot, hostName), "utf8").trim();
+    const [sha, failedAtRaw] = text.split(" ");
+    if (!sha || !PAYLOAD_SHA_RE.test(sha)) return { sha: null, skip: false };
+    if (!failedAtRaw) return { sha, skip: true };
+    const failedAt = Number.parseInt(failedAtRaw, 10);
+    return {
+      sha,
+      skip: Number.isFinite(failedAt) && nowMs - failedAt < FAILED_RETRY_COOLDOWN_MS,
+    };
+  } catch {
+    return { sha: null, skip: false };
+  }
+}
+
+function writeHostSyncStampFile(
+  queueRoot: string,
+  hostName: string,
+  sha: string,
+  failedAtMs?: number,
+): void {
+  try {
+    const path = hostSyncStampPath(queueRoot, hostName);
+    NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+    const line = failedAtMs !== undefined ? `${sha} ${failedAtMs}\n` : `${sha}\n`;
+    NodeFS.writeFileSync(path, line, "utf8");
+  } catch {
+    // Non-fatal: next job will simply re-check the remote SHA.
+  }
+}
+
+/** Records a successful payload sync SHA stamp so pre-route checks skip redundant checks. */
+export function recordHostSyncSuccessStamp(queueRoot: string, hostName: string, sha: string): void {
+  writeHostSyncStampFile(queueRoot, hostName, sha);
+}
+
+/** Records a failed sync/reconcile attempt with cooldown so pre-route checks retry after expiry. */
+export function recordHostSyncFailureStamp(
+  queueRoot: string,
+  hostName: string,
+  sha: string,
+  nowMs: number = Date.now(),
+): void {
+  writeHostSyncStampFile(queueRoot, hostName, sha, nowMs);
+}
+
+/** Clears any prior local sync stamp before replacing a remote host's payload. */
+export function clearHostSyncStamp(queueRoot: string, hostName: string): void {
+  try {
+    NodeFS.rmSync(hostSyncStampPath(queueRoot, hostName), { force: true });
+  } catch {
+    // Non-fatal: stamp may not exist.
+  }
+}
 
 /** Packages whose `dist/bin.mjs` the payload carries: runlog and playbook CLIs, and the host guards. */
 export const PAYLOAD_BUNDLE_PACKAGES: ReadonlyArray<string> = ["runlog", "playbook", "host-guards"];

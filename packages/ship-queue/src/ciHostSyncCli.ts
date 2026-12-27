@@ -2,17 +2,18 @@ import * as NodeOS from "node:os";
 
 import { syncExceptionsToRemoteHost } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest } from "./ciHosts.ts";
-import {
-  clearHostSyncStamp,
-  reconcileMarscodeToolsOnHost,
-  recordHostSyncFailureStamp,
-  recordHostSyncSuccessStamp,
-} from "./ciHostSync.ts";
+import { reconcileMarscodeToolsOnHost } from "./ciHostSync.ts";
 import { DEFAULT_HOST_IDLE_WAIT_MS, withHostMaintenanceLock } from "./hostMaintenanceLock.ts";
 import { syncCiHostPayload } from "./hostPayloadSync.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
-import { payloadBundleCacheDir, writeRemoteReconciledSha } from "./payloadBundles.ts";
+import {
+  clearHostSyncStamp,
+  payloadBundleCacheDir,
+  recordHostSyncFailureStamp,
+  recordHostSyncSuccessStamp,
+  writeRemoteReconciledSha,
+} from "./payloadBundles.ts";
 
 /** Implements `ship-queue hosts sync <HOST|--all> [--source DIR] [--ref REF] [--wait-idle-ms MS] [--reconcile-tools|--reconcile-marscode|--exceptions-only]`. */
 export async function runHostsSyncSubcommand(input: {
@@ -133,6 +134,7 @@ export async function runHostsSyncSubcommand(input: {
           marscodeRoot,
           sourceRef,
           bundleCacheDir,
+          queueRoot: root,
           deps: hostDeps,
         });
         if (!res.ok) {

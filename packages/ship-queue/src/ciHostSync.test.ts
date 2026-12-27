@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
   ensureRemoteHostCurrent,
-  FAILED_RETRY_COOLDOWN_MS,
   makeRemoteHostSyncChecker,
   reconcileMarscodeToolsOnHost,
   resolveMarscodePrimary,
@@ -20,9 +19,11 @@ import { parseShipDeclaration } from "./declaration.ts";
 import { execOnHost, type HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import {
+  FAILED_RETRY_COOLDOWN_MS,
   PAYLOAD_BUNDLE_PATHS,
   readRemotePayloadSha,
   readRemoteReconciledSha,
+  recordHostSyncSuccessStamp,
   REMOTE_PAYLOAD_SHA_FILE,
   REMOTE_RECONCILED_SHA_FILE,
   writeRemoteReconciledSha,
@@ -950,36 +951,236 @@ describe("ciHostSync", () => {
     expect(await readRemoteReconciledSha(host, hostDeps)).toBeNull();
   });
 
-  it("terminates detached nodeProcessRunner child trees when the parent receives SIGTERM", () => {
-    // oxlint-disable-next-line t3code/no-global-process-runtime -- POSIX process-group SIGTERM test outside Effect runtime.
+  it("terminates nested timeout child process groups on SIGTERM and SIGINT, while preserving graceful host shutdown handlers", async () => {
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- POSIX process-group signal test outside Effect runtime.
     if (NodeOS.platform() === "win32") return;
-    const work = mkTempDir("sq-sigterm-tree-");
-    const readyFile = NodePath.join(work, "ready");
-    const lateMarker = NodePath.join(work, "late-write");
     const runnerPath = NodePath.resolve(import.meta.dirname, "nodeProcess.ts");
-    const helper = NodePath.join(work, "parent.mjs");
-    NodeFS.writeFileSync(
-      helper,
-      `import { nodeProcessRunner } from ${JSON.stringify(`file://${runnerPath}`)};
+
+    const runParentUntilReadyAndSignal = (
+      helperPath: string,
+      workDir: string,
+      signal: "SIGTERM" | "SIGINT",
+    ) =>
+      new Promise<{
+        readonly code: number | null;
+        readonly stdout: string;
+        readonly stderr: string;
+      }>((resolve, reject) => {
+        const child = NodeChildProcess.spawn(process.execPath, [helperPath], {
+          cwd: workDir,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        let signaled = false;
+        child.stdout.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+          if (!signaled && stdout.includes("READY\n")) {
+            signaled = true;
+            child.kill(signal);
+          }
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+
+    for (const signal of ["SIGTERM", "SIGINT"] as const) {
+      const work = mkTempDir(`sq-nested-${signal.toLowerCase()}-`);
+      const readyFile = NodePath.join(work, "ready");
+      const lateMarker = NodePath.join(work, "late-write");
+      const helper = NodePath.join(work, "parent.mjs");
+      const nestedScript =
+        'timeout 30 bash -c \'trap "" TERM INT; printf ready > "$1"; sleep 0.6; printf escaped > "$2"\' -- "$1" "$2"';
+      NodeFS.writeFileSync(
+        helper,
+        `import * as NodeFS from "node:fs";
+import { nodeProcessRunner } from ${JSON.stringify(`file://${runnerPath}`)};
+const readyFile = ${JSON.stringify(readyFile)};
+const watcher = NodeFS.watch(${JSON.stringify(work)}, () => {
+  if (NodeFS.existsSync(readyFile)) {
+    watcher.close();
+    process.stdout.write("READY\\n");
+  }
+});
 await nodeProcessRunner({
   command: "bash",
-  args: ["-c", "trap '' TERM; printf ready > '$1'; sleep 0.6; printf escaped > '$2'", "--", ${JSON.stringify(readyFile)}, ${JSON.stringify(lateMarker)}],
+  args: [
+    "-c",
+    ${JSON.stringify(nestedScript)},
+    "--",
+    readyFile,
+    ${JSON.stringify(lateMarker)},
+  ],
   cwd: ${JSON.stringify(work)},
   timeoutMs: 60000,
 });
 `,
+        "utf8",
+      );
+
+      const res = await runParentUntilReadyAndSignal(helper, work, signal);
+      expect(res.code).toBe(signal === "SIGINT" ? 130 : 143);
+      expect(NodeFS.existsSync(readyFile)).toBe(true);
+      expect(NodeFS.readFileSync(readyFile, "utf8")).toBe("ready");
+      expect(NodeFS.existsSync(NodePath.join(work, "$1"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(work, "$2"))).toBe(false);
+      // Wait past the nested timeout child's 600ms sleep to prove SIGKILL killed the nested group.
+      const wait = NodeChildProcess.spawnSync("sleep", ["0.75"], { encoding: "utf8" });
+      expect(wait.status).toBe(0);
+      expect(NodeFS.existsSync(lateMarker)).toBe(false);
+    }
+
+    // Existing shutdown handler (like workerLoop.ts drain) must NOT have its child killed by nodeProcessRunner.
+    const drainWork = mkTempDir("sq-worker-drain-");
+    const drainReady = NodePath.join(drainWork, "ready");
+    const drainDone = NodePath.join(drainWork, "done");
+    const drainHelper = NodePath.join(drainWork, "drain-parent.mjs");
+    NodeFS.writeFileSync(
+      drainHelper,
+      `import * as NodeFS from "node:fs";
+import { nodeProcessRunner } from ${JSON.stringify(`file://${runnerPath}`)};
+let sawSigterm = false;
+process.on("SIGTERM", () => {
+  sawSigterm = true;
+});
+const readyFile = ${JSON.stringify(drainReady)};
+const watcher = NodeFS.watch(${JSON.stringify(drainWork)}, () => {
+  if (NodeFS.existsSync(readyFile)) {
+    watcher.close();
+    process.stdout.write("READY\\n");
+  }
+});
+const out = await nodeProcessRunner({
+  command: "bash",
+  args: [
+    "-c",
+    'printf ready > "$1"; sleep 0.25; printf completed > "$2"',
+    "--",
+    readyFile,
+    ${JSON.stringify(drainDone)},
+  ],
+  cwd: ${JSON.stringify(drainWork)},
+  timeoutMs: 60000,
+});
+process.stdout.write(JSON.stringify({ exitCode: out.exitCode, sawSigterm }) + "\\n");
+`,
       "utf8",
     );
 
-    const proc = NodeChildProcess.spawnSync(process.execPath, [helper], {
-      cwd: work,
-      encoding: "utf8",
-      timeout: 350,
+    const drainRes = await runParentUntilReadyAndSignal(drainHelper, drainWork, "SIGTERM");
+    expect(drainRes.code).toBe(0);
+    expect(drainRes.stdout).toContain('{"exitCode":0,"sawSigterm":true}');
+    expect(NodeFS.readFileSync(drainDone, "utf8")).toBe("completed");
+  });
+
+  it("direct provisionCiHost pins moving sourceRef to the loaded catalog SHA and clears stale local success stamps on failure", async () => {
+    const { root: marscodeRoot, sha: sha1 } = makeFakeMarscodeRepo();
+    const work = mkTempDir("sq-direct-prov-stamp-");
+    const queueRoot = NodePath.join(work, "queue");
+    const dataRoot = NodePath.join(work, "data");
+    const remoteHome = mkTempDir("sq-direct-prov-remote-");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    seedPayloadCache(dataRoot, sha1);
+    writeManifest(manifestPath, dataRoot);
+    const host: CiHostEntry & { readonly ssh: string } = {
+      name: "remote-a",
+      priority: 1,
+      ssh: "remote-a-ssh",
+      role: "ci",
+      data_root: "/srv/ci",
+    };
+
+    // Seed an earlier local success stamp for sha1.
+    recordHostSyncSuccessStamp(queueRoot, host.name, sha1);
+
+    // Prepare a second commit sha2 on a branch, and advance `main` to sha2 right before syncCiHostPayload runs rev-parse.
+    gitSync(marscodeRoot, ["checkout", "-q", "-b", "other"]);
+    NodeFS.writeFileSync(NodePath.join(marscodeRoot, "infra", "ci-host", "moved.txt"), "moved\n");
+    gitSync(marscodeRoot, ["add", "."]);
+    gitSync(marscodeRoot, ["commit", "-q", "-m", "moved main"]);
+    const sha2 = gitSync(marscodeRoot, ["rev-parse", "HEAD"]);
+    gitSync(marscodeRoot, ["checkout", "-q", "main"]);
+    expect(sha2).not.toBe(sha1);
+
+    let advancedMain = false;
+    let failPlaybook = true;
+    let nowMs = 1_798_000_000_000;
+    const deps: HostExecDeps = {
+      homeDir: work,
+      nowMs: () => nowMs,
+      runLocal: async (req) => {
+        // Simulate moving `main` right after catalog load, before syncCiHostPayload invokes git rev-parse.
+        if (!advancedMain && req.command === "git" && req.args.includes("rev-parse")) {
+          advancedMain = true;
+          gitSync(marscodeRoot, ["update-ref", "refs/heads/main", sha2]);
+        }
+        const res = NodeChildProcess.spawnSync(req.command, [...req.args], {
+          cwd: req.cwd,
+          env: req.replaceEnv ? { ...req.env } : { ...process.env, ...req.env },
+          input: req.stdin ?? "",
+          encoding: "utf8",
+        });
+        return { exitCode: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+      },
+      runRemote: async (_ssh, script, opts) => {
+        if (script.includes("install-playbook")) {
+          return failPlaybook
+            ? { exitCode: 1, stdout: "", stderr: "playbook failed" }
+            : { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (script.includes("install-runlog") || script.includes("install-guards")) {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (script.includes("__os")) {
+          return {
+            exitCode: 0,
+            stdout:
+              "__os\tlinux\n__arch\tx86_64\n__prefix_drift\tok\nplaybook\t6.0.0\nrunlog\tpresent\n",
+            stderr: "",
+          };
+        }
+        const res = NodeChildProcess.spawnSync("bash", ["-c", script], {
+          cwd: remoteHome,
+          env: { ...process.env, HOME: remoteHome },
+          input: opts?.stdin ?? "",
+          encoding: "utf8",
+        });
+        return { exitCode: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+      },
+    };
+
+    const prov = await provisionCiHost({
+      queueRoot,
+      hostName: "remote-a",
+      manifestPath,
+      marscodeRoot,
+      sourceRef: "main",
+      allowRoot: false,
+      deps,
     });
-    expect(proc.status).not.toBe(0);
-    // Even after waiting past the child's 600ms delay, SIGKILL must have stopped the detached group.
-    const wait = NodeChildProcess.spawnSync("sleep", ["0.7"], { encoding: "utf8" });
-    expect(wait.status).toBe(0);
-    expect(NodeFS.existsSync(lateMarker)).toBe(false);
+    expect(prov.ok).toBe(false);
+    expect(advancedMain).toBe(true);
+    // Payload must have unpacked sha1 (resolved catalog SHA), NOT sha2 (moved ref)!
+    expect(await readRemotePayloadSha(host, deps)).toBe(sha1);
+    expect(await readRemoteReconciledSha(host, deps)).toBeNull();
+
+    // After cooldown expires, pre-route check must recover instead of returning already_checked.
+    failPlaybook = false;
+    nowMs += FAILED_RETRY_COOLDOWN_MS + 1;
+    const recovered = await ensureRemoteHostCurrent({
+      queueRoot,
+      host,
+      log: () => {},
+      manifestPath,
+      marscodeRoot,
+      sourceRef: sha1,
+      nowMs,
+      deps,
+    });
+    expect(recovered).toEqual({ status: "synced", sha: sha1 });
+    expect(await readRemoteReconciledSha(host, deps)).toBe(sha1);
   });
 });
