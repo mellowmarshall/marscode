@@ -78,6 +78,7 @@ export class PeerShipQueueProxy extends Context.Service<
   PeerShipQueueProxy,
   {
     readonly socketPath: string | null;
+    readonly subscribeActivity: (listener: () => void) => () => void;
   }
 >()("t3/peer/PeerShipQueueProxy") {}
 
@@ -107,13 +108,13 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const platform = yield* HostProcess.Platform;
   if (platform === "win32") {
-    return PeerShipQueueProxy.of({ socketPath: null });
+    return PeerShipQueueProxy.of({ socketPath: null, subscribeActivity: () => () => {} });
   }
   const autoStart =
     options.listen ??
     (options.socketPath !== undefined || shouldAutoStartProxy(pathSvc, serverConfig));
   if (!autoStart) {
-    return PeerShipQueueProxy.of({ socketPath: null });
+    return PeerShipQueueProxy.of({ socketPath: null, subscribeActivity: () => () => {} });
   }
 
   const links = yield* PeerLinks.PeerLinks;
@@ -131,6 +132,16 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
 
   let closed = false;
   const activeSockets = new Set<NodeNet.Socket>();
+  const activityListeners = new Set<() => void>();
+  const notifyActivity = () => {
+    for (const listener of activityListeners) {
+      try {
+        listener();
+      } catch {
+        // isolate subscriber errors
+      }
+    }
+  };
 
   const recordLinkHeaders = Effect.fn("PeerShipQueueProxy.recordLinkHeaders")(function* (
     peer: PeerLinks.ResolvedPeerLink,
@@ -365,6 +376,9 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
       }
     } finally {
       socket.removeListener("close", onSocketClose);
+      if (req.op === "submit" || req.op === "cancel" || req.op === "resume") {
+        notifyActivity();
+      }
     }
   };
 
@@ -443,7 +457,13 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
     ).pipe(Effect.forkScoped);
   }
 
-  return PeerShipQueueProxy.of({ socketPath: bound === null ? null : socketPath });
+  return PeerShipQueueProxy.of({
+    socketPath: bound === null ? null : socketPath,
+    subscribeActivity: (listener) => {
+      activityListeners.add(listener);
+      return () => activityListeners.delete(listener);
+    },
+  });
 });
 
 export const makeProxyLayer = (options?: PeerShipQueueProxyOptions) =>

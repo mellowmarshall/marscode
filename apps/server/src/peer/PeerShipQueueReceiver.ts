@@ -27,7 +27,20 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
+import type { GuardGrantBroker } from "../devtools/GuardGrantBroker.ts";
+import { GuardGrantBrokerService } from "../devtools/GuardGrantBrokerService.ts";
+import type { GuardResolveInput } from "../devtools/GuardRequestResolver.ts";
+import {
+  createSpokeStateReader,
+  decideSpokeApprovalOnController,
+  readJobLogOnController,
+  type PeerShipQueueApprovalDecideResult,
+  type PeerShipQueueLogResult,
+  type PeerShipQueueSpokeStateResult,
+  type SpokeShipQueueJobSnapshot,
+} from "./PeerShipQueueSpokeReceiver.ts";
 import {
   handlePeerDeploy,
   resolveShipQueueBinary,
@@ -40,7 +53,15 @@ import {
   type PeerShipQueueSubmitPayload,
 } from "./PeerShipQueueSubmit.ts";
 
-export type { PeerShipQueueDeployPayload, PeerShipQueueJsonResult, PeerShipQueueSubmitPayload };
+export type {
+  PeerShipQueueApprovalDecideResult,
+  PeerShipQueueDeployPayload,
+  PeerShipQueueJsonResult,
+  PeerShipQueueLogResult,
+  PeerShipQueueSpokeStateResult,
+  PeerShipQueueSubmitPayload,
+  SpokeShipQueueJobSnapshot,
+};
 
 const MAX_REASON_CHARS = 1_000;
 const MAX_STATUS_LIMIT = 1_000;
@@ -58,6 +79,7 @@ export interface PeerShipQueueStatusPayload {
 export interface PeerShipQueueReceiverOptions {
   readonly queueRoot?: string | undefined;
   readonly platform?: NodeJS.Platform | undefined;
+  readonly broker?: GuardGrantBroker | undefined;
   readonly makeDeps?: ((root: string) => ShipQueueDeps) | undefined;
   readonly startWorker?: ((root: string, jobId?: string) => string) | undefined;
   readonly runDeploy?:
@@ -104,6 +126,19 @@ export class PeerShipQueueReceiver extends Context.Service<
       callerLabel: string,
       write: (event: PeerShipQueueStreamEvent) => void,
     ) => Promise<void>;
+    readonly spokeState: (input: {
+      readonly originSessionId: string;
+      readonly trackedJobIds?: ReadonlyArray<string> | undefined;
+    }) => Promise<PeerShipQueueSpokeStateResult>;
+    readonly decideApproval: (input: {
+      readonly originSessionId: string;
+      readonly requestId: string;
+      readonly resolve: GuardResolveInput;
+    }) => Promise<PeerShipQueueApprovalDecideResult>;
+    readonly readJobLog: (input: {
+      readonly jobId: string;
+      readonly includeLive?: boolean | undefined;
+    }) => Promise<PeerShipQueueLogResult>;
   }
 >()("t3/peer/PeerShipQueueReceiver") {}
 
@@ -245,6 +280,9 @@ export function makePeerShipQueueReceiver(
       withBranchLock,
       withRepoLock,
       inFlightWorktrees,
+      ...(options.broker
+        ? { bindRemoteJob: (bindInput) => options.broker!.bindRemoteJob(bindInput) }
+        : {}),
     });
 
   const status: PeerShipQueueReceiver["Service"]["status"] = async (input) => {
@@ -397,7 +435,40 @@ export function makePeerShipQueueReceiver(
       write,
     });
 
-  return PeerShipQueueReceiver.of({ submit, status, cancel, watch, resume, deploy });
+  const readSpokeState = createSpokeStateReader(root, options.broker);
+  const spokeState: PeerShipQueueReceiver["Service"]["spokeState"] = async (input) =>
+    readSpokeState({
+      originSessionId: input.originSessionId,
+      trackedJobIds: input.trackedJobIds,
+    });
+
+  const decideApproval: PeerShipQueueReceiver["Service"]["decideApproval"] = (input) =>
+    decideSpokeApprovalOnController({
+      root,
+      broker: options.broker,
+      originSessionId: input.originSessionId,
+      requestId: input.requestId,
+      resolve: input.resolve,
+    });
+
+  const readJobLog: PeerShipQueueReceiver["Service"]["readJobLog"] = async (input) =>
+    readJobLogOnController({
+      root,
+      jobId: input.jobId,
+      includeLive: input.includeLive,
+    });
+
+  return PeerShipQueueReceiver.of({
+    submit,
+    status,
+    cancel,
+    watch,
+    resume,
+    deploy,
+    spokeState,
+    decideApproval,
+    readJobLog,
+  });
 }
 
 const makeReceiverLayer = (options?: PeerShipQueueReceiverOptions) =>
@@ -405,7 +476,10 @@ const makeReceiverLayer = (options?: PeerShipQueueReceiverOptions) =>
     PeerShipQueueReceiver,
     Effect.gen(function* () {
       const platform = options?.platform ?? (yield* HostProcess.Platform);
-      return makePeerShipQueueReceiver({ ...options, platform });
+      const brokerOpt = yield* Effect.serviceOption(GuardGrantBrokerService);
+      const broker =
+        options?.broker ?? (Option.isSome(brokerOpt) ? brokerOpt.value.broker : undefined);
+      return makePeerShipQueueReceiver({ ...options, platform, broker });
     }),
   );
 

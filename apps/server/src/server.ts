@@ -148,6 +148,7 @@ import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
 import * as DevtoolsHttp from "./devtools/DevtoolsHttp.ts";
+import * as GuardGrantBrokerService from "./devtools/GuardGrantBrokerService.ts";
 import * as ReaperService from "./devtools/reaper/ReaperService.ts";
 import * as ReaperProposals from "./devtools/reaper/ReaperProposals.ts";
 import * as JobRegistry from "./devtools/jobs/JobRegistry.ts";
@@ -1155,6 +1156,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
     // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
     Layer.provide(layerPullRequestService),
+    Layer.provide(GuardGrantBrokerService.layer),
     Layer.provide(Layer.mergeAll(JobRegistry.layer, GuardGrants.layer, SecurityModalEvents.layer)),
     Layer.provide(
       RepositoryVisibility.layer.pipe(Layer.provide(layerSourceControlProviderRegistry)),

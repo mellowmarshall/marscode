@@ -23,6 +23,17 @@ export interface JobBinding {
   readonly worktree: string;
   readonly branch: string;
   readonly boundAtMs: number;
+  readonly originEnvironmentId?: string | undefined;
+  readonly originSessionId?: string | undefined;
+}
+
+export interface RemoteJobBindInput {
+  readonly jobId: string;
+  readonly threadId: string;
+  readonly originEnvironmentId: string;
+  readonly originSessionId: string;
+  readonly worktree: string;
+  readonly branch: string;
 }
 
 type BindResult = { readonly ok: true } | { readonly ok: false; readonly error: string };
@@ -85,11 +96,21 @@ export class GuardJobBindings {
         }
         if (nowMs - boundAtMs > JOB_BINDING_MAX_AGE_MS) continue;
         if (this.bindings.size >= MAX_JOB_BINDINGS) break;
+        const originEnvironmentId =
+          typeof entry.originEnvironmentId === "string" && entry.originEnvironmentId.trim()
+            ? entry.originEnvironmentId.trim()
+            : undefined;
+        const originSessionId =
+          typeof entry.originSessionId === "string" && entry.originSessionId.trim()
+            ? entry.originSessionId.trim()
+            : undefined;
         this.bindings.set(jobId, {
           threadId,
           worktree: canonicalCwd(worktree),
           branch,
           boundAtMs,
+          ...(originEnvironmentId ? { originEnvironmentId } : {}),
+          ...(originSessionId ? { originSessionId } : {}),
         });
       }
     } catch {
@@ -243,6 +264,53 @@ export class GuardJobBindings {
       worktree,
       branch: job.branch,
       boundAtMs: nowMs,
+    });
+    this.persist();
+    return { ok: true };
+  }
+
+  /** Binds a PeerLink-forwarded job submitted by an authenticated full-access spoke to its verified spoke thread. */
+  bindRemote(queueRoot: string, input: RemoteJobBindInput, nowMs = Date.now()): BindResult {
+    const threadId = input.threadId.trim();
+    const originEnvironmentId = input.originEnvironmentId.trim();
+    const originSessionId = input.originSessionId.trim();
+    if (!isJobId(input.jobId)) return { ok: false, error: "invalid job_id" };
+    if (!threadId) return { ok: false, error: "binding a remote job requires a verified thread" };
+    if (!originEnvironmentId || !originSessionId) {
+      return { ok: false, error: "binding a remote job requires an authenticated peer origin" };
+    }
+    if (this.bindings.has(input.jobId)) return { ok: false, error: "job is already bound" };
+    const job = readJob(queueRoot, input.jobId);
+    if (!job || isEnded(job)) return { ok: false, error: "job is not open" };
+    const submittedMs = Date.parse(job.submitted_at);
+    if (
+      !Number.isFinite(submittedMs) ||
+      nowMs - submittedMs > BIND_WINDOW_MS ||
+      submittedMs > nowMs + 5_000
+    ) {
+      return { ok: false, error: "job was not just submitted" };
+    }
+    if (
+      job.origin_environment_id !== originEnvironmentId ||
+      job.origin_session_id !== originSessionId
+    ) {
+      return { ok: false, error: "bind does not match the job's peer origin" };
+    }
+    const worktree = canonicalCwd(job.worktree);
+    if (worktree !== canonicalCwd(input.worktree) || job.branch !== input.branch) {
+      return { ok: false, error: "bind does not match the job's worktree and branch" };
+    }
+    if (this.bindings.size >= MAX_JOB_BINDINGS) this.prune(queueRoot, nowMs);
+    if (this.bindings.size >= MAX_JOB_BINDINGS) {
+      return { ok: false, error: "too many job bindings" };
+    }
+    this.bindings.set(input.jobId, {
+      threadId,
+      worktree,
+      branch: job.branch,
+      boundAtMs: nowMs,
+      originEnvironmentId,
+      originSessionId,
     });
     this.persist();
     return { ok: true };

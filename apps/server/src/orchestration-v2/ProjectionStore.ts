@@ -15332,7 +15332,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       // After ANALYZE SQLite can scan the table and parse every payload for PR links.
       // The active shell index stores whether a thread has links.
       const index =
-        threadId === undefined && (liveCandidatesOnly || (projectId === undefined && !archived))
+        threadId === undefined && !archived && (liveCandidatesOnly || projectId === undefined)
           ? sql`INDEXED BY orchestration_v2_projection_threads_active_shell_idx`
           : sql``;
       const rows = yield* sql<{

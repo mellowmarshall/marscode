@@ -57,6 +57,8 @@ export interface JobRecord {
   readonly thread_id?: string | undefined;
   /** Set when submitted from a linked peer environment so controller-local thread notices/holds never collide. */
   readonly origin_environment_id?: string | undefined;
+  /** Authenticated controller PeerLink session ID of the submitting spoke (authorizes spoke state/approval routing). */
+  readonly origin_session_id?: string | undefined;
   readonly waiting_for?: JobWait | undefined;
   readonly waiting_since?: string | undefined;
   readonly deploy_active?: boolean | undefined;
