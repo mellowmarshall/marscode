@@ -9,7 +9,7 @@ import {
   type CiHostsManifest,
   type ResolveCiHostsPathOptions,
 } from "./ciHosts.ts";
-import { applyToolCatalog } from "./ciHostsCatalog.ts";
+import { applyToolCatalog, resolveLiveToolCatalog } from "./ciHostsCatalog.ts";
 import { parseShipDeclaration, type ShipDeclaration } from "./declaration.ts";
 import { resolveShipConfInDir } from "./declarationFile.ts";
 import { validatePinsSpec, type PinsSpec } from "./pins.ts";
@@ -270,20 +270,32 @@ export function createCiHostsReloader(
   options: ResolveCiHostsPathOptions & { readonly maxBytes?: number | undefined } = {},
 ) {
   let prevFingerprint: FileFingerprint | null = null;
+  let prevCatalogFp: string | null = null;
   let prevResult: Omit<CiHostsReloadResult, "changed"> | null = null;
   let generation = 0;
 
   return {
     reload(): CiHostsReloadResult {
       const resolvedPath = options.overridePath?.trim() || resolveCiHostsPath(options);
+      const resolvedCatalog = resolveLiveToolCatalog({
+        marscodeRoot: options.marscodeRoot,
+        sourceRef: options.sourceRef,
+        env: options.env,
+        homeDir: options.homeDir,
+      });
       const read: BoundedFileRead = resolvedPath
         ? readFileWithFingerprint(resolvedPath, { maxBytes: options.maxBytes })
         : { fingerprint: absentFingerprint(""), text: null };
-      if (prevResult && fingerprintsEqual(prevFingerprint, read.fingerprint)) {
+      if (
+        prevResult &&
+        fingerprintsEqual(prevFingerprint, read.fingerprint) &&
+        prevCatalogFp === resolvedCatalog.fingerprint
+      ) {
         return { ...prevResult, changed: false };
       }
       generation += 1;
       prevFingerprint = read.fingerprint;
+      prevCatalogFp = resolvedCatalog.fingerprint;
 
       if (!resolvedPath || (!read.fingerprint.exists && !read.error)) {
         prevResult = {
@@ -323,7 +335,7 @@ export function createCiHostsReloader(
         return { ...prevResult, changed: true };
       }
 
-      const merged = applyToolCatalog(raw);
+      const merged = applyToolCatalog(raw, resolvedCatalog.catalog);
       const validated = validateCiHostsManifest(merged.raw, resolvedPath);
       prevResult = {
         ok: validated.ok,

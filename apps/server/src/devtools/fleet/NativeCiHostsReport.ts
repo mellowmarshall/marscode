@@ -124,10 +124,16 @@ export function overlayReportOffStates(queueRoot: string, rep: FleetHostsReport)
 export function reconcileHostsReport(input: {
   readonly queueRoot: string;
   readonly manifestFile: string | undefined;
+  readonly marscodeRoot?: string | null | undefined;
+  readonly homeDir?: string | undefined;
   readonly report: FleetHostsReport | null;
 }): FleetHostsReport | null {
   const { queueRoot, manifestFile, report } = input;
-  const loaded = loadCiHostsManifest({ overridePath: manifestFile });
+  const loaded = loadCiHostsManifest({
+    overridePath: manifestFile,
+    marscodeRoot: input.marscodeRoot,
+    homeDir: input.homeDir,
+  });
   const manifestEntries =
     loaded.ok && loaded.manifest
       ? loaded.manifest.hosts
@@ -154,7 +160,10 @@ export function reconcileHostsReport(input: {
     const hasNewerProbe =
       fullManifest !== null &&
       probeMtime !== null &&
-      (!existing || !Number.isFinite(existingMs) || probeMtime > existingMs);
+      (!existing ||
+        !Number.isFinite(existingMs) ||
+        probeMtime > existingMs ||
+        loaded.catalogMtimeMs > existingMs);
     if (hasNewerProbe) {
       const probe = readProbeFile(hostProbeFilePath(queueRoot, h.name));
       if (probe) {

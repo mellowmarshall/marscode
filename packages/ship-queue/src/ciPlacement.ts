@@ -133,7 +133,10 @@ export function manifestCiPlacer(options: {
   readonly hostWeights?: ReadonlyMap<string, number> | undefined;
 }): CiPlacer {
   return async ({ decl, services, activeLeases, excludeHosts }) => {
-    const loaded = loadCiHostsManifest({ overridePath: options.manifestPath });
+    const loaded = loadCiHostsManifest({
+      overridePath: options.manifestPath,
+      homeDir: options.deps?.homeDir,
+    });
     const fallbackRoot = process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "";
     if (!loaded.ok || !loaded.manifest) {
       return {
@@ -156,6 +159,8 @@ export function manifestCiPlacer(options: {
           queueRoot: options.queueRoot,
           manifest,
           manifestPath: loaded.path ?? undefined,
+          catalogFingerprint: loaded.catalogFingerprint,
+          catalogMtimeMs: loaded.catalogMtimeMs,
           host,
           deps: options.deps,
         }).catch(() => null);

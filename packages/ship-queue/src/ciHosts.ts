@@ -5,7 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { VERSION_RANGE_RE } from "./ciToolVersion.ts";
-import { applyToolCatalog } from "./ciHostsCatalog.ts";
+import { applyToolCatalog, resolveLiveToolCatalog } from "./ciHostsCatalog.ts";
 import {
   extractCiHostEntries,
   isValidSshAlias,
@@ -112,6 +112,10 @@ export interface ResolveCiHostsPathOptions {
   readonly overridePath?: string | undefined;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly homeDir?: string | undefined;
+  /** Explicit MarsCode checkout for live committed catalog loading (`null` forces bundled). */
+  readonly marscodeRoot?: string | null | undefined;
+  /** Optional git ref for catalog loading (defaults to `origin/main`, then `HEAD`). */
+  readonly sourceRef?: string | undefined;
 }
 
 export interface ManifestValidationResult {
@@ -398,12 +402,23 @@ export function validateCiHostsManifest(
 /** Loads and strictly validates a `ci-hosts.json` manifest from disk. */
 export function loadCiHostsManifest(
   options: ResolveCiHostsPathOptions = {},
-): ManifestValidationResult & { readonly path: string | null } {
+): ManifestValidationResult & {
+  readonly path: string | null;
+  readonly catalogFingerprint?: string | undefined;
+  readonly catalogMtimeMs: number;
+} {
+  const resolvedCatalog = resolveLiveToolCatalog({
+    marscodeRoot: options.marscodeRoot,
+    sourceRef: options.sourceRef,
+    env: options.env,
+    homeDir: options.homeDir,
+  });
   const filePath = options.overridePath?.trim() || resolveCiHostsPath(options);
   if (!filePath) {
     return {
       ok: false,
       path: null,
+      catalogMtimeMs: 0,
       errors: ["ci-hosts.json not found"],
       warnings: [],
     };
@@ -416,15 +431,19 @@ export function loadCiHostsManifest(
     return {
       ok: false,
       path: filePath,
+      catalogMtimeMs: 0,
       errors: [`not readable JSON (${msg})`],
       warnings: [],
     };
   }
-  const merged = applyToolCatalog(raw);
+  const merged = applyToolCatalog(raw, resolvedCatalog.catalog);
   const validated = validateCiHostsManifest(merged.raw, filePath);
   return {
     ...validated,
     warnings: [...merged.warnings, ...validated.warnings],
     path: filePath,
+    ...(merged.catalogApplied
+      ? { catalogFingerprint: resolvedCatalog.fingerprint, catalogMtimeMs: resolvedCatalog.mtimeMs }
+      : { catalogMtimeMs: 0 }),
   };
 }

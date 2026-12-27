@@ -62,6 +62,7 @@ async function resolveLocalFallback(input: {
 
 async function runSingleRemoteAttempt(input: {
   readonly deps: ShipQueueDeps;
+  readonly jobId: string;
   readonly decl: ShipDeclaration;
   readonly host: CiHostEntry & { readonly ssh: string };
   readonly ctx: StepJobContext;
@@ -96,7 +97,12 @@ async function runSingleRemoteAttempt(input: {
         : { kind: "infra", detail: pathsMissing.reason };
     }
 
-    const prepped = await prepareRemoteHostBeforeCi({ deps, host, log });
+    const prepped = await prepareRemoteHostBeforeCi({
+      deps,
+      host,
+      jobId: input.jobId,
+      log,
+    });
     if (prepped.kind === "fail") return prepped;
     if (prepped.kind === "infra") return prepped;
 
@@ -154,7 +160,7 @@ export async function runRemoteCiWithFailover(input: {
   readonly record: (name: string, at: string, res: ProcessResult, ms: number) => boolean;
   readonly serviceTiming: (at: string) => (name: string, ms: number, ok: boolean) => void;
   readonly activeLeases: () => ReadonlyArray<ActiveRouteLease>;
-  readonly updateLease: (hostName: string) => void;
+  readonly updateLease: (hostName: string) => boolean | void;
   readonly ciServicesHeader: string;
 }): Promise<RemoteFailoverOutcome> {
   const { deps, job, effectiveDecl, serviceNames, log } = input;
@@ -180,31 +186,31 @@ export async function runRemoteCiWithFailover(input: {
     if (!currentHost.ssh) return resolveLocalFallback(localFallbackInput);
     const remoteHost = currentHost.name;
     triedRemoteHosts.add(remoteHost);
-    if (triedRemoteHosts.size > 1) {
-      input.updateLease(remoteHost);
-    }
-
-    const attempt = await runSingleRemoteAttempt({
-      deps,
-      decl: input.decl,
-      host: { ...currentHost, ssh: currentHost.ssh },
-      ctx: {
-        ...input.ctx,
-        ...(currentBudget
-          ? { ciCores: currentBudget.cores, ciWorkers: currentBudget.workers }
-          : {}),
-      },
-      steps: input.steps,
-      secrets: input.secrets,
-      services: input.services,
-      body: input.body,
-      manifestPath: input.manifestPath,
-      log,
-      cancelled: input.cancelled,
-      record: input.record,
-      serviceTiming: input.serviceTiming,
-      ciServicesHeader: input.ciServicesHeader,
-    });
+    const attempt =
+      triedRemoteHosts.size > 1 && input.updateLease(remoteHost) === false
+        ? ({ kind: "infra", detail: `ci_host_maintenance host=${remoteHost}` } as const)
+        : await runSingleRemoteAttempt({
+            deps,
+            jobId: job.id,
+            decl: input.decl,
+            host: { ...currentHost, ssh: currentHost.ssh },
+            ctx: {
+              ...input.ctx,
+              ...(currentBudget
+                ? { ciCores: currentBudget.cores, ciWorkers: currentBudget.workers }
+                : {}),
+            },
+            steps: input.steps,
+            secrets: input.secrets,
+            services: input.services,
+            body: input.body,
+            manifestPath: input.manifestPath,
+            log,
+            cancelled: input.cancelled,
+            record: input.record,
+            serviceTiming: input.serviceTiming,
+            ciServicesHeader: input.ciServicesHeader,
+          });
     if (attempt.kind === "ran") {
       return { ...attempt, ...(currentBudget ? { workerBudget: currentBudget } : {}) };
     }

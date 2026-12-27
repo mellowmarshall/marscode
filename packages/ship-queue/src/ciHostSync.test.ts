@@ -11,8 +11,8 @@ import {
   FAILED_RETRY_COOLDOWN_MS,
   makeRemoteHostSyncChecker,
   reconcileMarscodeToolsOnHost,
-  runHostsSyncSubcommand,
 } from "./ciHostSync.ts";
+import { runHostsSyncSubcommand } from "./ciHostSyncCli.ts";
 import { runCiSteps } from "./ciSteps.ts";
 import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
 import { parseShipDeclaration } from "./declaration.ts";

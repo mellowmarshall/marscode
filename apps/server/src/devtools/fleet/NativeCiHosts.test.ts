@@ -653,6 +653,96 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
     expect(after?.hasSingleHostStranding).toBe(false);
   });
 
+  it("reads the live git-committed catalog from marscodeRoot across check, getPanel, and getToolDriftReport and invalidates caches when origin/main advances", async () => {
+    const dir = mkTempDir("t3-native-live-catalog-");
+    const queueRoot = NodePath.join(dir, "sq");
+    const stateFile = NodePath.join(dir, "hosts-check.json");
+    const manifestPath = NodePath.join(dir, "ci-hosts.json");
+    const marscodeRoot = NodePath.join(dir, "marscode");
+    const catalogPath = NodePath.join(marscodeRoot, "infra", "ci-host", "ci-hosts.json");
+    NodeFS.mkdirSync(NodePath.dirname(catalogPath), { recursive: true });
+
+    const git = (args: ReadonlyArray<string>) => {
+      const res = NodeChildProcess.spawnSync("git", [...args], {
+        cwd: marscodeRoot,
+        encoding: "utf8",
+      });
+      if (res.status !== 0) throw new Error(`git failed: ${res.stderr}`);
+      return res.stdout.trim();
+    };
+    const writeCatalog = (uvVer: string) => {
+      NodeFS.writeFileSync(
+        catalogPath,
+        JSON.stringify({
+          schema: 1,
+          toolchain: {
+            uv: {
+              version: `>=${uvVer}`,
+              base: true,
+              probe: "uv --version",
+              install: `install-uv ${uvVer}`,
+            },
+          },
+        }),
+        "utf8",
+      );
+    };
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "ci@example.test"]);
+    git(["config", "user.name", "CI"]);
+    writeCatalog("0.90.0");
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "uv 0.90.0"]);
+    git(["update-ref", "refs/remotes/origin/main", git(["rev-parse", "HEAD"])]);
+    // Uncommitted working-tree edit must be ignored by NativeCiHosts.
+    writeCatalog("0.0.1");
+
+    NodeFS.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 1,
+        hosts: [{ name: "local", ssh: null, role: "ci", data_root: "~/data" }],
+      }),
+      "utf8",
+    );
+
+    const ciHosts = new NativeCiHosts({
+      stateFile,
+      queueRoot,
+      manifestPath,
+      marscodeRoot,
+      hostExecDeps: {
+        homeDir: dir,
+        nowMs: () => 1_798_000_000_000,
+        nowIso: () => "2026-12-27T12:00:00.000Z",
+        runLocal: async () => ({
+          exitCode: 0,
+          stdout: "__os\tlinux\n__arch\tx86_64\n__prefix_drift\tok\nuv\t0.90.0\n",
+          stderr: "",
+        }),
+      },
+    });
+
+    const check1 = await ciHosts.check("local");
+    expect(check1.ok).toBe(true);
+    expect(ciHosts.getToolDriftReport("2026-12-27T12:00:00.000Z")?.hasDrift).toBe(false);
+    const panelTools1 = (ciHosts.getPanel().report?.hosts[0]?.tools ?? []) as Array<{
+      readonly name: string;
+      readonly range: string;
+    }>;
+    expect(panelTools1.find((t) => t.name === "uv")?.range).toBe(">=0.90.0");
+
+    // Advance origin/main to 0.91.0 -> NativeCiHosts panel + drift caches invalidate immediately.
+    writeCatalog("0.91.0");
+    git(["add", "."]);
+    git(["commit", "-q", "-m", "uv 0.91.0"]);
+    git(["update-ref", "refs/remotes/origin/main", git(["rev-parse", "HEAD"])]);
+
+    const drift2 = ciHosts.getToolDriftReport("2026-12-27T12:00:05.000Z");
+    expect(drift2?.hasDrift).toBe(true);
+    expect(drift2?.hosts[0]?.missing[0]?.spec).toBe("uv@>=0.91.0");
+  });
+
   effectIt.effect(
     "registers ship-queue-deps-auto-update and ship-queue-tool-drift-reconcile with Scheduler",
     () =>

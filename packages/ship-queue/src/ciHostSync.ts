@@ -3,11 +3,12 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { syncExceptionsToRemoteHost } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
+import { withHostMaintenanceLock } from "./hostMaintenanceLock.ts";
+import { syncCiHostPayload } from "./hostPayloadSync.ts";
 import { execOnHost, type HostExecDeps } from "./hostProbe.ts";
 import { runHostPrefixRepair } from "./hostPrefixPolicy.ts";
-import { provisionCiHost, SKIPPED_INSTALL, syncCiHostPayload } from "./hostProvision.ts";
+import { SKIPPED_INSTALL } from "./hostProvision.ts";
 import {
   payloadBundleCacheDir,
   readRemotePayloadSha,
@@ -163,6 +164,11 @@ function writeStamp(path: string, sha: string, failedAtMs?: number): void {
   }
 }
 
+/** Records a successful payload sync SHA stamp so pre-route checks skip redundant checks. */
+export function recordHostSyncSuccessStamp(queueRoot: string, hostName: string, sha: string): void {
+  writeStamp(attemptStampPath(queueRoot, hostName), sha);
+}
+
 export type RemoteHostSyncOutcome =
   | { readonly status: "skipped"; readonly reason: string }
   | { readonly status: "already_checked"; readonly sha: string }
@@ -179,6 +185,7 @@ export type RemoteHostSyncOutcome =
 export async function ensureRemoteHostCurrent(input: {
   readonly queueRoot: string;
   readonly host: CiHostEntry & { readonly ssh: string };
+  readonly jobId?: string | undefined;
   readonly log: (text: string) => void;
   readonly manifestPath?: string | undefined;
   readonly marscodeRoot?: string | null | undefined;
@@ -199,6 +206,7 @@ export async function ensureRemoteHostCurrent(input: {
 async function runEnsureRemoteHostCurrent(input: {
   readonly queueRoot: string;
   readonly host: CiHostEntry & { readonly ssh: string };
+  readonly jobId?: string | undefined;
   readonly log: (text: string) => void;
   readonly manifestPath?: string | undefined;
   readonly marscodeRoot?: string | null | undefined;
@@ -229,7 +237,12 @@ async function runEnsureRemoteHostCurrent(input: {
       return { status: "current", sha: targetSha };
     }
 
-    const loaded = loadCiHostsManifest({ overridePath: input.manifestPath });
+    const loaded = loadCiHostsManifest({
+      overridePath: input.manifestPath,
+      marscodeRoot,
+      sourceRef: targetSha,
+      homeDir: input.deps?.homeDir,
+    });
     if (!loaded.ok || !loaded.manifest) {
       return { status: "skipped", reason: loaded.errors[0] ?? "ci-hosts.json unreadable" };
     }
@@ -241,36 +254,53 @@ async function runEnsureRemoteHostCurrent(input: {
       return { status: "skipped", reason: "manifest has no local host for bundle cache" };
     }
 
-    input.log(
-      `ci host ${input.host.name}: MarsCode tools behind (${remoteSha ? remoteSha.slice(0, 10) : "unknown"} != ${targetSha.slice(0, 10)}); syncing...`,
+    const locked = await withHostMaintenanceLock(
+      {
+        queueRoot: input.queueRoot,
+        hostName: input.host.name,
+        excludeJobId: input.jobId,
+        waitForIdleMs: 0,
+      },
+      async (): Promise<RemoteHostSyncOutcome> => {
+        input.log(
+          `ci host ${input.host.name}: MarsCode tools behind (${remoteSha ? remoteSha.slice(0, 10) : "unknown"} != ${targetSha.slice(0, 10)}); syncing...`,
+        );
+        const synced = await syncCiHostPayload({
+          host: input.host,
+          marscodeRoot,
+          sourceRef: targetSha,
+          bundleCacheDir,
+          deps: input.deps,
+        });
+        if (!synced.ok) {
+          writeStamp(stampPath, targetSha, nowMs);
+          const err = synced.error ?? "payload sync failed";
+          input.log(`ci host ${input.host.name}: MarsCode payload sync warning: ${err}`);
+          return { status: "failed", sha: targetSha, error: err };
+        }
+        const rec = await reconcileMarscodeToolsOnHost({
+          host: input.host,
+          manifest: loaded.manifest!,
+          deps: input.deps,
+        });
+        if (!rec.ok) {
+          writeStamp(stampPath, targetSha, nowMs);
+          input.log(`ci host ${input.host.name}: MarsCode tool reconcile warning: ${rec.message}`);
+          return { status: "failed", sha: targetSha, error: rec.message };
+        }
+        writeStamp(stampPath, targetSha);
+        input.log(`ci host ${input.host.name}: MarsCode tools synced to ${targetSha.slice(0, 10)}`);
+        return { status: "synced", sha: targetSha };
+      },
     );
-    const synced = await syncCiHostPayload({
-      host: input.host,
-      marscodeRoot,
-      sourceRef: targetSha,
-      bundleCacheDir,
-      deps: input.deps,
-    });
-    if (!synced.ok) {
-      writeStamp(stampPath, targetSha, nowMs);
-      const err = synced.error ?? "payload sync failed";
-      input.log(`ci host ${input.host.name}: MarsCode payload sync warning: ${err}`);
-      return { status: "failed", sha: targetSha, error: err };
+    if (!locked.acquired) {
+      return {
+        status: "skipped",
+        reason:
+          locked.reason === "busy" ? "host busy with another CI job" : "host under maintenance",
+      };
     }
-
-    const rec = await reconcileMarscodeToolsOnHost({
-      host: input.host,
-      manifest: loaded.manifest,
-      deps: input.deps,
-    });
-    if (!rec.ok) {
-      writeStamp(stampPath, targetSha, nowMs);
-      input.log(`ci host ${input.host.name}: MarsCode tool reconcile warning: ${rec.message}`);
-      return { status: "failed", sha: targetSha, error: rec.message };
-    }
-    writeStamp(stampPath, targetSha);
-    input.log(`ci host ${input.host.name}: MarsCode tools synced to ${targetSha.slice(0, 10)}`);
-    return { status: "synced", sha: targetSha };
+    return locked.value;
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     writeStamp(stampPath, targetSha, nowMs);
@@ -289,13 +319,15 @@ export function makeRemoteHostSyncChecker(
   },
 ): (input: {
   readonly host: CiHostEntry & { readonly ssh: string };
+  readonly jobId?: string | undefined;
   readonly log: (text: string) => void;
 }) => Promise<void> {
-  return async ({ host, log }) => {
+  return async ({ host, jobId, log }) => {
     try {
       await ensureRemoteHostCurrent({
         queueRoot,
         host,
+        ...(jobId ? { jobId } : {}),
         log,
         manifestPath: options?.manifestPath,
         marscodeRoot: options?.marscodeRoot,
@@ -307,145 +339,4 @@ export function makeRemoteHostSyncChecker(
       );
     }
   };
-}
-
-/** Implements `ship-queue hosts sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode|--exceptions-only]`. */
-export async function runHostsSyncSubcommand(input: {
-  readonly root: string;
-  readonly rest: ReadonlyArray<string>;
-  readonly manifestPath: string | undefined;
-  readonly usage: string;
-  readonly io: {
-    readonly stdout: (text: string) => void;
-    readonly stderr: (text: string) => void;
-    readonly env: Readonly<Record<string, string | undefined>>;
-    readonly cwd: string;
-  };
-  readonly hostDeps?: HostExecDeps | undefined;
-}): Promise<number> {
-  const { root, rest, manifestPath, usage, io, hostDeps } = input;
-  const syncAll = rest.includes("--all");
-  const exceptionsOnly = rest.includes("--exceptions-only");
-  const reconcileTools = rest.includes("--reconcile-tools");
-  const reconcileMarscode = rest.includes("--reconcile-marscode");
-  const srcIdx = rest.indexOf("--source");
-  const refIdx = rest.indexOf("--ref");
-  const flagValues = new Set<number>();
-  if (srcIdx >= 0) flagValues.add(srcIdx + 1);
-  if (refIdx >= 0) flagValues.add(refIdx + 1);
-  const hostName = rest.find((a, idx) => !a.startsWith("--") && !flagValues.has(idx)) ?? "";
-  if (!syncAll && !hostName) {
-    io.stderr(usage);
-    return 64;
-  }
-  const marscodeRoot =
-    (srcIdx >= 0 ? rest[srcIdx + 1] : undefined) || io.env.MARSCODE_ROOT?.trim() || io.cwd;
-  const sourceRef = (refIdx >= 0 ? rest[refIdx + 1] : undefined) || "HEAD";
-  const loaded = loadCiHostsManifest({ overridePath: manifestPath });
-  if (!loaded.ok || !loaded.manifest) {
-    io.stderr(`ship-queue hosts sync: ${loaded.errors.join("; ")}\n`);
-    return 1;
-  }
-  const targets = syncAll
-    ? loaded.manifest.hosts.filter((h) => h.ssh !== null)
-    : loaded.manifest.hosts.filter((h) => h.name === hostName);
-  if (!syncAll && targets.length === 0) {
-    io.stderr(`ship-queue hosts sync: no CI host ${hostName}\n`);
-    return 1;
-  }
-
-  if (exceptionsOnly) {
-    let anyFailed = false;
-    for (const host of targets) {
-      if (host.ssh === null) {
-        io.stdout(`skipped ${host.name}: local host already owns ~/.local/lib/exceptions.json\n`);
-        continue;
-      }
-      const excRes = await syncExceptionsToRemoteHost({
-        host,
-        runRemote: hostDeps?.runRemote,
-        homeDir: hostDeps?.homeDir,
-      });
-      if (!excRes.ok) {
-        io.stderr(`ship-queue hosts sync: ${host.name}: exceptions.json: ${excRes.error}\n`);
-        anyFailed = true;
-      } else {
-        const label = excRes.status === "synced" ? excRes.sha256.slice(0, 10) : excRes.status;
-        io.stdout(`synced ${host.name}: ~/.local/lib/exceptions.json (${label})\n`);
-      }
-    }
-    return anyFailed ? 1 : 0;
-  }
-
-  const bundleCacheDir = payloadBundleCacheDir(
-    loaded.manifest.hosts,
-    hostDeps?.homeDir ?? NodeOS.homedir(),
-  );
-  if (!bundleCacheDir) {
-    io.stderr(
-      "ship-queue hosts sync: the manifest has no local (ssh: null) host to build payload bundles on\n",
-    );
-    return 1;
-  }
-
-  let anyFailed = false;
-  for (const host of targets) {
-    const res = await syncCiHostPayload({
-      host,
-      marscodeRoot,
-      sourceRef,
-      bundleCacheDir,
-      deps: hostDeps,
-    });
-    if (!res.ok) {
-      io.stderr(`ship-queue hosts sync: ${host.name}: ${res.error ?? "failed"}\n`);
-      anyFailed = true;
-      continue;
-    }
-    io.stdout(`synced ${host.name}: ${res.paths.join(", ")}\n`);
-    if (host.ssh !== null) {
-      const excRes = await syncExceptionsToRemoteHost({
-        host,
-        runRemote: hostDeps?.runRemote,
-        homeDir: hostDeps?.homeDir,
-      });
-      if (!excRes.ok) {
-        io.stderr(`ship-queue hosts sync: ${host.name}: exceptions.json: ${excRes.error}\n`);
-        anyFailed = true;
-      } else {
-        const label = excRes.status === "synced" ? excRes.sha256.slice(0, 10) : excRes.status;
-        io.stdout(`synced ${host.name}: ~/.local/lib/exceptions.json (${label})\n`);
-      }
-    }
-    if (reconcileMarscode) {
-      const rec = await reconcileMarscodeToolsOnHost({
-        host,
-        manifest: loaded.manifest,
-        onProgress: (line) => io.stdout(`${line}\n`),
-        deps: hostDeps,
-      });
-      if (!rec.ok) {
-        io.stderr(`ship-queue hosts sync: ${rec.message}\n`);
-        anyFailed = true;
-        continue;
-      }
-      if (res.sha) writeStamp(attemptStampPath(root, host.name), res.sha);
-    } else if (reconcileTools) {
-      const prov = await provisionCiHost({
-        queueRoot: root,
-        hostName: host.name,
-        manifestPath,
-        allowRoot: false,
-        onProgress: (line) => io.stdout(`${line}\n`),
-        deps: hostDeps,
-      });
-      if (!prov.ok) {
-        io.stderr(`ship-queue hosts sync: ${prov.message}\n`);
-        anyFailed = true;
-        continue;
-      }
-      if (res.sha) writeStamp(attemptStampPath(root, host.name), res.sha);
-    }
-  }
-  return anyFailed ? 1 : 0;
 }

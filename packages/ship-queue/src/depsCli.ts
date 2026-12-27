@@ -26,7 +26,7 @@ export async function runDepsSubcommand(
     const dataFile = io.env.RENOVATE_POST_UPGRADE_COMMAND_DATA_FILE ?? "";
     try {
       if (!dataFile) throw new Error("RENOVATE_POST_UPGRADE_COMMAND_DATA_FILE is not set");
-      runDepPatchExport(io.cwd, dataFile);
+      await runDepPatchExport(io.cwd, dataFile);
       return 0;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

@@ -3,6 +3,11 @@ import * as NodePath from "node:path";
 
 import { loadCiHostsManifest, resolveCiHostsPath } from "./ciHosts.ts";
 import { resolveMarscodePrimary } from "./ciHostSync.ts";
+import {
+  isHostUnderMaintenance,
+  listActiveCiJobsOnHost,
+  withHostMaintenanceLock,
+} from "./hostMaintenanceLock.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { formatNeedsRootMarks, type RootGrantRequest } from "./rootGrant.ts";
@@ -135,7 +140,12 @@ export async function reconcileToolDrift(
   );
 
   // Snapshot the merged catalog+hosts manifest before probing so mid-probe bumps are never masked.
-  const loadedManifest = loadCiHostsManifest({ overridePath: input.manifestPath });
+  const loadedManifest = loadCiHostsManifest({
+    overridePath: input.manifestPath,
+    marscodeRoot: input.marscodeRoot,
+    sourceRef: input.sourceRef,
+    homeDir: input.deps?.homeDir,
+  });
   const manifest = loadedManifest.ok ? loadedManifest.manifest : undefined;
   const manifestDigest = manifest ? computeEffectiveManifestDigest(manifest) : undefined;
   const recordManifestDigest = input.targetRepo ? undefined : manifestDigest;
@@ -143,6 +153,8 @@ export async function reconcileToolDrift(
   const beforeRes = await checkHostsToolDrift({
     queueRoot: input.queueRoot,
     manifestPath: input.manifestPath,
+    marscodeRoot: input.marscodeRoot,
+    sourceRef: input.sourceRef,
     targetRepo: input.targetRepo,
     extraRepoDirs: input.extraRepoDirs,
     fresh: input.freshProbe,
@@ -240,6 +252,17 @@ export async function reconcileToolDrift(
       }
       break;
     }
+    const hostIsLocal = hostEntry?.ssh === null;
+    if (
+      isHostUnderMaintenance(input.queueRoot, hostDrift.host) ||
+      listActiveCiJobsOnHost(input.queueRoot, hostDrift.host, { isLocal: hostIsLocal }).length > 0
+    ) {
+      skippedInFlight.push(hostDrift.host);
+      if (hostDrift.rootRequiredTools.length > 0) {
+        skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
+      }
+      continue;
+    }
     if (!tryClaimInFlightHost(input.queueRoot, hostDrift.host)) {
       skippedInFlight.push(hostDrift.host);
       if (hostDrift.rootRequiredTools.length > 0) {
@@ -308,25 +331,41 @@ export async function reconcileToolDrift(
       const targetSpecs = [...new Set([...autoSpecs, ...approvedRootSpecs])].toSorted();
       if (targetSpecs.length === 0 && !shouldRepairPrefix) continue;
 
-      attempted.push(hostDrift.host);
       const resolvedMarscodeRoot =
         input.marscodeRoot !== undefined
           ? (input.marscodeRoot ?? undefined)
           : (resolveMarscodePrimary(process.env, input.deps?.homeDir) ?? undefined);
-      const prov = await provisionCiHost({
-        queueRoot: input.queueRoot,
-        hostName: hostDrift.host,
-        manifestPath: input.manifestPath,
-        marscodeRoot: resolvedMarscodeRoot,
-        sourceRef: input.sourceRef,
-        syncPayloadIfStale: true,
-        onlyTools: targetSpecs,
-        repairPrefix: shouldRepairPrefix,
-        allowRoot: approvedRootTools.length > 0,
-        ...(approvedRootTools.length > 0 ? { allowedRootTools: approvedRootTools } : {}),
-        onProgress: input.onProgress,
-        deps: input.deps,
-      });
+      const lockedProv = await withHostMaintenanceLock(
+        {
+          queueRoot: input.queueRoot,
+          hostName: hostDrift.host,
+          isLocal: hostIsLocal,
+          waitForIdleMs: 0,
+        },
+        () =>
+          provisionCiHost({
+            queueRoot: input.queueRoot,
+            hostName: hostDrift.host,
+            manifestPath: input.manifestPath,
+            marscodeRoot: resolvedMarscodeRoot,
+            sourceRef: input.sourceRef,
+            syncPayloadIfStale: true,
+            onlyTools: targetSpecs,
+            repairPrefix: shouldRepairPrefix,
+            allowRoot: approvedRootTools.length > 0,
+            ...(approvedRootTools.length > 0 ? { allowedRootTools: approvedRootTools } : {}),
+            skipMaintenanceLock: true,
+            onProgress: input.onProgress,
+            deps: input.deps,
+          }),
+      );
+      if (!lockedProv.acquired) {
+        skippedInFlight.push(hostDrift.host);
+        input.onProgress?.(`PROVISION host=${hostDrift.host} result=skipped_${lockedProv.reason}`);
+        continue;
+      }
+      attempted.push(hostDrift.host);
+      const prov = lockedProv.value;
       const finishedAtMs = nowFn();
       if (prov.ok) {
         const installed = [
@@ -395,6 +434,8 @@ export async function reconcileToolDrift(
     const refreshed = await checkHostsToolDrift({
       queueRoot: input.queueRoot,
       manifestPath: input.manifestPath,
+      marscodeRoot: input.marscodeRoot,
+      sourceRef: input.sourceRef,
       targetRepo: input.targetRepo,
       extraRepoDirs: input.extraRepoDirs,
       fresh: false,
@@ -443,7 +484,12 @@ export async function reconcileDueToolDrift(
     };
   }
   const state = readToolDriftReconcileState(input.queueRoot);
-  const loadedManifest = loadCiHostsManifest({ overridePath: manifestFile });
+  const loadedManifest = loadCiHostsManifest({
+    overridePath: manifestFile,
+    marscodeRoot: input.marscodeRoot,
+    sourceRef: input.sourceRef,
+    homeDir: input.deps?.homeDir,
+  });
   const manifestDigest =
     loadedManifest.ok && loadedManifest.manifest
       ? computeEffectiveManifestDigest(loadedManifest.manifest)

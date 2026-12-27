@@ -10,7 +10,11 @@ import {
   type RouteCandidateInput,
 } from "./ciRouteRank.ts";
 import { computeHostLacks } from "./ciToolVersion.ts";
+import { isHostUnderMaintenance } from "./hostMaintenanceLock.ts";
 import { isHostOff, readProbeFile } from "./hostProbe.ts";
+
+const isHostUnavailable = (queueRoot: string, hostName: string): boolean =>
+  isHostOff(queueRoot, hostName) || isHostUnderMaintenance(queueRoot, hostName);
 
 export type { RouteCandidateInput } from "./ciRouteRank.ts";
 
@@ -303,7 +307,7 @@ export function qualifyCiHosts(input: {
   const allowedArches = new Set((input.requiredArch ?? []).map(normalizeArch));
 
   for (const host of candidates) {
-    if (!input.ignoreOffState && isHostOff(input.queueRoot, host.name)) {
+    if (!input.ignoreOffState && isHostUnavailable(input.queueRoot, host.name)) {
       offHosts.push(host);
       continue;
     }
@@ -364,7 +368,9 @@ export function qualifyCiHosts(input: {
 
   const allOff = fitOff.length > 0;
   const reason = allOff
-    ? `ci_hosts_off hosts=${fitOff.join(",")}`
+    ? fitOff.every((h) => !isHostOff(input.queueRoot, h))
+      ? `ci_hosts_maintenance hosts=${fitOff.join(",")}`
+      : `ci_hosts_off hosts=${fitOff.join(",")}`
     : !toolMiss && archMiss
       ? `ci_host_wrong_arch${missingTokens}`
       : `ci_host_missing_tool${missingTokens}`;
@@ -488,5 +494,5 @@ export function isParkedJobReady(
   park: JobParkRecord,
 ): boolean {
   const declared = new Set(manifest.hosts.map((h) => h.name));
-  return park.hosts.some((h) => !declared.has(h) || !isHostOff(queueRoot, h));
+  return park.hosts.some((h) => !declared.has(h) || !isHostUnavailable(queueRoot, h));
 }

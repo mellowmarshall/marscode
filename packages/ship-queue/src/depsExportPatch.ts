@@ -5,6 +5,8 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { isTrackedDepPath } from "./depsEcosystems.ts";
+import { loadPinsSpec } from "./pins.ts";
+import { refreshChangedPins, type RefreshPinsOptions } from "./pinsRefresh.ts";
 import type { ProcessRunner } from "./types.ts";
 
 export const MINIMUM_RELEASE_AGE = "7 days";
@@ -68,11 +70,14 @@ function assertUpdateReleaseAge(updates: ReadonlyArray<ExportedDepUpdate>, nowMs
   }
 }
 
-export function runDepPatchExport(
+export async function runDepPatchExport(
   cwd: string,
   dataFilePath: string,
   nowMs: number = Date.now(),
-): ExportPatchReceipt {
+  options?: {
+    readonly refreshPins?: Partial<Omit<RefreshPinsOptions, "root" | "base">> | undefined;
+  },
+): Promise<ExportPatchReceipt> {
   const raw = JSON.parse(NodeFS.readFileSync(dataFilePath, "utf8")) as PostUpgradeData;
   const outDir = typeof raw.output === "string" ? raw.output : "";
   if (
@@ -91,10 +96,29 @@ export function runDepPatchExport(
   }
   assertUpdateReleaseAge(actualUpdates, nowMs);
 
-  const changed = gitOut(cwd, ["diff", "--no-renames", "--name-only", "-z", "HEAD"])
+  let changed = gitOut(cwd, ["diff", "--no-renames", "--name-only", "-z", "HEAD"])
     .toString("utf8")
     .split("\0")
     .filter(Boolean);
+  const pinsSpecPath =
+    options?.refreshPins?.specPath ?? NodePath.join(cwd, "infra", "ci-host", "sq_pins.json");
+  if (NodeFS.existsSync(pinsSpecPath)) {
+    const spec = options?.refreshPins?.spec ?? loadPinsSpec(pinsSpecPath);
+    const pinFiles = new Set(spec.pins.map((p) => p.file));
+    if (changed.some((rel) => pinFiles.has(rel))) {
+      await refreshChangedPins({
+        ...options?.refreshPins,
+        root: cwd,
+        base: "HEAD",
+        specPath: pinsSpecPath,
+        spec,
+      });
+      changed = gitOut(cwd, ["diff", "--no-renames", "--name-only", "-z", "HEAD"])
+        .toString("utf8")
+        .split("\0")
+        .filter(Boolean);
+    }
+  }
   const untracked = gitOut(cwd, ["ls-files", "--others", "--exclude-standard", "-z"])
     .toString("utf8")
     .split("\0")

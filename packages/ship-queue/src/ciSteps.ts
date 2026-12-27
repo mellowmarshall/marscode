@@ -4,31 +4,32 @@ import * as NodePath from "node:path";
 
 import { ciLiveLogPath, clearCiLiveLog } from "./ciLiveLog.ts";
 import { tryAcquireLocalCiTargetSlot } from "./ciSlot.ts";
-import type { ActiveRouteLease } from "./ciRouter.ts";
 import { localFallbackPlacement, type CiPlacement } from "./ciPlacement.ts";
 import { mintJobDopplerTokens, revokeJobDopplerTokens } from "./ciDopplerTokens.ts";
 import type { RemoteStep } from "./ciRemote.ts";
 import { runRemoteCiWithFailover } from "./ciRemoteFailover.ts";
-import { planCiServices, plannedServiceNames, type CiServicePlan } from "./ciServicesPlan.ts";
-import { localServiceShell, startCiServices, stopCiServices } from "./ciServicesRun.ts";
+import { planCiServices, plannedServiceNames } from "./ciServicesPlan.ts";
 import {
+  activeLeases,
+  CI_SERVICES_HEADER,
   declaredSecrets,
   ensureCiDataPaths,
   judgedStepNames,
   judgeStepOutput,
   judgeThisRun,
   resolveJobDynamicCiTools,
+  runLocalSteps,
   secretAuthorizedDecl,
   serviceAuthorizedDecl,
+  type ServiceTiming,
 } from "./ciStepsPrep.ts";
 import type { ShipDeclaration } from "./declaration.ts";
+import { claimCiLeaseUnlessMaintenance } from "./hostMaintenanceLock.ts";
 import {
   appendLog,
   cancelRequested,
-  isEnded,
   jobBodyPath,
   jobDir,
-  listJobIds,
   mark,
   readJob,
   updateJob,
@@ -73,54 +74,6 @@ export function combinedOutput(res: ProcessResult): string {
   return `${res.stdout}${res.stderr}`.trimEnd();
 }
 
-/** CI hosts other open jobs hold right now, for routing's settle window. */
-function activeLeases(root: string, selfId: string): ReadonlyArray<ActiveRouteLease> {
-  return listJobIds(root, { open: true }).flatMap((id) => {
-    const job = id === selfId ? null : readJob(root, id);
-    if (!job?.ci_lease || isEnded(job)) return [];
-    const at = Date.parse(job.ci_lease.routed_at);
-    if (!Number.isFinite(at)) return [];
-    return [
-      { jobId: id, host: job.ci_lease.host, routedAtSec: Math.floor(at / 1000), ciDone: false },
-    ];
-  });
-}
-
-/** The stage header a services failure prints (the legacy queue's `ci-services` stage). */
-const CI_SERVICES_HEADER = "=== ci-services: the services the job's CI starts on its CI host ===";
-
-/**
- * Runs `body` on this host with the job's services up, and stops them after it whatever happens
- * (a failed step, a cancel, a throw). Returns why the services did not start, or null.
- */
-async function runLocalSteps(
-  services: CiServicePlan | null,
-  worktree: string,
-  deps: ShipQueueDeps,
-  log: (text: string) => void,
-  timed: ServiceTiming,
-  body: (stepCtx: { readonly ciServiceEnv?: Readonly<Record<string, string>> }) => Promise<void>,
-): Promise<string | null> {
-  if (!services) {
-    await body({});
-    return null;
-  }
-  const shell = localServiceShell(deps.run, worktree);
-  try {
-    const started = await startCiServices(shell, services, log);
-    timed("ci_services_up", started.setupMs, started.kind === "up");
-    if (started.kind !== "up") return started.reason;
-    await body({ ciServiceEnv: started.env });
-    return null;
-  } finally {
-    const stopped = await stopCiServices(shell, services, log);
-    timed("ci_services_down", stopped.teardownMs, stopped.ok);
-  }
-}
-
-/** Records a services setup or teardown as a timed entry of the job (PLAYBOOK §14.2). */
-export type ServiceTiming = (name: string, ms: number, ok: boolean) => void;
-
 async function placeCi(
   deps: ShipQueueDeps,
   job: JobRecord,
@@ -129,15 +82,15 @@ async function placeCi(
   tip: string | undefined,
   services: ReadonlyArray<string>,
 ): Promise<CiPlacement | null> {
+  const lastTry = job.ci_wait && job.ci_wait.tip === tip ? Date.parse(job.ci_wait.at) : Number.NaN;
+  if (Number.isFinite(lastTry) && Date.parse(deps.clock.now()) - lastTry < CI_WAIT_RETRY_MS) {
+    return null;
+  }
   if (!remoteAllowed || !deps.ciPlacer) {
     return localFallbackPlacement(
       !remoteAllowed && Boolean(deps.ciPlacer),
       activeLeases(deps.root, job.id),
     );
-  }
-  const lastTry = job.ci_wait && job.ci_wait.tip === tip ? Date.parse(job.ci_wait.at) : Number.NaN;
-  if (Number.isFinite(lastTry) && Date.parse(deps.clock.now()) - lastTry < CI_WAIT_RETRY_MS) {
-    return null;
   }
   return deps.ciPlacer({
     jobId: job.id,
@@ -278,10 +231,18 @@ export async function runCiSteps(input: {
   const secretDecl = secretAuthorizedDecl(decl, input.baseDecl, log);
   const secrets = declaredSecrets(secretDecl, log);
   const doppler = { run: deps.run };
-  updateJob(deps.root, job.id, {
-    ci_wait: undefined,
-    ci_lease: { host, routed_at: new Date().toISOString() },
-  });
+  const claimLease = (h: string) =>
+    claimCiLeaseUnlessMaintenance(deps.root, job.id, h, { manifestPath: input.manifestPath });
+  if (!claimLease(host)) {
+    return waitForCiHost(
+      deps,
+      job,
+      `ci_host_maintenance host=${host}`,
+      input.ctx.tipSha,
+      prevWaitSince,
+      log,
+    );
+  }
 
   const outputs: string[] = [];
   const results = new Map<string, ProcessResult>();
@@ -348,10 +309,7 @@ export async function runCiSteps(input: {
         record,
         serviceTiming,
         activeLeases: () => activeLeases(deps.root, job.id),
-        updateLease: (hostName) =>
-          updateJob(deps.root, job.id, {
-            ci_lease: { host: hostName, routed_at: new Date().toISOString() },
-          }),
+        updateLease: claimLease,
         ciServicesHeader: CI_SERVICES_HEADER,
       });
       if (failover.kind === "cancelled") return { kind: "cancelled" };
@@ -378,12 +336,16 @@ export async function runCiSteps(input: {
             : {}),
         };
         effectiveWorkers = localPlacement.workerBudget?.workers;
-        updateJob(deps.root, job.id, {
-          ci_lease: {
-            host: localPlacement.host,
-            routed_at: new Date().toISOString(),
-          },
-        });
+        if (!claimLease(localPlacement.host)) {
+          return waitForCiHost(
+            deps,
+            job,
+            `ci_host_maintenance host=${localPlacement.host}`,
+            input.ctx.tipSha,
+            prevWaitSince,
+            log,
+          );
+        }
         const missing = await checkLocalPaths();
         if (missing) return { kind: "fail", reason: missing.reason };
       }
