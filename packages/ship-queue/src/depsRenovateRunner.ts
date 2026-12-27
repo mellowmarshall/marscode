@@ -15,7 +15,11 @@ import { MINIMUM_RELEASE_AGE, type ExportPatchReceipt } from "./depsExportPatch.
 import { buildPinPackageRules, buildRenovateCustomManagers, validatePinsSpec } from "./pins.ts";
 import { isProcessAlive } from "./processIdentity.ts";
 import type { ProcessRunner } from "./types.ts";
-import { launchDetachedWorker, withoutAppImageRuntime } from "./workerLauncher.ts";
+import {
+  launchDetachedWorker,
+  resolveWorkerNodeBinary,
+  withoutAppImageRuntime,
+} from "./workerLauncher.ts";
 import { readCurrentWorkerVersion } from "./workerVersion.ts";
 
 const RENOVATE_TIMEOUT_MS = 30 * 60_000;
@@ -61,38 +65,6 @@ function resolveExporterCommand(explicitBin?: string): string {
   throw new Error("ship-queue CLI binary not found for dependency patch export");
 }
 
-function resolveNodeBinary(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const cleanEnv = withoutAppImageRuntime(env);
-  if (
-    process.execPath &&
-    !process.execPath.startsWith("/tmp/.mount_") &&
-    /(?:^|[/\\])node(?:\.exe)?$/i.test(process.execPath)
-  ) {
-    return process.execPath;
-  }
-  const ciNode = NodePath.join(
-    NodeOS.homedir(),
-    ".local",
-    "share",
-    "ship-queue-ci",
-    "node",
-    "bin",
-    "node",
-  );
-  if (NodeFS.existsSync(ciNode)) return ciNode;
-  for (const dir of (cleanEnv.PATH ?? "").split(NodePath.delimiter)) {
-    if (!dir) continue;
-    const candidate = NodePath.join(dir, "node");
-    try {
-      NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-      return candidate;
-    } catch {
-      // next
-    }
-  }
-  return undefined;
-}
-
 function resolveCliEntry(queueRoot: string): string {
   const staged = readCurrentWorkerVersion(queueRoot)?.entryPath;
   if (staged && NodeFS.existsSync(staged)) return staged;
@@ -114,7 +86,7 @@ function resolveCliEntry(queueRoot: string): string {
 }
 
 export function defaultLaunchAutoDepsWorker(queueRoot: string, jobId: string): void {
-  const nodePath = resolveNodeBinary(process.env);
+  const nodePath = resolveWorkerNodeBinary(process.env) ?? undefined;
   launchDetachedWorker({
     root: queueRoot,
     cliPath: resolveCliEntry(queueRoot),

@@ -1405,4 +1405,145 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     expect(res.skippedRootRequired).toEqual([{ host: "worker-arm", tools: ["webkit2gtk-4.1"] }]);
     expect(remoteCommands.some((cmd) => cmd.includes("apt-get"))).toBe(false);
   });
+
+  it("bypasses sweep interval and host cooldown once per host when ci-hosts.json changes", async () => {
+    const tmp = mkTempDir("sq-manifest-bump-");
+    const queueRoot = NodePath.join(tmp, "queue");
+    const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+    const repoDir = NodePath.join(tmp, "repo");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "playbook.json"),
+      JSON.stringify({ ci: { needs: ["vp"] } }),
+    );
+    writeRegistration(queueRoot, "owner/app", { primary: repoDir, remoteUrl: "git@example:o/a" });
+
+    const writeManifest = (vpVersion: string) => {
+      NodeFS.writeFileSync(
+        manifestPath,
+        JSON.stringify(
+          {
+            schema: 1,
+            hosts: [
+              { name: "ci-x86-1", ssh: null, role: "ci", data_root: "/srv/ci" },
+              { name: "ci-x86-2", ssh: "ci-x86-2", role: "ci", data_root: "/srv/ci" },
+              { name: "ci-x86-3", ssh: "ci-x86-3", role: "ci", data_root: "/srv/ci" },
+            ],
+            toolchain: {
+              git: { version: ">=2.0", probe: "git --version", install: null, base: true },
+              vp: {
+                version: vpVersion,
+                probe: "vp --version",
+                install: '"$CI_HOST_PAYLOAD/infra/ci-host/ci-vp.sh"',
+                base: false,
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+    };
+    writeManifest(">=1.8.0");
+
+    const stateByHost: Record<string, Record<string, string>> = {
+      "ci-x86-1": {
+        __os: "linux",
+        __arch: "x86_64",
+        __home: "/home/ci",
+        git: "2.45.0",
+        vp: "1.8.0",
+      },
+      "ci-x86-2": {
+        __os: "linux",
+        __arch: "x86_64",
+        __home: "/home/ci",
+        git: "2.45.0",
+        vp: "1.8.0",
+      },
+      "ci-x86-3": {
+        __os: "linux",
+        __arch: "x86_64",
+        __home: "/home/ci",
+        git: "2.45.0",
+        vp: "1.8.0",
+      },
+    };
+    let nowMs = 1_800_000_000_000;
+    const fake = makeFakeHostEnv(stateByHost, {
+      nowMs: () => nowMs,
+      onInstall: (host) => {
+        stateByHost[host]!.vp = "1.11.1";
+      },
+    });
+
+    // Baseline pass records manifest digest for >=1.8.0; immediately after, interval skips.
+    const baseline = await reconcileDueToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      sweepIntervalMs: 300_000,
+      cooldownAfterSuccessMs: 600_000,
+      maxHostsPerPass: 2,
+      deps: fake.deps,
+    });
+    expect(baseline.ok).toBe(true);
+    expect(baseline.attempted).toEqual([]);
+
+    nowMs += 5_000;
+    const skippedSame = await reconcileDueToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      sweepIntervalMs: 300_000,
+      cooldownAfterSuccessMs: 600_000,
+      maxHostsPerPass: 2,
+      deps: fake.deps,
+    });
+    expect(skippedSame.skipped).toBe(true);
+    expect(skippedSame.skipReason).toBe("interval");
+
+    // Bump ci-hosts.json: next 5s tick reconciles first 2 hosts despite interval/cooldown.
+    writeManifest(">=1.11.1");
+    nowMs += 5_000;
+    const wave1 = await reconcileDueToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      sweepIntervalMs: 300_000,
+      cooldownAfterSuccessMs: 600_000,
+      maxHostsPerPass: 2,
+      deps: fake.deps,
+    });
+    expect(wave1.skipped).toBeUndefined();
+    expect(wave1.attempted).toEqual(["ci-x86-1", "ci-x86-2"]);
+
+    // Next 5s tick finishes the 3rd host because wave1 hit maxHostsPerPass.
+    nowMs += 5_000;
+    const wave2 = await reconcileDueToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      sweepIntervalMs: 300_000,
+      cooldownAfterSuccessMs: 600_000,
+      maxHostsPerPass: 2,
+      deps: fake.deps,
+    });
+    expect(wave2.skipped).toBeUndefined();
+    expect(wave2.attempted).toEqual(["ci-x86-3"]);
+
+    // Subsequent tick returns to normal interval skipping.
+    nowMs += 5_000;
+    const wave3 = await reconcileDueToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      sweepIntervalMs: 300_000,
+      cooldownAfterSuccessMs: 600_000,
+      maxHostsPerPass: 2,
+      deps: fake.deps,
+    });
+    expect(wave3.skipped).toBe(true);
+    expect(wave3.skipReason).toBe("interval");
+  });
 });

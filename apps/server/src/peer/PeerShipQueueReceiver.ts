@@ -14,7 +14,14 @@ import {
 import { isJobId, readJob } from "@t3tools/ship-queue/jobStore";
 import type { ShipQueueDeps } from "@t3tools/ship-queue/types";
 import { cancelJob } from "@t3tools/ship-queue/worker";
-import { launchDetachedWorker } from "@t3tools/ship-queue/workerLauncher";
+import {
+  launchDetachedWorker,
+  resolveWorkerNodeBinary,
+  withoutAppImageRuntime,
+  withoutEphemeralTempDir,
+  withoutTestOverrides,
+  withoutUnsafeWorkerEnv,
+} from "@t3tools/ship-queue/workerLauncher";
 import { readCurrentWorkerVersion } from "@t3tools/ship-queue/workerVersion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -107,12 +114,14 @@ function defaultStartControllerWorker(
 ): string {
   const staged = readCurrentWorkerVersion(root);
   if (staged?.entryPath) {
+    const nodePath = resolveWorkerNodeBinary(process.env) ?? undefined;
     const res = launchDetachedWorker({
       root,
       cliPath: staged.entryPath,
       env: process.env,
       isAlive: defaultDeps(root).isProcessAlive,
       platform,
+      ...(nodePath ? { nodePath } : {}),
       ...(jobId ? { jobId } : {}),
     });
     return res.kind === "spawned" ? `worker=${res.via}` : `worker=running pid=${res.pid}`;
@@ -120,10 +129,19 @@ function defaultStartControllerWorker(
   const bin = resolveShipQueueBinary();
   if (!bin) return "worker=unavailable";
   try {
+    const env = {
+      ...withoutUnsafeWorkerEnv(
+        withoutEphemeralTempDir(
+          withoutTestOverrides(withoutAppImageRuntime(process.env)),
+          platform,
+        ),
+      ),
+      SHIP_QUEUE_ROOT: root,
+    };
     const child = NodeChildProcess.spawn(bin, ["work"], {
       detached: true,
       stdio: "ignore",
-      env: { ...process.env, SHIP_QUEUE_ROOT: root },
+      env,
     });
     child.unref();
     return "worker=detached";

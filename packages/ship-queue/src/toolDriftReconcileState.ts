@@ -9,6 +9,7 @@ export interface HostReconcileState {
   readonly nextEligibleAtMs: number;
   readonly lastError?: string | undefined;
   readonly lastInstalledTools?: ReadonlyArray<string> | undefined;
+  readonly lastManifestDigest?: string | undefined;
   readonly lastRootRequestId?: string | undefined;
   readonly lastRootRequestAtMs?: number | undefined;
   readonly blockedRootRequestId?: string | undefined;
@@ -17,7 +18,20 @@ export interface HostReconcileState {
 export interface ToolDriftReconcilePersistedState {
   readonly schema: 1;
   readonly lastSweepAtMs: number;
+  readonly lastManifestDigest?: string | undefined;
   readonly hosts: Readonly<Record<string, HostReconcileState>>;
+}
+
+export function computeManifestDigest(manifestPath: string | undefined): string | undefined {
+  if (!manifestPath) return undefined;
+  try {
+    return NodeCrypto.createHash("sha256")
+      .update(NodeFS.readFileSync(manifestPath))
+      .digest("hex")
+      .slice(0, 16);
+  } catch {
+    return undefined;
+  }
 }
 
 const ROOT_FAILURE_LINE_RE = /\broot result=failed:\s/;
@@ -75,6 +89,9 @@ export function readToolDriftReconcileState(queueRoot: string): ToolDriftReconci
               ),
             }
           : {}),
+        ...(typeof rec.lastManifestDigest === "string"
+          ? { lastManifestDigest: rec.lastManifestDigest }
+          : {}),
         ...(typeof rec.lastRootRequestId === "string"
           ? { lastRootRequestId: rec.lastRootRequestId }
           : {}),
@@ -86,7 +103,14 @@ export function readToolDriftReconcileState(queueRoot: string): ToolDriftReconci
           : {}),
       };
     }
-    return { schema: 1, lastSweepAtMs, hosts };
+    return {
+      schema: 1,
+      lastSweepAtMs,
+      ...(typeof raw.lastManifestDigest === "string"
+        ? { lastManifestDigest: raw.lastManifestDigest }
+        : {}),
+      hosts,
+    };
   } catch {
     return { schema: 1, lastSweepAtMs: 0, hosts: {} };
   }
@@ -96,11 +120,14 @@ export function mergeAndWriteReconcileState(
   queueRoot: string,
   sweepAtMs: number,
   updatedHosts: Readonly<Record<string, HostReconcileState>>,
+  manifestDigest?: string | undefined,
 ): void {
   const latest = readToolDriftReconcileState(queueRoot);
+  const nextManifestDigest = manifestDigest ?? latest.lastManifestDigest;
   const merged: ToolDriftReconcilePersistedState = {
     schema: 1,
     lastSweepAtMs: Math.max(latest.lastSweepAtMs, sweepAtMs),
+    ...(nextManifestDigest ? { lastManifestDigest: nextManifestDigest } : {}),
     hosts: { ...latest.hosts, ...updatedHosts },
   };
   const filePath = toolDriftReconcileStatePath(queueRoot);

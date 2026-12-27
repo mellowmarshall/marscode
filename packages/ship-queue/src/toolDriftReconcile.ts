@@ -13,6 +13,7 @@ import {
   type ToolDriftReport,
 } from "./toolDrift.ts";
 import {
+  computeManifestDigest,
   isPermanentRootProvisionError,
   mergeAndWriteReconcileState,
   readToolDriftReconcileState,
@@ -153,8 +154,12 @@ export async function reconcileToolDrift(
   const state = readToolDriftReconcileState(input.queueRoot);
   const loadedManifest = loadCiHostsManifest({ overridePath: input.manifestPath });
   const manifest = loadedManifest.ok ? loadedManifest.manifest : undefined;
+  const manifestDigest = computeManifestDigest(
+    (loadedManifest.ok ? loadedManifest.path : undefined) ?? input.manifestPath,
+  );
   const cachedProbes = manifest ? readCachedProbesByHost(input.queueRoot, manifest) : {};
   const updatedHosts: Record<string, HostReconcileState> = {};
+  let hitHostLimit = false;
   const attempted: string[] = [];
   const provisioned: Array<{ readonly host: string; readonly tools: ReadonlyArray<string> }> = [];
   const failed: Array<{ readonly host: string; readonly error: string }> = [];
@@ -209,12 +214,21 @@ export async function reconcileToolDrift(
       continue;
     }
     if (attempted.length >= maxHosts) {
+      hitHostLimit = true;
       if (hostDrift.rootRequiredTools.length > 0) {
         skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
       }
       break;
     }
-    if (!input.force && prevHostState && hostCheckMs < prevHostState.nextEligibleAtMs) {
+    const manifestChanged = Boolean(
+      manifestDigest && prevHostState?.lastManifestDigest !== manifestDigest,
+    );
+    if (
+      !input.force &&
+      !manifestChanged &&
+      prevHostState &&
+      hostCheckMs < prevHostState.nextEligibleAtMs
+    ) {
       skippedBackoff.push(hostDrift.host);
       if (hostDrift.rootRequiredTools.length > 0) {
         skippedRootRequired.push({ host: hostDrift.host, tools: hostDrift.rootRequiredTools });
@@ -346,6 +360,7 @@ export async function reconcileToolDrift(
           consecutiveFailures: 0,
           nextEligibleAtMs: finishedAtMs + successCooldownMs,
           lastInstalledTools: installed,
+          ...(manifestDigest ? { lastManifestDigest: manifestDigest } : {}),
           ...successRootMeta,
         };
       } else {
@@ -376,6 +391,7 @@ export async function reconcileToolDrift(
           consecutiveFailures: failures,
           nextEligibleAtMs: finishedAtMs + backoff,
           lastError: prov.message,
+          ...(manifestDigest ? { lastManifestDigest: manifestDigest } : {}),
           ...failedRootMeta,
         };
       }
@@ -384,7 +400,12 @@ export async function reconcileToolDrift(
     }
   }
 
-  mergeAndWriteReconcileState(input.queueRoot, Math.max(sweepStartMs, nowFn()), updatedHosts);
+  mergeAndWriteReconcileState(
+    input.queueRoot,
+    Math.max(sweepStartMs, nowFn()),
+    updatedHosts,
+    hitHostLimit || skippedInFlight.length > 0 ? undefined : manifestDigest,
+  );
 
   let afterReport = beforeRes.report;
   if (provisioned.length > 0) {
@@ -424,12 +445,12 @@ export async function reconcileDueToolDrift(
 ): Promise<ReconcileToolDriftResult> {
   const nowMs = (input.deps?.nowMs ?? (() => Date.now()))();
   const intervalMs = Math.max(1_000, input.sweepIntervalMs ?? DEFAULT_DRIFT_SWEEP_INTERVAL_MS);
-  const state = readToolDriftReconcileState(input.queueRoot);
-  if (!input.force && state.lastSweepAtMs > 0 && nowMs - state.lastSweepAtMs < intervalMs) {
+  const manifestFile = input.manifestPath?.trim() || resolveCiHostsPath();
+  if (!manifestFile) {
     return {
       ok: true,
       skipped: true,
-      skipReason: "interval",
+      skipReason: "no-manifest",
       attempted: [],
       provisioned: [],
       failed: [],
@@ -438,12 +459,19 @@ export async function reconcileDueToolDrift(
       skippedRootRequired: [],
     };
   }
-  const manifestFile = input.manifestPath?.trim() || resolveCiHostsPath();
-  if (!manifestFile) {
+  const state = readToolDriftReconcileState(input.queueRoot);
+  const manifestDigest = computeManifestDigest(manifestFile);
+  const manifestChanged = Boolean(manifestDigest && state.lastManifestDigest !== manifestDigest);
+  if (
+    !input.force &&
+    !manifestChanged &&
+    state.lastSweepAtMs > 0 &&
+    nowMs - state.lastSweepAtMs < intervalMs
+  ) {
     return {
       ok: true,
       skipped: true,
-      skipReason: "no-manifest",
+      skipReason: "interval",
       attempted: [],
       provisioned: [],
       failed: [],
