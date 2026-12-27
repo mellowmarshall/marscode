@@ -360,4 +360,43 @@ describe("retired playbook 7 settings", () => {
     };
     expect(parseDeclarationText(JSON.stringify(decl)).errors).toEqual([]);
   });
+
+  it("accepts ci.parallel: 'auto' and refuses arbitrary non-'auto' strings", () => {
+    expect(validateDeclaration(evidenceDeclaration({}, { parallel: "auto" }))).toEqual([]);
+    const bad = validateDeclaration(evidenceDeclaration({}, { parallel: "unlimited" }));
+    expect(bad.some((e) => e.includes("ci.parallel"))).toBe(true);
+  });
+
+  it("refuses retired contracts.tools.steps in head, flags duplicate run commands, and strips it in base", () => {
+    const legacy = {
+      contracts: {
+        ...evidenceDeclaration().contracts,
+        tools: {
+          evidence: ".playbook/evidence/tools.json",
+          steps: [
+            { name: "clippy", run: "cargo clippy --workspace --all-targets -- -D warnings" },
+            { name: "cargo-check", run: "cargo clippy  --workspace  --all-targets -- -D warnings" },
+            { name: "rust-deadcode", run: "cargo clippy --workspace --all-targets -- -D warnings" },
+            { name: "fmt", run: "cargo fmt --check" },
+          ],
+        },
+      },
+    };
+    const head = parseDeclarationText(JSON.stringify(legacy));
+    expect(
+      head.errors.some((e) => e.startsWith("contracts.tools.steps: playbook does not execute")),
+    ).toBe(true);
+    expect(
+      head.errors.some(
+        (e) =>
+          e.includes("duplicate run command") && e.includes("clippy, cargo-check, rust-deadcode"),
+      ),
+    ).toBe(true);
+
+    const base = parseDeclarationText(JSON.stringify(legacy), { base: true });
+    expect(base.errors).toEqual([]);
+    expect(
+      (base.data?.contracts as Record<string, Record<string, unknown>> | undefined)?.tools?.steps,
+    ).toBeUndefined();
+  });
 });

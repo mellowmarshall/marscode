@@ -4,6 +4,7 @@ import type { CiPlacement } from "./ciPlacement.ts";
 import { runRemoteCi, type RemoteStep } from "./ciRemote.ts";
 import type { ActiveRouteLease } from "./ciRouter.ts";
 import type { CiServicePlan } from "./ciServicesPlan.ts";
+import type { CiWorkerBudget } from "./ciWorkerBudget.ts";
 import { ensureCiDataPaths, prepareRemoteHostBeforeCi } from "./ciStepsPrep.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { remotePassProbeScriptFor, type RemotePassProof } from "./remotePassProof.ts";
@@ -13,7 +14,11 @@ import type { JobRecord, ProcessResult, ShipQueueDeps } from "./types.ts";
 export const MAX_REMOTE_FAILOVER_ATTEMPTS = 8;
 
 export type RemoteFailoverOutcome =
-  | { readonly kind: "ran"; readonly passProof?: RemotePassProof | undefined }
+  | {
+      readonly kind: "ran";
+      readonly passProof?: RemotePassProof | undefined;
+      readonly workerBudget?: CiWorkerBudget | undefined;
+    }
   | { readonly kind: "cancelled" }
   | { readonly kind: "fail"; readonly reason: string }
   | { readonly kind: "wait"; readonly reason: string }
@@ -136,6 +141,7 @@ export async function runRemoteCiWithFailover(input: {
   readonly decl: ShipDeclaration;
   readonly effectiveDecl: ShipDeclaration;
   readonly initialHost: CiHostEntry;
+  readonly initialWorkerBudget?: CiWorkerBudget | undefined;
   readonly ctx: StepJobContext;
   readonly steps: ReadonlyArray<RemoteStep & { readonly hook?: unknown }>;
   readonly secrets: Readonly<Record<string, string>>;
@@ -167,6 +173,7 @@ export async function runRemoteCiWithFailover(input: {
 
   const triedRemoteHosts = new Set<string>();
   let currentHost: CiHostEntry = input.initialHost;
+  let currentBudget: CiWorkerBudget | undefined = input.initialWorkerBudget;
 
   while (triedRemoteHosts.size < MAX_REMOTE_FAILOVER_ATTEMPTS) {
     if (input.cancelled()) return { kind: "cancelled" };
@@ -181,7 +188,12 @@ export async function runRemoteCiWithFailover(input: {
       deps,
       decl: input.decl,
       host: { ...currentHost, ssh: currentHost.ssh },
-      ctx: input.ctx,
+      ctx: {
+        ...input.ctx,
+        ...(currentBudget
+          ? { ciCores: currentBudget.cores, ciWorkers: currentBudget.workers }
+          : {}),
+      },
       steps: input.steps,
       secrets: input.secrets,
       services: input.services,
@@ -193,7 +205,10 @@ export async function runRemoteCiWithFailover(input: {
       serviceTiming: input.serviceTiming,
       ciServicesHeader: input.ciServicesHeader,
     });
-    if (attempt.kind === "ran" || attempt.kind === "fail") {
+    if (attempt.kind === "ran") {
+      return { ...attempt, ...(currentBudget ? { workerBudget: currentBudget } : {}) };
+    }
+    if (attempt.kind === "fail") {
       return attempt;
     }
     if (input.cancelled()) {
@@ -226,6 +241,7 @@ export async function runRemoteCiWithFailover(input: {
       );
       if (nextPlacement.note) log(nextPlacement.note);
       currentHost = nextPlacement.host;
+      currentBudget = nextPlacement.workerBudget;
       continue;
     }
     if (nextPlacement.kind === "local") {

@@ -567,4 +567,97 @@ describe("playbook-evidence/v1 validation", () => {
       expect(invalid.errors.some((e) => e.includes("PLAYBOOK_HOST_IPC_FACTOR"))).toBe(true);
     }
   });
+
+  it("honors SHIP_QUEUE_CI_WORKERS/CORES for ci.parallel physical bounds and rejects duplicate check names", () => {
+    const repo = makeFixtureRepo();
+    repo.commit("base");
+    writeEvidence(repo, "ci", {
+      durationMs: 600,
+      checks: [
+        { name: "a", status: "pass", durationMs: 500, always: true },
+        { name: "b", status: "pass", durationMs: 500, always: true },
+        { name: "c", status: "pass", durationMs: 500, always: true },
+        { name: "d", status: "pass", durationMs: 500, always: true },
+      ],
+      measurements: {
+        setupMs: 100,
+        testMs: 500,
+        tier1Ms: 600,
+        selectedSuites: ["unit"],
+      },
+    });
+    // With numeric parallel=2 and SHIP_QUEUE_CI_WORKERS=4, physical bound uses 4 (2000/4=500ms <= 600ms).
+    const scaledNumeric = validateSectionEvidence({
+      root: repo.root,
+      section: "ci",
+      settings: adaptiveCiSettings({ parallel: 2 }),
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_WORKERS: "4" },
+    });
+    expect(scaledNumeric.status).toBe("PASS");
+
+    // When ci.parallel is undeclared, SHIP_QUEUE_CI_CORES/WORKERS must NOT widen the physical bound beyond 1.
+    const undeclaredParallel = validateSectionEvidence({
+      root: repo.root,
+      section: "ci",
+      settings: adaptiveCiSettings(),
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_CORES: "18", SHIP_QUEUE_CI_WORKERS: "9" },
+    });
+    expect(undeclaredParallel.status).toBe("FAIL");
+    expect(undeclaredParallel.errors[0]).toContain("physical lower bound 2000ms for parallel=1");
+
+    // With ci.parallel: "auto" and SHIP_QUEUE_CI_WORKERS=4, passes at 600ms and still rejects forged 400ms (< 500ms).
+    const autoPass = validateSectionEvidence({
+      root: repo.root,
+      section: "ci",
+      settings: adaptiveCiSettings({ parallel: "auto" }),
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_WORKERS: "4" },
+    });
+    expect(autoPass.status).toBe("PASS");
+
+    writeEvidence(repo, "ci", {
+      durationMs: 499,
+      checks: [
+        { name: "a", status: "pass", durationMs: 499, always: true },
+        { name: "b", status: "pass", durationMs: 499, always: true },
+        { name: "c", status: "pass", durationMs: 499, always: true },
+        { name: "d", status: "pass", durationMs: 499, always: true },
+        { name: "e", status: "pass", durationMs: 499, always: true },
+      ],
+      measurements: {
+        setupMs: 50,
+        testMs: 449,
+        tier1Ms: 499,
+        selectedSuites: ["unit"],
+      },
+    });
+    const autoForged = validateSectionEvidence({
+      root: repo.root,
+      section: "ci",
+      settings: adaptiveCiSettings({ parallel: "auto" }),
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: { ...NO_BROKER_ENV, SHIP_QUEUE_CI_WORKERS: "4" },
+    });
+    expect(autoForged.status).toBe("FAIL");
+    expect(autoForged.errors[0]).toContain("physical lower bound");
+
+    // Duplicate check names in checks[] fail validation.
+    writeEvidence(repo, "tools", {
+      checks: [
+        { name: "clippy", status: "pass", durationMs: 100 },
+        { name: "clippy", status: "pass", durationMs: 100 },
+      ],
+    });
+    const dupCheck = validateSectionEvidence({
+      root: repo.root,
+      section: "tools",
+      settings: {},
+      evidenceDir: DEFAULT_EVIDENCE_DIR,
+      env: NO_BROKER_ENV,
+    });
+    expect(dupCheck.status).toBe("FAIL");
+    expect(dupCheck.errors[0]).toContain("duplicate check name 'clippy'");
+  });
 });

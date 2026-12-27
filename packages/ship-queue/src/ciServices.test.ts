@@ -464,12 +464,12 @@ describe("services and env in a job's steps", () => {
       const file = NodePath.join(dir, "ci.env");
       NodeFS.writeFileSync(
         file,
-        "DATABASE_URL=postgres://127.0.0.1:15432/ci\nSHIP_QUEUE_JOB=evil\nPLAYBOOK_HOST_IPC_FACTOR=0.1\n",
+        "DATABASE_URL=postgres://127.0.0.1:15432/ci\nSHIP_QUEUE_JOB=evil\nPLAYBOOK_HOST_IPC_FACTOR=0.1\nSHIP_QUEUE_CI_WORKERS=64\nSHIP_QUEUE_CI_CORES=64\n",
       );
       const argv = wrapArgvWithCiEnv(file, [
         "bash",
         "-c",
-        'echo "$DATABASE_URL $SHIP_QUEUE_JOB $PLAYBOOK_HOST_IPC_FACTOR"',
+        'echo "$DATABASE_URL $SHIP_QUEUE_JOB $PLAYBOOK_HOST_IPC_FACTOR ${SHIP_QUEUE_CI_WORKERS:-unset} ${SHIP_QUEUE_CI_CORES:-unset}"',
       ]);
       const res = await nodeProcessRunner({
         command: argv[0]!,
@@ -482,7 +482,7 @@ describe("services and env in a job's steps", () => {
         },
         replaceEnv: true,
       });
-      expect(res.stdout.trim()).toBe("postgres://127.0.0.1:15432/ci 1001 1");
+      expect(res.stdout.trim()).toBe("postgres://127.0.0.1:15432/ci 1001 1 unset unset");
       // The file comes from the branch: it is read as data and never run. A command line, or a
       // value that would expand, stops the step, so it cannot end the shell before the CI command.
       const marker = NodePath.join(dir, "ran");

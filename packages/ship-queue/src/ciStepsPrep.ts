@@ -185,6 +185,7 @@ export async function judgeStepOutput(input: {
   readonly worktree: string;
   readonly base: string;
   readonly output: string;
+  readonly effectiveWorkers?: number | undefined;
   readonly log: (text: string) => void;
 }): Promise<string | null> {
   const verdict = await judgeCiRun({
@@ -193,6 +194,7 @@ export async function judgeStepOutput(input: {
     worktree: input.worktree,
     base: input.base,
     output: input.output,
+    effectiveWorkers: input.effectiveWorkers,
     overrideOk: false,
   });
   for (const line of verdict.lines) input.log(line);

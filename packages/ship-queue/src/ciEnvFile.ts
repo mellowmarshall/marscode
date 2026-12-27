@@ -15,7 +15,7 @@ export function ciEnvSourceShell(fileExpr: string, failExit = 1): string {
     `sq_blank='^[[:space:]]*(#.*)?$'`,
     `sq_set='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"$\`\\\\]*"|'"'"'[^'"'"']*'"'"'|[A-Za-z0-9_./:@%+,=-]*)[[:space:]]*$'`,
     `sq_unset='^[[:space:]]*unset(([[:space:]]+[A-Za-z_][A-Za-z0-9_]*)+)[[:space:]]*$'`,
-    `while IFS= read -r sq_l || [ -n "$sq_l" ]; do if [[ "$sq_l" =~ $sq_blank ]] || [[ "$sq_l" =~ $sq_unset ]]; then continue; elif [[ "$sq_l" =~ $sq_set ]]; then sq_n=\${BASH_REMATCH[2]}; sq_v=\${BASH_REMATCH[3]}; case "$sq_n" in sq_*|IFS|BASH*) ${fail("sets a name it may not set: $sq_n")} ;; esac; case "$sq_v" in \\"*\\"|\\'*\\') sq_v=\${sq_v:1:\${#sq_v}-2} ;; esac; if [ -z "\${!sq_n+x}" ]; then export "$sq_n=$sq_v"; fi; else ${fail("has a line that is not NAME=value, export NAME=value or unset NAME: $sq_l")}; fi; done < "$sq_f"`,
+    `while IFS= read -r sq_l || [ -n "$sq_l" ]; do if [[ "$sq_l" =~ $sq_blank ]] || [[ "$sq_l" =~ $sq_unset ]]; then continue; elif [[ "$sq_l" =~ $sq_set ]]; then sq_n=\${BASH_REMATCH[2]}; sq_v=\${BASH_REMATCH[3]}; case "$sq_n" in sq_*|IFS|BASH*) ${fail("sets a name it may not set: $sq_n")} ;; SHIP_QUEUE_*|PLAYBOOK_*) continue ;; esac; case "$sq_v" in \\"*\\"|\\'*\\') sq_v=\${sq_v:1:\${#sq_v}-2} ;; esac; if [ -z "\${!sq_n+x}" ]; then export "$sq_n=$sq_v"; fi; else ${fail("has a line that is not NAME=value, export NAME=value or unset NAME: $sq_l")}; fi; done < "$sq_f"`,
     `unset sq_f sq_l sq_n sq_v sq_blank sq_set sq_unset`,
   ].join("; ");
 }

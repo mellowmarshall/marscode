@@ -20,6 +20,8 @@ export interface PassJudgeInput {
   readonly pinRef: string;
   /** The run's whole output, stderr with stdout. */
   readonly output: string;
+  /** Load-aware worker budget given to the step (`SHIP_QUEUE_CI_WORKERS`). */
+  readonly effectiveWorkers?: number | undefined;
 }
 
 /**

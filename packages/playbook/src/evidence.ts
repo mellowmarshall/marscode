@@ -9,6 +9,7 @@ import {
   ciChangedPaths,
   DEFAULT_MAX_TIER1_MS,
 } from "./ciAdaptive.ts";
+import { effectiveReceiptParallel } from "./ciParallel.ts";
 import { evaluateProofs } from "./ciProofs.ts";
 import { receiptProbeErrors } from "./ciProbes.ts";
 import { readReceiptCandidate, type EvidenceSourceInput } from "./evidenceSource.ts";
@@ -352,6 +353,7 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
   }
 
   const checks: Array<Record<string, unknown>> = [];
+  const seenCheckNames = new Set<string>();
   let sumCheckMs = 0;
   let maxCheckMs = 0;
   if (!Array.isArray(raw.checks) || raw.checks.length === 0) {
@@ -365,7 +367,13 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
       }
       checks.push(item);
       const name = typeof item.name === "string" ? item.name.trim() : "";
-      if (!name) errors.push(`checks[${i}].name must be a non-empty string`);
+      if (!name) {
+        errors.push(`checks[${i}].name must be a non-empty string`);
+      } else if (seenCheckNames.has(name)) {
+        errors.push(`duplicate check name '${name}' in checks[] (§1.6)`);
+      } else {
+        seenCheckNames.add(name);
+      }
       if (item.status !== "pass" && item.status !== "fail" && item.status !== "unproven") {
         errors.push(`checks[${i}].status must be 'pass', 'fail', or 'unproven'`);
       } else if (item.status === "fail") {
@@ -395,8 +403,7 @@ export function validateSectionEvidence(input: ValidateEvidenceInput): CheckResu
       `durationMs (${Math.round(raw.durationMs)}ms) is less than slowest check (${Math.round(maxCheckMs)}ms)`,
     );
   } else if (section === "ci") {
-    const parallel =
-      typeof settings.parallel === "number" && settings.parallel >= 1 ? settings.parallel : 1;
+    const parallel = effectiveReceiptParallel(settings, input.env ?? process.env);
     const minParallelMs = Math.ceil(sumCheckMs / parallel);
     if (raw.durationMs < minParallelMs) {
       errors.push(

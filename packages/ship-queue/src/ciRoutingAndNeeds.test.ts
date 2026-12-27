@@ -18,9 +18,11 @@ import {
   isParkedJobReady,
   readInMemoryNodeLoads,
   routeCiJob,
+  selectRouteTarget,
   type FleetNodeTelemetrySample,
   type FleetTelemetryProvider,
 } from "./ciRouter.ts";
+import { computeCiWorkerBudget } from "./ciWorkerBudget.ts";
 import { parseShipDeclaration } from "./declaration.ts";
 import { checkCiHosts, isHostOff, setCiHostAvailability } from "./hostProbe.ts";
 import { resolveHostSyncPaths, syncCiHostPayload } from "./hostProvision.ts";
@@ -812,6 +814,258 @@ describe("host probe, availability, and MarsCode payload sync", () => {
       kind: "unqualified",
       reason: "ci_no_local_host",
       lacksByHost: {},
+    });
+  });
+
+  it("ranks faster hosts with effective free compute ahead of slower hosts while letting slower hosts absorb genuine overflow", async () => {
+    const queueRoot = mkTempDir("sq-route-ipc-");
+    const manifest = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        {
+          name: "fast-16",
+          ssh: null,
+          role: "ci",
+          priority: 4,
+          ipc_factor: 0.85,
+          data_root: "~/data",
+        },
+        {
+          name: "slow-8",
+          ssh: "slow-8.example",
+          role: "ci",
+          priority: 4,
+          ipc_factor: 0.45,
+          data_root: "~/data",
+        },
+        {
+          name: "fast-20",
+          ssh: "fast-20.example",
+          role: "ci",
+          priority: 2,
+          ipc_factor: 0.7,
+          data_root: "~/data",
+        },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+      },
+    }).manifest!;
+    const manifestPath = NodePath.join(queueRoot, "ci-hosts.json");
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest));
+    const nowSec = 1_700_000_500;
+    const ts = "2023-11-14T22:21:30Z";
+    const probes = {
+      "fast-16": { __os: "linux", __arch: "x86_64", git: "2.45.0" },
+      "slow-8": { __os: "linux", __arch: "x86_64", git: "2.45.0" },
+      "fast-20": { __os: "linux", __arch: "x86_64", git: "2.45.0" },
+    };
+    const mkNode = (name: string, cpus: number, pct: number): FleetNodeTelemetrySample => ({
+      host: { name, cpus, cpu_pct: pct, cpu_hist: [pct, pct], ts },
+      status: "ok",
+      power: "ac",
+    });
+
+    // fast-16 at 3/16 (18.75%, effFree 13*0.85=11.05) beats slow-8 at 1/8 (12.5%, effFree 7*0.45=3.15).
+    const twoHost = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry: {
+        getNodesMap: () => ({
+          "fast-16": mkNode("fast-16", 16, 18.75),
+          "slow-8": mkNode("slow-8", 8, 12.5),
+        }),
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      probesByHost: probes,
+      requiredTools: ["git"],
+      activeLeases: [],
+      nowEpochSec: nowSec,
+      recordSelection: false,
+    });
+    expect(twoHost.kind).toBe("routed");
+    if (twoHost.kind === "routed") expect(twoHost.target.host).toBe("fast-16");
+
+    // fast-20 at 4/20 (20%, effFree 16*0.70=11.2) beats fast-16 (11.05) and slow-8 (3.15).
+    const threeHostNodes: Record<string, FleetNodeTelemetrySample> = {
+      "fast-16": mkNode("fast-16", 16, 18.75),
+      "slow-8": mkNode("slow-8", 8, 12.5),
+      "fast-20": mkNode("fast-20", 20, 20),
+    };
+    const threeHost = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry: {
+        getNodesMap: () => threeHostNodes,
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      probesByHost: probes,
+      requiredTools: ["git"],
+      activeLeases: [],
+      nowEpochSec: nowSec,
+      recordSelection: false,
+    });
+    expect(threeHost.kind).toBe("routed");
+    if (threeHost.kind === "routed") expect(threeHost.target.host).toBe("fast-20");
+
+    // When both fast hosts hold active jobs (full), idle slow-8 still absorbs genuine overflow.
+    const overflow = routeCiJob({
+      queueRoot,
+      manifest,
+      telemetry: {
+        getNodesMap: () => threeHostNodes,
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      probesByHost: probes,
+      requiredTools: ["git"],
+      activeLeases: [
+        { jobId: "j1", host: "fast-20", routedAtSec: nowSec - 10, ciDone: false },
+        { jobId: "j2", host: "fast-16", routedAtSec: nowSec - 10, ciDone: false },
+      ],
+      nowEpochSec: nowSec,
+      recordSelection: false,
+    });
+    expect(overflow.kind).toBe("routed");
+    if (overflow.kind === "routed") {
+      expect(overflow.target.host).toBe("slow-8");
+      expect(overflow.target.verdict).toBe("full" === overflow.target.verdict ? "full" : "room");
+      expect(overflow.target.verdict).toBe("room");
+    }
+
+    // When all hosts are saturated (full), faster hosts with higher effective share beat slow-8 without negative inversion.
+    const allFull = selectRouteTarget({
+      manifest,
+      queueRoot,
+      candidates: [
+        { name: "slow-8", kind: "remote", busy: 4, cores: 8, active: 2, limit: 4 },
+        { name: "fast-20", kind: "remote", busy: 10, cores: 20, active: 2, limit: 10 },
+        { name: "fast-16", kind: "local", busy: 8, cores: 16, active: 2, limit: 8 },
+      ],
+    });
+    expect(allFull.kind).toBe("selected");
+    if (allFull.kind === "selected") {
+      expect(allFull.target.host).toBe("fast-20");
+      expect(allFull.target.verdict).toBe("full");
+    }
+
+    // Fractional or non-finite inputs from direct selectRouteTarget callers never throw BigInt errors.
+    const fractionalFull = selectRouteTarget({
+      manifest,
+      queueRoot,
+      candidates: [
+        { name: "slow-8", kind: "remote", busy: 4.5, cores: 8.2, active: 1.5, limit: 4 },
+        { name: "fast-20", kind: "remote", busy: 10.7, cores: 20.4, active: 1.2, limit: 10 },
+      ],
+    });
+    expect(fractionalFull.kind).toBe("selected");
+    if (fractionalFull.kind === "selected") expect(fractionalFull.target.host).toBe("fast-20");
+
+    // Equal effective free compute + equal priority breaks tie by higher single-thread ipc_factor.
+    const tieManifest = validateCiHostsManifest({
+      schema: 1,
+      hosts: [
+        {
+          name: "wide-slow",
+          ssh: null,
+          role: "ci",
+          priority: 2,
+          ipc_factor: 0.5,
+          data_root: "~/data",
+        },
+        {
+          name: "narrow-fast",
+          ssh: "narrow-fast.example",
+          role: "ci",
+          priority: 2,
+          ipc_factor: 1.0,
+          data_root: "~/data",
+        },
+      ],
+      toolchain: { git: { version: ">=2.40", probe: "git --version", install: null, base: true } },
+    }).manifest!;
+    const tiePicked = selectRouteTarget({
+      manifest: tieManifest,
+      queueRoot,
+      candidates: [
+        { name: "wide-slow", kind: "local", busy: 0, cores: 16, active: 0, limit: 8 },
+        { name: "narrow-fast", kind: "remote", busy: 0, cores: 8, active: 0, limit: 4 },
+      ],
+    });
+    expect(tiePicked.kind).toBe("selected");
+    if (tiePicked.kind === "selected") expect(tiePicked.target.host).toBe("narrow-fast");
+
+    // manifestCiPlacer attaches load- and active-job-aware workerBudget to placements.
+    const probeOut = "__os\tlinux\n__arch\tx86_64\ngit\t2.45.0\n";
+    const placer = manifestCiPlacer({
+      queueRoot,
+      manifestPath,
+      telemetry: {
+        getNodesMap: () => threeHostNodes,
+        getLocalPower: () => ({ onBattery: "false" }),
+      },
+      deps: {
+        nowMs: () => nowSec * 1000,
+        runLocal: async () => ({ exitCode: 0, stdout: probeOut, stderr: "" }),
+        runRemote: async () => ({ exitCode: 0, stdout: probeOut, stderr: "" }),
+      },
+    });
+    const placed = await placer({
+      jobId: "j-budget",
+      decl: parseShipDeclaration("ship_repo=demo\n"),
+      activeLeases: [],
+    });
+    expect(placed.kind).toBe("remote");
+    if (placed.kind === "remote") {
+      expect(placed.host.name).toBe("fast-20");
+      expect(placed.workerBudget).toEqual({ cores: 14, workers: 7 });
+      expect(placed.note).toContain("budget 14 cores / 7 workers");
+    }
+  });
+
+  it("computes bounded 2..N load- and contention-aware CI worker budgets across device sizes", () => {
+    // Idle large hosts scale up while preserving a small OS reserve.
+    expect(computeCiWorkerBudget({ cores: 20, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 18,
+      workers: 9,
+    });
+    expect(computeCiWorkerBudget({ cores: 16, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 14,
+      workers: 7,
+    });
+    expect(computeCiWorkerBudget({ cores: 8, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 7,
+      workers: 3,
+    });
+    expect(computeCiWorkerBudget({ cores: 4, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 4,
+      workers: 2,
+    });
+
+    // Live load and concurrent active jobs scale down cleanly without dropping below 2 on multi-core hosts.
+    expect(computeCiWorkerBudget({ cores: 16, busy: 3, activeJobs: 0 })).toEqual({
+      cores: 11,
+      workers: 5,
+    });
+    expect(computeCiWorkerBudget({ cores: 20, busy: 0, activeJobs: 1 })).toEqual({
+      cores: 9,
+      workers: 4,
+    });
+    expect(computeCiWorkerBudget({ cores: 20, busy: 18, activeJobs: 2 })).toEqual({
+      cores: 2,
+      workers: 2,
+    });
+    expect(computeCiWorkerBudget({ cores: 2, busy: 2, activeJobs: 3 })).toEqual({
+      cores: 2,
+      workers: 2,
+    });
+    // Single-core hosts clamp safely to 1, and explicit maxWorkers=1 is respected on multi-core hosts.
+    expect(computeCiWorkerBudget({ cores: 1, busy: 0, activeJobs: 0 })).toEqual({
+      cores: 1,
+      workers: 1,
+    });
+    expect(computeCiWorkerBudget({ cores: 16, busy: 0, activeJobs: 0, maxWorkers: 1 })).toEqual({
+      cores: 14,
+      workers: 1,
     });
   });
 });

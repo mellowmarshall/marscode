@@ -3,8 +3,17 @@ import * as NodePath from "node:path";
 
 import { normalizeArch, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
 import { readLastAssigned, recordLastAssigned } from "./ciRouteLedger.ts";
+import {
+  buildHostIpcMap,
+  compareRouteTarget,
+  normalizeIpcMilli,
+  type RankedRouteCandidate,
+  type RouteCandidateInput,
+} from "./ciRouteRank.ts";
 import { computeHostLacks } from "./ciToolVersion.ts";
 import { isHostOff, readProbeFile } from "./hostProbe.ts";
+
+export type { RouteCandidateInput } from "./ciRouteRank.ts";
 
 export const NODE_MAX_AGE_S = 120;
 export const NODE_SAMPLES = 10;
@@ -46,21 +55,14 @@ export interface NodeLoadReading {
   readonly onBattery: boolean;
 }
 
-export interface RouteCandidateInput {
-  readonly name: string;
-  readonly kind: "local" | "remote";
-  readonly busy: number;
-  readonly cores: number;
-  readonly active: number;
-  readonly limit: number;
-}
-
 export interface SelectedRouteTarget {
   readonly kind: "local" | "remote";
   readonly host: string;
   readonly busy: number;
   readonly cores: number;
   readonly verdict: "room" | "full";
+  /** Other active CI leases currently assigned to this host (for worker-budget sharing). */
+  readonly activeJobs: number;
 }
 
 export interface ActiveRouteLease {
@@ -195,34 +197,14 @@ export function countYoungActiveRoutes(
     .length;
 }
 
-/** Tie-breaker matching `sq_route.py`: room first, free-core ratio, priority, LRU, index. */
-function compareRouteTarget(
-  a: {
-    readonly c: RouteCandidateInput;
-    readonly rank: number;
-    readonly seq: number;
-    readonly idx: number;
-  },
-  b: {
-    readonly c: RouteCandidateInput;
-    readonly rank: number;
-    readonly seq: number;
-    readonly idx: number;
-  },
+/** Counts all unfinished CI runs currently assigned to `hostName` (matching `"local"` when local). */
+export function countActiveRoutesOnHost(
+  leases: ReadonlyArray<ActiveRouteLease>,
+  hostName: string,
+  isLocal = false,
 ): number {
-  const aFull = a.c.active === 0 && a.c.busy < a.c.limit ? 0 : 1;
-  const bFull = b.c.active === 0 && b.c.busy < b.c.limit ? 0 : 1;
-  if (aFull !== bFull) return aFull - bFull;
-
-  const aNum = aFull === 0 ? a.c.busy : a.c.busy + a.c.active * Math.floor(a.c.cores / 2);
-  const bNum = bFull === 0 ? b.c.busy : b.c.busy + b.c.active * Math.floor(b.c.cores / 2);
-  // Exact cross-multiplication to avoid floating-point drift (mirrors Python `Fraction(num, cores)`).
-  const fracDiff = aNum * b.c.cores - bNum * a.c.cores;
-  if (fracDiff !== 0) return fracDiff;
-
-  if (a.rank !== b.rank) return a.rank - b.rank;
-  if (a.seq !== b.seq) return a.seq - b.seq;
-  return a.idx - b.idx;
+  return leases.filter((l) => !l.ciDone && (l.host === hostName || (isLocal && l.host === "local")))
+    .length;
 }
 
 /** Selects the optimal CI target host from candidate load snapshots (skipping battery hosts). */
@@ -234,22 +216,27 @@ export function selectRouteTarget(input: {
   | { readonly kind: "selected"; readonly target: SelectedRouteTarget }
   | { readonly kind: "none"; readonly onBattery: ReadonlyArray<string> } {
   const priorities = buildHostPriorityMap(input.manifest);
+  const ipcByHost = buildHostIpcMap(input.manifest.hosts);
   const { hosts: assigned } = readLastAssigned(input.queueRoot);
   const onBattery: string[] = [];
-  const eligible: Array<{
-    readonly c: RouteCandidateInput;
-    readonly rank: number;
-    readonly seq: number;
-    readonly idx: number;
-  }> = [];
+  const eligible: RankedRouteCandidate[] = [];
 
   for (const [idx, c] of input.candidates.entries()) {
     if (c.busy >= ON_BATTERY_BUSY) {
       onBattery.push(c.name);
       continue;
     }
+    const ipcMilli =
+      c.ipcFactor !== undefined ? normalizeIpcMilli(c.ipcFactor) : (ipcByHost.get(c.name) ?? 1000);
+    const cores = Number.isFinite(c.cores) ? Math.max(1, Math.floor(c.cores)) : 1;
+    const busy = Number.isFinite(c.busy) ? Math.max(0, Math.floor(c.busy)) : 0;
+    const active = Number.isFinite(c.active) ? Math.max(0, Math.floor(c.active)) : 0;
+    const limit = Number.isFinite(c.limit)
+      ? Math.max(1, Math.floor(c.limit))
+      : computeHostRoomLimit(cores);
     eligible.push({
-      c: { ...c, cores: Math.max(1, c.cores) },
+      c: { ...c, cores, busy, active, limit },
+      ipcMilli,
       rank: hostPriorityRank(c.name, priorities),
       seq: assigned[c.name] ?? 0,
       idx,
@@ -271,6 +258,7 @@ export function selectRouteTarget(input: {
       busy: best.c.busy,
       cores: best.c.cores,
       verdict,
+      activeJobs: best.c.active,
     },
   };
 }
@@ -453,6 +441,7 @@ export function routeCiJob(input: {
       cores: reading.cores,
       active,
       limit: computeHostRoomLimit(reading.cores),
+      ipcFactor: host.ipc_factor,
     });
   }
 
@@ -480,7 +469,12 @@ export function routeCiJob(input: {
   if (input.recordSelection !== false) {
     recordLastAssigned(input.queueRoot, picked.target.host);
   }
-  return { kind: "routed", target: picked.target };
+  const activeJobs = countActiveRoutesOnHost(
+    input.activeLeases,
+    picked.target.host,
+    picked.target.kind === "local",
+  );
+  return { kind: "routed", target: { ...picked.target, activeJobs } };
 }
 
 /** Whether a job parked for `ci-host-off` can unpark now (at least one parked host is back on or no longer declared). */

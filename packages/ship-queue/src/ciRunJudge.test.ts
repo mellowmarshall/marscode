@@ -163,11 +163,97 @@ describe("ciRunIsJudged", () => {
     );
   });
 
-  it("does not count a ci.parallel under 2 or not an integer as adopted", async () => {
+  it("does not count a ci.parallel under 2 or not an integer as adopted, and accepts ci.parallel: 'auto'", async () => {
     const repo = makeRepo({ playbook: JSON.stringify({ ci: { parallel: 1 } }) });
     git(repo.dir, "add", "playbook.json");
     git(repo.dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "one");
     expect((await ciRunIsJudged({ run, worktree: repo.dir, base: "HEAD" })).judged).toBe(false);
+
+    const autoRepo = makeRepo({
+      playbook: JSON.stringify({ ci: { parallel: "auto", always: [], select: "bash select.sh" } }),
+    });
+    expect(
+      (await ciRunIsJudged({ run, worktree: autoRepo.dir, base: autoRepo.noBlock })).judged,
+    ).toBe(true);
+    const vAuto = await judgeCiRun({
+      run,
+      runId: "1002",
+      worktree: autoRepo.dir,
+      base: autoRepo.adopted,
+      output: await runCi(autoRepo, "ok"),
+      effectiveWorkers: 6,
+    });
+    expect(vAuto.ok).toBe(true);
+
+    // Numeric ci.parallel=8 judged on a loaded host with effectiveWorkers=2 uses 2 workers, not 8.
+    const clampedRepo = makeRepo({
+      selection: '{"suites": ["a", "b", "c", "d"], "full": false, "reason": "by path"}',
+      playbook: JSON.stringify({ ci: { parallel: 8, always: [], select: "bash select.sh" } }),
+    });
+    // Four 20s suites run cleanly in 2 waves of 2 (wall 45s with 5s overhead -> saved 35s).
+    // Against 8 workers, ideal=20s, could=60s, saved=35s >= 30s; push overhead so wall=52s (saved=28s):
+    // fails against 8 workers (28 < 30), passes against 2 workers (ideal=40s, could=40s, saved=28 >= 20).
+    const twoWaveOut = [
+      '  +    0.010 | ci-select: {"suites": ["a", "b", "c", "d"], "full": false, "reason": "by path"}',
+      "  +    0.020 | ci-suite: begin a pid=11 by=runlog",
+      "  +    0.020 | ci-suite: begin b pid=12 by=runlog",
+      "  +   20.020 | ci-suite: end a pass pid=11 cpu=5.0 by=runlog",
+      "  +   20.020 | ci-suite: end b pass pid=12 cpu=5.0 by=runlog",
+      "  +   32.020 | ci-suite: begin c pid=13 by=runlog",
+      "  +   32.020 | ci-suite: begin d pid=14 by=runlog",
+      "  +   52.020 | ci-suite: end c pass pid=13 cpu=5.0 by=runlog",
+      "  +   52.020 | ci-suite: end d pass pid=14 cpu=5.0 by=runlog",
+    ].join("\n");
+    const unClamped = await judgeCiRun({
+      run,
+      runId: "1003",
+      worktree: clampedRepo.dir,
+      base: clampedRepo.adopted,
+      output: twoWaveOut,
+    });
+    expect(unClamped.ok).toBe(false);
+    expect(unClamped.ok ? "" : unClamped.reason).toBe("ci_serial");
+    const clamped = await judgeCiRun({
+      run,
+      runId: "1003",
+      worktree: clampedRepo.dir,
+      base: clampedRepo.adopted,
+      output: twoWaveOut,
+      effectiveWorkers: 2,
+    });
+    expect(clamped.ok).toBe(true);
+
+    // 1-core hosts (effectiveWorkers: 1) are honored rather than falling back to 2 or declared parallel.
+    const autoAbRepo = makeRepo({
+      selection: AB,
+      playbook: JSON.stringify({ ci: { parallel: "auto", always: [], select: "bash select.sh" } }),
+    });
+    const numericAbRepo = makeRepo({ selection: AB });
+    const serialTwoOut = [
+      `  +    0.010 | ci-select: ${AB}`,
+      "  +    0.020 | ci-suite: begin a pid=21 by=runlog",
+      "  +   20.020 | ci-suite: end a pass pid=21 cpu=5.0 by=runlog",
+      "  +   20.030 | ci-suite: begin b pid=22 by=runlog",
+      "  +   40.030 | ci-suite: end b pass pid=22 cpu=5.0 by=runlog",
+    ].join("\n");
+    const oneCoreAuto = await judgeCiRun({
+      run,
+      runId: "1004",
+      worktree: autoAbRepo.dir,
+      base: autoAbRepo.adopted,
+      output: serialTwoOut,
+      effectiveWorkers: 1,
+    });
+    expect(oneCoreAuto.ok).toBe(true);
+    const oneCoreNumeric = await judgeCiRun({
+      run,
+      runId: "1005",
+      worktree: numericAbRepo.dir,
+      base: numericAbRepo.adopted,
+      output: serialTwoOut,
+      effectiveWorkers: 1,
+    });
+    expect(oneCoreNumeric.ok).toBe(true);
   });
 });
 

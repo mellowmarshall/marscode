@@ -130,7 +130,10 @@ async function placeCi(
   services: ReadonlyArray<string>,
 ): Promise<CiPlacement | null> {
   if (!remoteAllowed || !deps.ciPlacer) {
-    return localFallbackPlacement(!remoteAllowed && Boolean(deps.ciPlacer));
+    return localFallbackPlacement(
+      !remoteAllowed && Boolean(deps.ciPlacer),
+      activeLeases(deps.root, job.id),
+    );
   }
   const lastTry = job.ci_wait && job.ci_wait.tip === tip ? Date.parse(job.ci_wait.at) : Number.NaN;
   if (Number.isFinite(lastTry) && Date.parse(deps.clock.now()) - lastTry < CI_WAIT_RETRY_MS) {
@@ -238,6 +241,9 @@ export async function runCiSteps(input: {
           ...input.ctx,
           ...(placement.dataRoot ? { dataRoot: placement.dataRoot } : {}),
           hostIpcFactor: placement.ipcFactor,
+          ...(placement.workerBudget
+            ? { ciCores: placement.workerBudget.cores, ciWorkers: placement.workerBudget.workers }
+            : {}),
         }
       : input.ctx;
   let ctx = {
@@ -321,6 +327,7 @@ export async function runCiSteps(input: {
     allDeclaredSecretsSent = !missingPlainSecret && !missingDoppler;
     let ranRemote = false;
     let remotePassProof: RemotePassProof | undefined;
+    let effectiveWorkers = placement.workerBudget?.workers;
     if (placement.kind === "remote") {
       const failover = await runRemoteCiWithFailover({
         deps,
@@ -328,6 +335,7 @@ export async function runCiSteps(input: {
         decl,
         effectiveDecl,
         initialHost: placement.host,
+        initialWorkerBudget: placement.workerBudget,
         ctx,
         steps,
         secrets,
@@ -354,18 +362,25 @@ export async function runCiSteps(input: {
       if (failover.kind === "ran") {
         ranRemote = true;
         remotePassProof = failover.passProof;
+        effectiveWorkers = failover.workerBudget?.workers;
       } else {
-        const localPlacement = failover.placement;
-        if (localPlacement) {
-          ctx = {
-            ...ctx,
-            ...(localPlacement.dataRoot ? { dataRoot: localPlacement.dataRoot } : {}),
-            hostIpcFactor: localPlacement.ipcFactor,
-          };
-        }
+        const localPlacement =
+          failover.placement ?? localFallbackPlacement(false, activeLeases(deps.root, job.id));
+        ctx = {
+          ...ctx,
+          ...(localPlacement.dataRoot ? { dataRoot: localPlacement.dataRoot } : {}),
+          hostIpcFactor: localPlacement.ipcFactor,
+          ...(localPlacement.workerBudget
+            ? {
+                ciCores: localPlacement.workerBudget.cores,
+                ciWorkers: localPlacement.workerBudget.workers,
+              }
+            : {}),
+        };
+        effectiveWorkers = localPlacement.workerBudget?.workers;
         updateJob(deps.root, job.id, {
           ci_lease: {
-            host: localPlacement?.host ?? "local",
+            host: localPlacement.host,
             routed_at: new Date().toISOString(),
           },
         });
@@ -452,6 +467,7 @@ export async function runCiSteps(input: {
         worktree: ctx.worktree,
         base: judgeBase,
         output: `${judgedRes.stdout}${judgedRes.stderr}`,
+        effectiveWorkers,
         log,
       });
       if (why) {

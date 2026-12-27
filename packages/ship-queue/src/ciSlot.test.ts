@@ -125,8 +125,48 @@ describe("acquireLocalCiTargetSlot", () => {
     expect(NodeFS.existsSync(NodePath.join(activePaths.targetDir, "huge.bin"))).toBe(false);
     expect(NodeFS.existsSync(oldPaths.targetDir)).toBe(false);
     expect(NodeFS.existsSync(midPaths.targetDir)).toBe(true);
+    // Growing the active slot past maxSlotBytes during the job is also cleaned up on release().
+    NodeFS.writeFileSync(NodePath.join(activePaths.targetDir, "post-job.bin"), Buffer.alloc(4096));
     activeLease.release();
+    expect(NodeFS.existsSync(NodePath.join(activePaths.targetDir, "post-job.bin"))).toBe(false);
     midLease.release();
+
+    // Local acquire respects a live 2-token remote lease instead of clobbering it, and whole-slot
+    // caps account for files outside target/ (e.g. a shared slot-0 checkout).
+    const remoteOwned = ciSlotPaths(dataRoot, "owner_remote");
+    NodeFS.mkdirSync(remoteOwned.targetDir, { recursive: true });
+    NodeFS.writeFileSync(remoteOwned.leaseFile, "remote-job 1000\n");
+    const localAfterRemote = acquireLocalCiTargetSlot({
+      dataRoot,
+      repoKey: "owner_remote",
+      jobId: "local-job",
+      pid: process.pid,
+      nowSec: 1_010,
+    });
+    expect(localAfterRemote.mode).toBe("ephemeral");
+    expect(NodeFS.readFileSync(remoteOwned.leaseFile, "utf8")).toBe("remote-job 1000\n");
+    localAfterRemote.release();
+
+    const sharedSlot = ciSlotPaths(dataRoot, "owner_whole");
+    NodeFS.mkdirSync(sharedSlot.worktreeDir, { recursive: true });
+    NodeFS.mkdirSync(sharedSlot.targetDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(sharedSlot.worktreeDir, "wt.bin"), Buffer.alloc(1500));
+    NodeFS.writeFileSync(NodePath.join(sharedSlot.targetDir, "tgt.bin"), Buffer.alloc(1000));
+    const wholeLease = acquireLocalCiTargetSlot({
+      dataRoot,
+      repoKey: "owner_whole",
+      jobId: "job-whole",
+      pid: process.pid,
+      nowSec: 2_000,
+      maxSlotBytes: 2048,
+      hostBudgetBytes: 100_000,
+    });
+    expect(wholeLease.mode).toBe("slot-0");
+    expect(NodeFS.existsSync(NodePath.join(sharedSlot.targetDir, "tgt.bin"))).toBe(false);
+    // If another job replaced the lease before release(), stale release() must not delete it.
+    NodeFS.writeFileSync(sharedSlot.leaseFile, "newer-job 2050\n");
+    wholeLease.release();
+    expect(NodeFS.readFileSync(sharedSlot.leaseFile, "utf8")).toBe("newer-job 2050\n");
   });
 });
 
@@ -340,5 +380,154 @@ describe("remote slot-0 shell scripts", () => {
     holder.release();
     expect(NodeFS.existsSync(eph.cargoTargetDir)).toBe(false);
     expect(NodeFS.statSync(outsideFile).mode & 0o777).toBe(0o444);
+  });
+
+  it("enforces whole-slot maxSlotKb and hostBudgetKb LRU eviction on both drop (post-job) and setup (pre-job)", () => {
+    const root = mkTempDir("sq-remote-slot-cap-");
+    const clone = NodePath.join(root, "clone");
+    const dataRoot = NodePath.join(root, "data");
+    NodeFS.mkdirSync(clone, { recursive: true });
+    sh(clone, "git", ["init", "-q", "-b", "main"]);
+    sh(clone, "git", ["config", "user.name", "Test"]);
+    sh(clone, "git", ["config", "user.email", "test@example.com"]);
+    // Tracked 64 KiB file so slot-0 checkout itself contributes real disk size to $slot_root.
+    NodeFS.writeFileSync(NodePath.join(clone, "tracked.bin"), Buffer.alloc(64 * 1024, 0x61));
+    sh(clone, "git", ["add", "tracked.bin"]);
+    sh(clone, "git", ["commit", "-q", "-m", "v1"]);
+    const sha1 = sh(clone, "git", ["rev-parse", "HEAD"]);
+    sh(clone, "git", ["update-ref", "refs/ci/job1/active", sha1]);
+    sh(clone, "git", ["update-ref", "refs/ci/job1/steps", sha1]);
+
+    // Seed two sibling slots: an older unlocked slot and a newer locked slot.
+    const oldSlot = ciSlotPaths(dataRoot, "owner_old");
+    const lockedSlot = ciSlotPaths(dataRoot, "owner_locked");
+    NodeFS.mkdirSync(oldSlot.targetDir, { recursive: true });
+    NodeFS.mkdirSync(lockedSlot.targetDir, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(oldSlot.targetDir, "old.bin"),
+      Buffer.alloc(128 * 1024, 0x62),
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(lockedSlot.targetDir, "locked.bin"),
+      Buffer.alloc(128 * 1024, 0x63),
+    );
+    NodeFS.writeFileSync(oldSlot.lastUsedFile, "100\n");
+    NodeFS.writeFileSync(lockedSlot.lastUsedFile, "200\n");
+    const hostEpochSec = sh(root, "date", ["+%s"]);
+    NodeFS.writeFileSync(lockedSlot.leaseFile, `other-job ${hostEpochSec}\n`);
+
+    const setup1 = buildRemoteSlotSetupScript({
+      setup: "",
+      clone,
+      dataRootShell: dataRoot,
+      key: "owner_demo",
+      jobId: "job1",
+      activeRef: "refs/ci/job1/active",
+      stepsRef: "refs/ci/job1/steps",
+      ephemeralBranch: "ship-queue-ci-job1",
+      paths: ["tracked.bin"],
+      hasBody: false,
+      maxSlotKb: 512,
+      hostBudgetKb: 1024,
+    });
+    const out1 = sh(root, "bash", ["-c", setup1]);
+    expect(out1).toContain("slot_mode slot-0");
+    const wt = out1
+      .split("\n")
+      .find((l) => l.startsWith("wt "))!
+      .slice(3);
+    const cargoTarget = out1
+      .split("\n")
+      .find((l) => l.startsWith("cargo_target "))!
+      .slice("cargo_target ".length);
+
+    // During job1: target grows to 100 KiB (< 140 KiB cap alone), while slot-0 tracked file is 64 KiB,
+    // so whole $slot_root is ~164 KiB (> 140 KiB cap). Also leave an untracked artifact in slot-0.
+    NodeFS.writeFileSync(NodePath.join(cargoTarget, "grown.bin"), Buffer.alloc(100 * 1024, 0x64));
+    NodeFS.writeFileSync(NodePath.join(wt, "untracked.bin"), Buffer.alloc(64 * 1024, 0x65));
+
+    // Post-job drop must clean untracked files, wipe target because whole $slot_root > 140 KiB,
+    // and LRU-evict unlocked owner_old/target because total slots > 220 KiB while sparing locked owner_locked.
+    const drop1 = buildRemoteSlotDropScript({
+      setup: "",
+      clone,
+      worktree: wt,
+      jobId: "job1",
+      slotMode: "slot-0",
+      dataRootShell: dataRoot,
+      key: "owner_demo",
+      cargoTarget,
+      ephemeralBranch: "ship-queue-ci-job1",
+      refs: ["refs/ci/job1/active", "refs/ci/job1/steps"],
+      maxSlotKb: 140,
+      hostBudgetKb: 220,
+    });
+    sh(root, "bash", ["-c", drop1]);
+    expect(NodeFS.existsSync(NodePath.join(wt, "untracked.bin"))).toBe(false);
+    expect(NodeFS.existsSync(cargoTarget)).toBe(false);
+    expect(NodeFS.existsSync(oldSlot.targetDir)).toBe(false);
+    expect(NodeFS.existsSync(lockedSlot.targetDir)).toBe(true);
+
+    // Pre-job setup also enforces whole-slot maxSlotKb if a previous job crashed before drop.
+    NodeFS.mkdirSync(cargoTarget, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(cargoTarget, "stale.bin"), Buffer.alloc(100 * 1024, 0x66));
+    sh(clone, "git", ["update-ref", "refs/ci/job2/active", sha1]);
+    sh(clone, "git", ["update-ref", "refs/ci/job2/steps", sha1]);
+    const setup2 = buildRemoteSlotSetupScript({
+      setup: "",
+      clone,
+      dataRootShell: dataRoot,
+      key: "owner_demo",
+      jobId: "job2",
+      activeRef: "refs/ci/job2/active",
+      stepsRef: "refs/ci/job2/steps",
+      ephemeralBranch: "ship-queue-ci-job2",
+      paths: ["tracked.bin"],
+      hasBody: false,
+      maxSlotKb: 140,
+      hostBudgetKb: 1024,
+    });
+    sh(root, "bash", ["-c", setup2]);
+    expect(NodeFS.existsSync(NodePath.join(cargoTarget, "stale.bin"))).toBe(false);
+    expect(NodeFS.existsSync(cargoTarget)).toBe(true);
+
+    // Remote setup handles 3-token local leases without bash arithmetic errors and falls back to
+    // ephemeral while active, and recovers cleanly from corrupt lease timestamps.
+    const demoSlot = ciSlotPaths(dataRoot, "owner_demo");
+    NodeFS.writeFileSync(demoSlot.leaseFile, `local-holder ${process.pid} ${hostEpochSec}\n`);
+    sh(clone, "git", ["update-ref", "refs/ci/job3/active", sha1]);
+    sh(clone, "git", ["update-ref", "refs/ci/job3/steps", sha1]);
+    const setup3 = buildRemoteSlotSetupScript({
+      setup: "",
+      clone,
+      dataRootShell: dataRoot,
+      key: "owner_demo",
+      jobId: "job3",
+      activeRef: "refs/ci/job3/active",
+      stepsRef: "refs/ci/job3/steps",
+      ephemeralBranch: "ship-queue-ci-job3",
+      paths: ["tracked.bin"],
+      hasBody: false,
+    });
+    const out3 = sh(root, "bash", ["-c", setup3]);
+    expect(out3).toContain("slot_mode ephemeral");
+
+    NodeFS.writeFileSync(demoSlot.leaseFile, "corrupt-job 09bad\n");
+    sh(clone, "git", ["update-ref", "refs/ci/job4/active", sha1]);
+    sh(clone, "git", ["update-ref", "refs/ci/job4/steps", sha1]);
+    const setup4 = buildRemoteSlotSetupScript({
+      setup: "",
+      clone,
+      dataRootShell: dataRoot,
+      key: "owner_demo",
+      jobId: "job4",
+      activeRef: "refs/ci/job4/active",
+      stepsRef: "refs/ci/job4/steps",
+      ephemeralBranch: "ship-queue-ci-job4",
+      paths: ["tracked.bin"],
+      hasBody: false,
+    });
+    const out4 = sh(root, "bash", ["-c", setup4]);
+    expect(out4).toContain("slot_mode slot-0");
   });
 });

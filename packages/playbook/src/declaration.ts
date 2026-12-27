@@ -207,6 +207,36 @@ function normalizeBaseCi(data: Record<string, unknown>): Record<string, unknown>
   return { ...data, ci };
 }
 
+function duplicateToolsStepRunErrors(steps: unknown): string[] {
+  if (!Array.isArray(steps)) return [];
+  const byCmd = new Map<string, string[]>();
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    if (!isRecord(step)) continue;
+    const rawRun = Array.isArray(step.run)
+      ? step.run.filter((part): part is string => typeof part === "string").join(" ")
+      : typeof step.run === "string"
+        ? step.run
+        : "";
+    const normalized = rawRun.trim().replace(/\s+/g, " ");
+    if (!normalized) continue;
+    const label =
+      typeof step.name === "string" && step.name.trim() ? step.name.trim() : `steps[${i}]`;
+    const list = byCmd.get(normalized);
+    if (list) list.push(label);
+    else byCmd.set(normalized, [label]);
+  }
+  const errors: string[] = [];
+  for (const [cmd, labels] of byCmd) {
+    if (labels.length > 1) {
+      errors.push(
+        `contracts.tools.steps: duplicate run command '${cmd}' shared by ${labels.join(", ")}; deduplicate into one check when migrating to CI + evidence`,
+      );
+    }
+  }
+  return errors;
+}
+
 function validateDeclarationInternal(
   data: unknown,
   options: { readonly base?: boolean } = {},
@@ -241,6 +271,9 @@ function validateDeclarationInternal(
             RETIRED_SETTINGS.get(id) ??
             (isRecord(value) ? RETIRED_OBJECT_SETTINGS.get(id) : undefined);
           if (why) errors.push(`contracts.${name}.${key}: ${why}`);
+        }
+        if (options.base !== true && name === "tools" && "steps" in body) {
+          errors.push(...duplicateToolsStepRunErrors(body.steps));
         }
       }
     }

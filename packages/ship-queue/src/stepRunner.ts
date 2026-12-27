@@ -71,6 +71,10 @@ export interface StepJobContext {
   readonly ciServiceEnv?: Readonly<Record<string, string>> | undefined;
   /** Host single-thread speed factor from `ci-hosts.json` (`PLAYBOOK_HOST_IPC_FACTOR`). */
   readonly hostIpcFactor?: number | undefined;
+  /** Load-aware CPU core budget assigned to this CI job (`SHIP_QUEUE_CI_CORES`). */
+  readonly ciCores?: number | undefined;
+  /** Load-aware parallel suite worker budget assigned to this CI job (`SHIP_QUEUE_CI_WORKERS`). */
+  readonly ciWorkers?: number | undefined;
   /** Declared CI tool specs for strict POSIX PATH confinement (`[]` confines to POSIX + base). */
   readonly confinedPathTools?: ReadonlyArray<string> | undefined;
   /** Optional explicit directory for the confined PATH bin dir (default: job work `ci-bin`). */
@@ -242,6 +246,9 @@ export function buildLocalStepEnv(input: {
     }
     if (input.ctx.bodyFile) env.SHIP_QUEUE_BODYFILE = input.ctx.bodyFile;
     env.PLAYBOOK_HOST_IPC_FACTOR = String(input.ctx.hostIpcFactor ?? 1);
+    env.SHIP_QUEUE_CI_CORES = input.ctx.ciCores !== undefined ? String(input.ctx.ciCores) : "";
+    env.SHIP_QUEUE_CI_WORKERS =
+      input.ctx.ciWorkers !== undefined ? String(input.ctx.ciWorkers) : "";
     // An empty Doppler config dir: the CLI never falls back to this host's own login.
     env.DOPPLER_CONFIG_DIR = NodePath.join(
       input.ctx.queueRoot,
@@ -367,6 +374,8 @@ export function buildRemoteStepScript(input: {
       : []),
     ...Object.entries(stepApprovalEnv(input.ctx)).map(([k, v]) => `${k}=${shellSingleQuote(v)}`),
     `PLAYBOOK_HOST_IPC_FACTOR=${shellSingleQuote(String(input.ctx.hostIpcFactor ?? 1))}`,
+    `SHIP_QUEUE_CI_CORES=${shellSingleQuote(input.ctx.ciCores !== undefined ? String(input.ctx.ciCores) : "")}`,
+    `SHIP_QUEUE_CI_WORKERS=${shellSingleQuote(input.ctx.ciWorkers !== undefined ? String(input.ctx.ciWorkers) : "")}`,
     ...Object.entries(input.ctx.ciServiceEnv ?? {})
       .filter(([key]) => isStepEnvName(key))
       .map(([key, value]) => `${key}=${shellSingleQuote(value)}`),

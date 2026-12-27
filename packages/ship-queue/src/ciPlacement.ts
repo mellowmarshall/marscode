@@ -15,6 +15,11 @@ import {
 } from "./ciRouter.ts";
 import { serviceToolSpecs } from "./ciServicesPlan.ts";
 import { unmatchedExactPins } from "./ciToolPins.ts";
+import {
+  computeCiWorkerBudget,
+  computeLocalCiWorkerBudget,
+  type CiWorkerBudget,
+} from "./ciWorkerBudget.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
 
@@ -24,9 +29,15 @@ export type CiPlacement =
       readonly host: string;
       readonly dataRoot: string;
       readonly ipcFactor?: number | undefined;
+      readonly workerBudget?: CiWorkerBudget | undefined;
       readonly note: string;
     }
-  | { readonly kind: "remote"; readonly host: CiHostEntry; readonly note: string }
+  | {
+      readonly kind: "remote";
+      readonly host: CiHostEntry;
+      readonly workerBudget?: CiWorkerBudget | undefined;
+      readonly note: string;
+    }
   /** Hosts that fit exist but are off, on battery, or unsampled: the job waits and retries. */
   | { readonly kind: "wait"; readonly reason: string }
   | { readonly kind: "fail"; readonly reason: string };
@@ -40,15 +51,30 @@ export type CiPlacer = (input: {
   readonly excludeHosts?: ReadonlyArray<string> | undefined;
 }) => Promise<CiPlacement>;
 
+/** Counts unfinished active leases targeting this local host ("local" or manifest `ssh: null` name). */
+export function countLocalActiveLeases(
+  leases: ReadonlyArray<ActiveRouteLease>,
+  localHostName?: string | undefined,
+): number {
+  const localName =
+    localHostName ?? readCiHostEntries().find((h) => h.ssh === null)?.name ?? undefined;
+  return leases.filter((l) => !l.ciDone && (l.host === "local" || l.host === localName)).length;
+}
+
 /** Default local placement when remote routing is disabled or unconfigured. */
-export function localFallbackPlacement(readLocalIpc: boolean): CiPlacement {
+export function localFallbackPlacement(
+  readLocalIpc: boolean,
+  activeLeases: ReadonlyArray<ActiveRouteLease> = [],
+): Extract<CiPlacement, { readonly kind: "local" }> {
+  const localEntry = readLocalIpc ? readCiHostEntries().find((h) => h.ssh === null) : undefined;
   return {
     kind: "local",
     host: "local",
     dataRoot: process.env.SHIP_QUEUE_DATA_ROOT?.trim() ?? "",
-    ipcFactor: readLocalIpc
-      ? readCiHostEntries().find((h) => h.ssh === null)?.ipc_factor
-      : undefined,
+    ipcFactor: localEntry?.ipc_factor,
+    workerBudget: computeLocalCiWorkerBudget(
+      countLocalActiveLeases(activeLeases, localEntry?.name),
+    ),
     note: "",
   };
 }
@@ -111,6 +137,7 @@ export function manifestCiPlacer(options: {
         kind: "local",
         host: "local",
         dataRoot: fallbackRoot,
+        workerBudget: computeLocalCiWorkerBudget(countLocalActiveLeases(activeLeases)),
         note: `no usable ci-hosts.json (${loaded.errors[0] ?? "not found"}); CI runs on this host`,
       };
     }
@@ -145,7 +172,7 @@ export function manifestCiPlacer(options: {
       requiredTools,
       requiredArch: decl.ciArch,
       activeLeases,
-      nowEpochSec: Math.floor(Date.now() / 1000),
+      nowEpochSec: Math.floor((options.deps?.nowMs?.() ?? Date.now()) / 1000),
       localOnly: decl.ciLocalOnly,
       excludeHosts,
     });
@@ -153,16 +180,22 @@ export function manifestCiPlacer(options: {
     if (routed.kind !== "routed") return { kind: "wait", reason: routed.reason };
     const host = manifest.hosts.find((h) => h.name === routed.target.host);
     if (!host) return { kind: "fail", reason: `ci_host_unknown host=${routed.target.host}` };
-    const note = `ci host ${host.name}: ${routed.target.verdict} (${routed.target.busy}/${routed.target.cores} cores busy)`;
+    const workerBudget = computeCiWorkerBudget({
+      cores: routed.target.cores,
+      busy: routed.target.busy,
+      activeJobs: routed.target.activeJobs,
+    });
+    const note = `ci host ${host.name}: ${routed.target.verdict} (${routed.target.busy}/${routed.target.cores} cores busy, budget ${workerBudget.cores} cores / ${workerBudget.workers} workers)`;
     if (host.ssh === null) {
       return {
         kind: "local",
         host: host.name,
         dataRoot: expandDataRoot(host.data_root, options.deps?.homeDir ?? NodeOS.homedir()),
         ...(host.ipc_factor !== undefined ? { ipcFactor: host.ipc_factor } : {}),
+        workerBudget,
         note,
       };
     }
-    return { kind: "remote", host, note };
+    return { kind: "remote", host, workerBudget, note };
   };
 }

@@ -124,6 +124,38 @@ describe("declaration ratchet", () => {
       { contracts: {}, ci: { parallel: 4, always: ["lint"] } },
     );
     expect(removedParallel.some((p) => p.includes("ci.parallel removed"))).toBe(true);
+
+    // Adopting adaptive ci.parallel: "auto" from a fixed count is never penalized; leaving "auto" is.
+    expect(
+      loosenedDeclaration(
+        { contracts: {}, ci: { parallel: "auto", always: ["lint"] } },
+        { contracts: {}, ci: { parallel: 8, always: ["lint"] } },
+      ),
+    ).toEqual([]);
+    expect(
+      loosenedDeclaration(
+        { contracts: {}, ci: { parallel: "auto", always: ["lint"] } },
+        { contracts: {}, ci: { parallel: "auto", always: ["lint"] } },
+      ),
+    ).toEqual([]);
+    expect(
+      loosenedDeclaration(
+        { contracts: {}, ci: { parallel: 2, always: ["lint"] } },
+        { contracts: {}, ci: { parallel: "auto", always: ["lint"] } },
+      ),
+    ).toEqual(['ci.parallel changed from "auto" to 2 (§14.2)']);
+    expect(
+      loosenedDeclaration(
+        { contracts: {}, ci: { always: ["lint"] } },
+        { contracts: {}, ci: { parallel: "auto", always: ["lint"] } },
+      ),
+    ).toEqual(['ci.parallel removed: "auto" -> undefined (§14.2)']);
+    expect(
+      loosenedDeclaration(
+        { contracts: {}, ci: { parallel: "fast", always: ["lint"] } },
+        { contracts: {}, ci: { parallel: 4, always: ["lint"] } },
+      ),
+    ).toEqual(['ci.parallel changed: 4 -> "fast" (§14.2)']);
   });
 
   it("refuses a first size allowlist that already holds entries and catches growth on an existing allowlist", () => {
