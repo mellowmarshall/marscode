@@ -7,7 +7,7 @@ import { DEFAULT_HOST_IDLE_WAIT_MS, withHostMaintenanceLock } from "./hostMainte
 import { syncCiHostPayload } from "./hostPayloadSync.ts";
 import type { HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
-import { payloadBundleCacheDir } from "./payloadBundles.ts";
+import { payloadBundleCacheDir, writeRemoteReconciledSha } from "./payloadBundles.ts";
 
 /** Implements `ship-queue hosts sync <HOST|--all> [--source DIR] [--ref REF] [--wait-idle-ms MS] [--reconcile-tools|--reconcile-marscode|--exceptions-only]`. */
 export async function runHostsSyncSubcommand(input: {
@@ -172,7 +172,15 @@ export async function runHostsSyncSubcommand(input: {
             io.stderr(`ship-queue hosts sync: ${rec.message}\n`);
             return false;
           }
-          if (res.sha) recordHostSyncSuccessStamp(root, host.name, res.sha);
+          if (res.sha) {
+            if (host.ssh !== null && !(await writeRemoteReconciledSha(host, res.sha, hostDeps))) {
+              io.stderr(
+                `ship-queue hosts sync: ${host.name}: failed to write remote reconciled SHA stamp\n`,
+              );
+              return false;
+            }
+            recordHostSyncSuccessStamp(root, host.name, res.sha);
+          }
         } else if (reconcileTools) {
           const prov = await provisionCiHost({
             queueRoot: root,
@@ -190,7 +198,15 @@ export async function runHostsSyncSubcommand(input: {
             io.stderr(`ship-queue hosts sync: ${prov.message}\n`);
             return false;
           }
-          if (res.sha) recordHostSyncSuccessStamp(root, host.name, res.sha);
+          if (res.sha) {
+            if (host.ssh !== null && !(await writeRemoteReconciledSha(host, res.sha, hostDeps))) {
+              io.stderr(
+                `ship-queue hosts sync: ${host.name}: failed to write remote reconciled SHA stamp\n`,
+              );
+              return false;
+            }
+            recordHostSyncSuccessStamp(root, host.name, res.sha);
+          }
         }
         return hostOk;
       },

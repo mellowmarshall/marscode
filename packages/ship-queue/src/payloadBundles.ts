@@ -13,6 +13,8 @@ import type { ProcessRunner } from "./types.ts";
 export const REMOTE_PAYLOAD_DIR = "$HOME/.local/share/ship-queue-ci/marscode-ci-host";
 /** Commit SHA stamped atomically inside `REMOTE_PAYLOAD_DIR` when `syncCiHostPayload` unpacks. */
 export const REMOTE_PAYLOAD_SHA_FILE = ".marscode-payload-sha";
+/** Commit SHA stamped atomically inside `REMOTE_PAYLOAD_DIR` only after MarsCode tool reconciliation succeeds. */
+export const REMOTE_RECONCILED_SHA_FILE = ".marscode-reconciled-sha";
 const PAYLOAD_SHA_RE = /^[0-9a-f]{40,64}$/;
 
 /** Packages whose `dist/bin.mjs` the payload carries: runlog and playbook CLIs, and the host guards. */
@@ -181,6 +183,38 @@ export async function readRemotePayloadSha(
   if (!res || res.exitCode !== 0) return null;
   const sha = res.stdout.trim();
   return PAYLOAD_SHA_RE.test(sha) ? sha : null;
+}
+
+/** Reads the post-reconciliation commit SHA stamped inside `REMOTE_PAYLOAD_DIR` on `host`, or `null` if absent. */
+export async function readRemoteReconciledSha(
+  host: CiHostEntry,
+  deps?: HostExecDeps,
+): Promise<string | null> {
+  const res = await execOnHost(
+    host,
+    `cat "${REMOTE_PAYLOAD_DIR}/${REMOTE_RECONCILED_SHA_FILE}" 2>/dev/null || true`,
+    deps,
+    { timeoutMs: 15_000 },
+  ).catch(() => null);
+  if (!res || res.exitCode !== 0) return null;
+  const sha = res.stdout.trim();
+  return PAYLOAD_SHA_RE.test(sha) ? sha : null;
+}
+
+/** Atomically stamps `REMOTE_RECONCILED_SHA_FILE` inside `REMOTE_PAYLOAD_DIR` after tool reconciliation succeeds. */
+export async function writeRemoteReconciledSha(
+  host: CiHostEntry,
+  sha: string,
+  deps?: HostExecDeps,
+): Promise<boolean> {
+  if (!PAYLOAD_SHA_RE.test(sha)) return false;
+  const res = await execOnHost(
+    host,
+    `d="${REMOTE_PAYLOAD_DIR}"; [ -d "$d" ] && tmp="$d/${REMOTE_RECONCILED_SHA_FILE}.tmp.$$" && printf '%s\\n' '${sha}' > "$tmp" && mv "$tmp" "$d/${REMOTE_RECONCILED_SHA_FILE}"`,
+    deps,
+    { timeoutMs: 15_000 },
+  ).catch(() => null);
+  return Boolean(res && res.exitCode === 0);
 }
 
 /** Resolves the target MarsCode commit SHA (`sourceRef`, or `origin/main` falling back to `HEAD`). */

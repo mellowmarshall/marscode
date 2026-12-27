@@ -162,6 +162,7 @@ export function reconcileHostsReport(input: {
   const catalogChanged =
     Boolean(loaded.catalogFingerprint) && report?.catalog_fingerprint !== loaded.catalogFingerprint;
   const hosts: Array<Record<string, unknown>> = [];
+  let anyCatalogStale = false;
   for (const h of manifestEntries) {
     const existing = reportedByName.get(h.name);
     const off = readHostOffState(queueRoot, h.name);
@@ -199,11 +200,22 @@ export function reconcileHostsReport(input: {
         off,
         probedAt: new Date(probeMtime).toISOString(),
       });
-      hosts.push(entry as unknown as Record<string, unknown>);
+      if (probeCatalogChanged) {
+        anyCatalogStale = true;
+        hosts.push({ ...(entry as unknown as Record<string, unknown>), catalog_stale: true });
+      } else {
+        hosts.push(entry as unknown as Record<string, unknown>);
+      }
       continue;
     }
     if (existing) {
-      hosts.push(overlayLiveOffOnRow(queueRoot, existing, h.ssh));
+      const row = overlayLiveOffOnRow(queueRoot, existing, h.ssh);
+      if (catalogChanged && existing.reached !== false) {
+        anyCatalogStale = true;
+        hosts.push({ ...row, catalog_stale: true });
+      } else {
+        hosts.push(row);
+      }
       continue;
     }
     hosts.push({
@@ -225,11 +237,12 @@ export function reconcileHostsReport(input: {
       : report?.manifest
         ? { manifest: report.manifest }
         : {}),
-    ...(loaded.catalogFingerprint
+    ...(loaded.catalogFingerprint && !anyCatalogStale
       ? { catalog_fingerprint: loaded.catalogFingerprint }
       : report?.catalog_fingerprint
         ? { catalog_fingerprint: report.catalog_fingerprint }
         : {}),
+    ...(anyCatalogStale ? { catalog_stale: true } : {}),
     hosts,
     ...(report?.settings ? { settings: report.settings } : {}),
   };

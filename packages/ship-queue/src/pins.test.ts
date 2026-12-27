@@ -245,7 +245,16 @@ describe("sq_pins.json specification validation, version extraction, digests, an
     );
     expect(extractPinnedInstallVersion(catalogToolchain.semgrep!.install)).toBe(pinVal("semgrep"));
     expect(extractPinnedInstallVersion(catalogToolchain.squawk!.install)).toBe(pinVal("squawk"));
-    expect(extractPinnedInstallVersion(catalogToolchain.ffmpeg!.install)).toBe("8.1.3");
+    const ffmpegBuild = /\bv=(n[0-9][0-9A-Za-z.-]*);/.exec(
+      catalogToolchain.ffmpeg!.install ?? "",
+    )?.[1];
+    expect(ffmpegBuild).toBeTruthy();
+    expect(catalogToolchain.ffmpeg!.probe).toContain(ffmpegBuild!);
+    expect(catalogToolchain.ffprobe!.probe).toContain(ffmpegBuild!);
+    expect(extractPinnedInstallVersion(catalogToolchain.ffmpeg!.install)).toBe(
+      catalogToolchain.ffmpeg!.version.replace(/^>=/, ""),
+    );
+    expect(catalogToolchain.gitleaks!.version).toBe(`>=${pinVal("gitleaks")}`);
     expect(extractPinnedInstallVersion(catalogToolchain.biome!.install)).toBe(pinVal("biome"));
     expect(extractPinnedInstallVersion(catalogToolchain.pnpm!.install)).toBe(pinVal("pnpm"));
     expect(extractPinnedInstallVersion('v="1.2.3" && echo ok')).toBe("1.2.3");

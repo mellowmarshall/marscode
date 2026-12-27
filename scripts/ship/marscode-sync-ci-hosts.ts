@@ -7,8 +7,8 @@ import type { SyncState, TargetDecision } from "./marscode-sync-plan.ts";
 
 export const CI_HOSTS_TARGET_ID = "ci-hosts";
 
-const CI_HOST_SYNC_TIMEOUT_MS = 15 * 60_000;
-const CI_HOST_WAIT_IDLE_MS = 3 * 60_000;
+const CI_HOST_SYNC_TIMEOUT_MS = 5 * 60_000;
+const CI_HOST_WAIT_IDLE_MS = 45_000;
 const CI_HOST_SYNC_MAX_BUFFER = 8 * 1024 * 1024;
 
 const CI_HOST_EXACT_FILES = new Set(["pnpm-lock.yaml", "vite.config.ts", "tsconfig.base.json"]);

@@ -365,6 +365,7 @@ export class NativeCiHosts {
     }
     const mergedProbes: Record<string, Readonly<Record<string, string>> | null> = {};
     let anyProbe = false;
+    let anyCatalogStale = false;
     for (const host of loaded.manifest.hosts) {
       const reportRow = reportedByName.get(host.name);
       const reportAtMs = reportRow ? rowTimestampMs(reportRow, this.report?.at) : Number.NaN;
@@ -377,7 +378,12 @@ export class NativeCiHosts {
         ? null
         : (cachedProbes[host.name] ?? reportProbes[host.name] ?? null);
       mergedProbes[host.name] = probe;
-      if (probe) anyProbe = true;
+      if (probe) {
+        anyProbe = true;
+        if (loaded.catalogFingerprint && probe.__catalog_fp !== loaded.catalogFingerprint) {
+          anyCatalogStale = true;
+        }
+      }
     }
     if (!anyProbe) {
       this.toolDriftCache = { atMs: nowMs, key, source: this.report, report: null };
@@ -387,13 +393,14 @@ export class NativeCiHosts {
       queueRoot: this.queueRoot,
       extraRepoDirs: this.repoDirs,
     });
-    const report = evaluateToolDrift({
+    const evaluated = evaluateToolDrift({
       queueRoot: this.queueRoot,
       manifest: loaded.manifest,
       probesByHost: mergedProbes,
       repos,
       at: nowIso ?? this.hostExecDeps?.nowIso?.() ?? this.report?.at ?? new Date().toISOString(),
     });
+    const report = anyCatalogStale ? { ...evaluated, catalogStale: true } : evaluated;
     this.toolDriftCache = { atMs: nowMs, key, source: this.report, report };
     return report;
   }

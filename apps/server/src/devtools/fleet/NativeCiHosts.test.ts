@@ -725,14 +725,19 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
 
     const check1 = await ciHosts.check("local");
     expect(check1.ok).toBe(true);
-    expect(ciHosts.getToolDriftReport("2026-12-27T12:00:00.000Z")?.hasDrift).toBe(false);
-    const panelTools1 = (ciHosts.getPanel().report?.hosts[0]?.tools ?? []) as Array<{
+    const drift1 = ciHosts.getToolDriftReport("2026-12-27T12:00:00.000Z");
+    expect(drift1?.hasDrift).toBe(false);
+    expect(drift1?.catalogStale).toBeUndefined();
+    const panel1 = ciHosts.getPanel().report;
+    expect(panel1?.catalog_stale).toBeUndefined();
+    const panelTools1 = (panel1?.hosts[0]?.tools ?? []) as Array<{
       readonly name: string;
       readonly range: string;
     }>;
     expect(panelTools1.find((t) => t.name === "uv")?.range).toBe(">=0.90.0");
 
-    // Advance origin/main to 0.91.0 -> NativeCiHosts panel + drift caches invalidate immediately.
+    // Advance origin/main to 0.91.0 -> NativeCiHosts panel + drift caches invalidate immediately
+    // and mark measurements catalog-stale until a fresh probe runs under the new catalog.
     writeCatalog("0.91.0");
     git(["add", "."]);
     git(["commit", "-q", "-m", "uv 0.91.0"]);
@@ -740,8 +745,13 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
 
     const drift2 = ciHosts.getToolDriftReport("2026-12-27T12:00:05.000Z");
     expect(drift2?.hasDrift).toBe(true);
+    expect(drift2?.catalogStale).toBe(true);
     expect(drift2?.hosts[0]?.missing[0]?.spec).toBe("uv@>=0.91.0");
-    const panelTools2 = (ciHosts.getPanel().report?.hosts[0]?.tools ?? []) as Array<{
+    const panel2 = ciHosts.getPanel().report;
+    expect(panel2?.catalog_stale).toBe(true);
+    expect(panel2?.hosts[0]?.catalog_stale).toBe(true);
+    expect(panel2?.catalog_fingerprint).toBe(panel1?.catalog_fingerprint);
+    const panelTools2 = (panel2?.hosts[0]?.tools ?? []) as Array<{
       readonly name: string;
       readonly range: string;
       readonly state: string;

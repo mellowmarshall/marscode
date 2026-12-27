@@ -27,7 +27,9 @@
           "darwin-arm64": "'Darwin arm64')"
         }
       },
-      "no_floor": "its range is * on purpose: a distribution's gitleaks build prints no version (the manifest's gitleaks note), so no floor could judge a host",
+      "floor": {
+        "tools": ["gitleaks"]
+      },
       "major": true
     },
     {

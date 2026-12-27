@@ -152,11 +152,13 @@ async function provisionCiHostUnlocked(
       }
     } else {
       let needsSync = true;
-      let resolvedRef = input.sourceRef;
+      let resolvedRef =
+        input.sourceRef ??
+        (catalogFingerprint?.startsWith("git:") ? catalogFingerprint.slice(4) : undefined);
       if (input.syncPayloadIfStale) {
         const targetSha = await resolveTargetPayloadSha(
           input.marscodeRoot,
-          input.sourceRef,
+          resolvedRef,
           input.deps,
         );
         if (targetSha) {
