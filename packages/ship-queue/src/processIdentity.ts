@@ -1,10 +1,37 @@
 // oxlint-disable effecttsgo/node-builtin-import -- A process named by pid and kernel start time, so a reused pid never passes for a live worker or watcher.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+
+const DARWIN_START_TICKS_PY = `
+import ctypes, struct, sys
+pid = int(sys.argv[1])
+libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+buf = ctypes.create_string_buffer(256)
+if libproc.proc_pidinfo(pid, 3, 0, buf, 256) < 136:
+    sys.exit(1)
+sec, usec = struct.unpack_from("<QQ", buf.raw, 120)
+print(sec * 1_000_000 + usec)
+`.trim();
 
 export interface ProcessIdentity {
   readonly pid: number;
-  /** `/proc/<pid>/stat` start time in clock ticks; `null` where the host has no procfs. */
+  /** Kernel process start timestamp (`/proc/<pid>/stat` ticks on Linux, `pbi_start_tv*` µs on macOS). */
   readonly startTicks: string | null;
+}
+
+function darwinProcessStartTicks(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const pythonBin = NodeFS.existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
+  const res = NodeChildProcess.spawnSync(
+    pythonBin,
+    ["-I", "-c", DARWIN_START_TICKS_PY, String(pid)],
+    {
+      encoding: "utf8",
+      timeout: 1_500,
+    },
+  );
+  const ticks = res.status === 0 ? res.stdout.trim() : "";
+  return ticks && /^\d+$/.test(ticks) ? ticks : null;
 }
 
 export function processStartTicks(pid: number): string | null {
@@ -15,7 +42,8 @@ export function processStartTicks(pid: number): string | null {
     const ticks = fields[19];
     return ticks && /^\d+$/.test(ticks) ? ticks : null;
   } catch {
-    return null;
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone CLI has no Effect runtime.
+    return process.platform === "darwin" ? darwinProcessStartTicks(pid) : null;
   }
 }
 

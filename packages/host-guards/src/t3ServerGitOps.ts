@@ -1,10 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Verified direct T3 server caller checks for non-commit, non-push Git plumbing and worktree branch setup.
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { resolveGuardSocketPath } from "@t3tools/guard-protocol/client";
 import { AGENT_THREAD_ENV } from "@t3tools/shared/procIdentity";
 
-import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
+import type { HostGuardsConfig } from "./hostConfig.ts";
 import {
   defaultProcFs,
   listAncestorsWithComm,
@@ -17,13 +16,13 @@ import {
 } from "./procFs.ts";
 import { hasControllingTty, isAgentCgroup, resolveCallerIdentity } from "./procIdentity.ts";
 import type { RepoInfo } from "./repoScope.ts";
+import { isT3CheckpointPrepOp, isT3QuarantineFetchHooksDir } from "./t3ServerHookDirs.ts";
 import { isSafeLdLibraryPath, isUntrustedPath, resolveT3ServerPid } from "./t3ServerTrust.ts";
 
 const T3_TERM_PROGRAM = "t3code";
 const GIT_SHIM_MARKER = "# MarsCode host `git` shim.";
 const PROXY_PROCESS_MARKER = "NodeChildProcessSpawner.layerProxyProcess";
 const PROXY_DOC_MARKER = "NodeChildProcessProxy";
-const T3_QUARANTINE_OBJDIR_RE = /^tmp_objdir-t3code-[A-Za-z0-9._-]+$/;
 const T3_SCOPED_CHILD_CGROUP_RE = /\/t3code-/;
 
 const TRUSTED_BASH_PATHS = new Set([
@@ -100,9 +99,13 @@ export function hasDisallowedRunEnv(env: NodeJS.ProcessEnv, procFs: ProcFsReader
   return false;
 }
 
-export function hasDisallowedProcEnv(pid: number, procFs: ProcFsReader): boolean {
+export function hasDisallowedProcEnv(
+  pid: number,
+  procFs: ProcFsReader,
+  options?: { readonly allowUnreadable?: boolean | undefined },
+): boolean {
   const raw = procFs.readText(`/proc/${pid}/environ`);
-  if (raw === null) return true;
+  if (raw === null) return options?.allowUnreadable !== true;
   for (const entry of raw.split("\0")) {
     if (!entry) continue;
     const eq = entry.indexOf("=");
@@ -114,7 +117,12 @@ export function hasDisallowedProcEnv(pid: number, procFs: ProcFsReader): boolean
   return false;
 }
 
-function hasCleanProcessContext(pid: number, procFs: ProcFsReader, allowedTtyNr = 0): boolean {
+function hasCleanProcessContext(
+  pid: number,
+  procFs: ProcFsReader,
+  allowedTtyNr = 0,
+  options?: { readonly allowUnreadableEnv?: boolean | undefined },
+): boolean {
   const procSt = procFs.stat(`/proc/${pid}`);
   if (!procSt || procSt.uid !== procFs.currentUid()) return false;
   const ttyNr = readProcStat(pid, procFs).ttyNr;
@@ -122,7 +130,9 @@ function hasCleanProcessContext(pid: number, procFs: ProcFsReader, allowedTtyNr 
   if (isAgentOrTerminalCgroup(readProcCgroup(pid, procFs))) return false;
   if (readProcEnvVar(pid, AGENT_THREAD_ENV, procFs)) return false;
   if (readProcEnvVar(pid, "TERM_PROGRAM", procFs) === T3_TERM_PROGRAM) return false;
-  if (hasDisallowedProcEnv(pid, procFs)) return false;
+  if (hasDisallowedProcEnv(pid, procFs, { allowUnreadable: options?.allowUnreadableEnv })) {
+    return false;
+  }
   return true;
 }
 
@@ -176,7 +186,6 @@ export function isVerifiedGitShimProcess(
 ): boolean {
   const procSt = procFs.stat(`/proc/${pid}`);
   if (!procSt || procSt.uid !== procFs.currentUid()) return false;
-  if (hasDisallowedProcEnv(pid, procFs)) return false;
   const rawExe = procFs.readLink(`/proc/${pid}/exe`);
   if (!rawExe || rawExe.endsWith(" (deleted)") || isUntrustedPath(rawExe)) return false;
   const realExe = procFs.realpath(rawExe);
@@ -202,7 +211,11 @@ export function isVerifiedGitShimProcess(
     return false;
   }
   const scriptText = procFs.readText(scriptReal);
-  return scriptText !== null && scriptText.includes(GIT_SHIM_MARKER);
+  if (scriptText === null || !scriptText.includes(GIT_SHIM_MARKER)) return false;
+  // On macOS, SIP strips KERN_PROCARGS2 environ from Apple-signed `/bin/bash -p`.
+  // `-p` ignores BASH_ENV/ENV/SHELLOPTS/BASHOPTS/BASH_FUNC_* and preserves regular env into `selfPid`.
+  const allowSipUnreadableEnv = procFs.platform?.() === "darwin" && realExe === "/bin/bash";
+  return !hasDisallowedProcEnv(pid, procFs, { allowUnreadable: allowSipUnreadableEnv });
 }
 
 function isInstalledGitShimProcess(
@@ -210,7 +223,9 @@ function isInstalledGitShimProcess(
   config: HostGuardsConfig,
   procFs: ProcFsReader,
 ): boolean {
-  return hasCleanProcessContext(pid, procFs) && isVerifiedGitShimProcess(pid, config, procFs);
+  if (!isVerifiedGitShimProcess(pid, config, procFs)) return false;
+  const allowSipUnreadableEnv = procFs.platform?.() === "darwin";
+  return hasCleanProcessContext(pid, procFs, 0, { allowUnreadableEnv: allowSipUnreadableEnv });
 }
 
 function isDirectT3ServerCaller(
@@ -396,42 +411,13 @@ function isT3ServerHooklessReset(sub: ReadonlyArray<string>): boolean {
   return true;
 }
 
-function isT3QuarantineFetchHooksDir(requestedHooks: string, repo: RepoInfo): boolean {
-  if (!requestedHooks || requestedHooks === "?" || requestedHooks.split(/[\\/]/).includes("..")) {
-    return false;
-  }
-  const hostUid = typeof process.getuid === "function" ? process.getuid() : null;
-  let realRequested: string;
-  try {
-    const st = NodeFS.lstatSync(requestedHooks);
-    if (!st.isDirectory()) return false;
-    if (hostUid !== null && st.uid !== hostUid) return false;
-    if ((st.mode & 0o002) !== 0) return false;
-    realRequested = NodeFS.realpathSync(requestedHooks);
-  } catch {
-    return false;
-  }
-  if (NodePath.basename(realRequested) !== "hooks") return false;
-  const quarantineDir = NodePath.dirname(realRequested);
-  if (!T3_QUARANTINE_OBJDIR_RE.test(NodePath.basename(quarantineDir))) return false;
-  try {
-    const qSt = NodeFS.lstatSync(quarantineDir);
-    if (!qSt.isDirectory()) return false;
-    if (hostUid !== null && qSt.uid !== hostUid) return false;
-    if ((qSt.mode & 0o002) !== 0) return false;
-  } catch {
-    return false;
-  }
-  const realObjectsDir = safeRealpath(NodePath.join(repo.commonDir, "objects"));
-  return NodePath.dirname(quarantineDir) === realObjectsDir;
-}
-
 function isAllowedServerHookOverrideShape(
   name: string,
   sub: ReadonlyArray<string>,
   requestedHooks: string,
   isPrimary: boolean,
   repo: RepoInfo,
+  runEnv: NodeJS.ProcessEnv,
 ): boolean {
   if (requestedHooks === "/dev/null") {
     if (T3_SERVER_NO_HOOK_PLUMBING_SUBS.has(name)) return true;
@@ -448,7 +434,11 @@ function isAllowedServerHookOverrideShape(
     }
     return false;
   }
-  return name === "fetch" && isT3QuarantineFetchHooksDir(requestedHooks, repo);
+  if (name === "fetch") return isT3QuarantineFetchHooksDir(requestedHooks, repo);
+  if (name === "read-tree" || name === "ls-files") {
+    return isT3CheckpointPrepOp(sub, requestedHooks, runEnv, repo);
+  }
+  return false;
 }
 
 export function isT3ServerHookOverrideAllowed(input: {
@@ -469,6 +459,7 @@ export function isT3ServerHookOverrideAllowed(input: {
       input.requestedHooks,
       input.isPrimary,
       input.repo,
+      input.runEnv,
     )
   ) {
     return false;

@@ -6,9 +6,11 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { createDarwinProcFs, type DarwinProcessInfo } from "./darwinProc.ts";
 import { decideGit } from "./gitGuard.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
 import type { ProcFsReader, ProcStatMeta } from "./procFs.ts";
+import { hasTerminalAncestor } from "./procIdentity.ts";
 
 const PKG_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
@@ -870,5 +872,383 @@ describe("verified direct T3 server git policy", () => {
       "git-check -- -c core.hooksPath=/dev/null -c submodule.recurse=false fetch",
     );
     expect(logged).toContain(`core.hooksPath=${quarantineHooks}`);
+  });
+
+  it("allows direct T3 server t3-checkpoint-prep read-tree --reset while denying tampering or non-server callers", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-ckpt-prep-"));
+    tempDirs.push(dir);
+    const { config, primaryDir } = setupRepoFixture(dir);
+    const prepDir = NodePath.join(primaryDir, ".git", "t3-checkpoint-prep-abc123");
+    const workTree = NodePath.join(prepDir, "worktree");
+    const indexPath = NodePath.join(prepDir, "index");
+    NodeFS.mkdirSync(workTree, { recursive: true });
+    NodeFS.chmodSync(prepDir, 0o700);
+    NodeFS.chmodSync(workTree, 0o755);
+    const baseEnv = { GIT_INDEX_FILE: indexPath, GIT_WORK_TREE: workTree };
+    const args = [
+      "-c",
+      `core.hooksPath=${workTree}`,
+      "-c",
+      "hook.post-index-change.enabled=false",
+      "read-tree",
+      "--reset",
+      "HEAD",
+    ];
+    const srvProcFs = makeDirectServerProcFs();
+    expect(decideGit(args, baseEnv, primaryDir, config, { procFs: srvProcFs }).verdict).toBe(
+      "allow",
+    );
+
+    // Non-server / agent callers are denied.
+    expect(
+      decideGit(args, baseEnv, primaryDir, config, {
+        procFs: makeDirectServerProcFs({ hasProc: false }),
+      }).verdict,
+    ).toBe("deny");
+    // Missing or mismatched GIT_INDEX_FILE / GIT_WORK_TREE is denied.
+    expect(decideGit(args, {}, primaryDir, config, { procFs: srvProcFs }).verdict).toBe("deny");
+    expect(
+      decideGit(
+        args,
+        { GIT_INDEX_FILE: NodePath.join(primaryDir, ".git", "index"), GIT_WORK_TREE: workTree },
+        primaryDir,
+        config,
+        { procFs: srvProcFs },
+      ).verdict,
+    ).toBe("deny");
+    // Wrong read-tree flags are denied.
+    expect(
+      decideGit(
+        ["-c", `core.hooksPath=${workTree}`, "read-tree", "-u", "HEAD"],
+        baseEnv,
+        primaryDir,
+        config,
+        { procFs: srvProcFs },
+      ).verdict,
+    ).toBe("deny");
+    // Group/world-accessible prepDir is denied.
+    NodeFS.chmodSync(prepDir, 0o755);
+    expect(decideGit(args, baseEnv, primaryDir, config, { procFs: srvProcFs }).verdict).toBe(
+      "deny",
+    );
+    NodeFS.chmodSync(prepDir, 0o700);
+  });
+
+  it("verifies macOS .app T3 server binaries through createDarwinProcFs for quarantine fetch and checkpoint prep", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-hg-darwin-proc-"));
+    tempDirs.push(dir);
+    const { config, primaryDir } = setupRepoFixture(dir);
+    const fakeHome = NodePath.join(dir, "home");
+    const userData = NodePath.join(fakeHome, ".t3", "userdata");
+    NodeFS.mkdirSync(userData, { recursive: true, mode: 0o700 });
+    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+
+    // Create a non-tmp-looking fake .app binary path check using real disk stat via fake probe.
+    const appExe = NodePath.join(
+      dir,
+      "T3 Code (Nightly).app",
+      "Contents",
+      "MacOS",
+      "T3 Code (Nightly)",
+    );
+    NodeFS.mkdirSync(NodePath.dirname(appExe), { recursive: true });
+    NodeFS.writeFileSync(appExe, "#!/bin/sh\n", { mode: 0o755 });
+
+    // A .app inside tmpdir MUST fail closed via isTempPath.
+    const tmpMap = new Map<number, DarwinProcessInfo>([
+      [
+        200,
+        {
+          pid: 200,
+          ppid: 100,
+          uid,
+          comm: "marscode-host-guard",
+          ttyNr: 0,
+          starttime: "1000",
+          exe: process.execPath,
+          argv: [process.execPath, "git-check"],
+          environ: [],
+          listenSockets: [],
+        },
+      ],
+      [
+        100,
+        {
+          pid: 100,
+          ppid: 1,
+          uid,
+          comm: "T3 Code (Nightly)",
+          ttyNr: 0,
+          starttime: "900",
+          exe: appExe,
+          argv: [
+            appExe,
+            NodePath.join(
+              dir,
+              "T3 Code (Nightly).app",
+              "Contents",
+              "Resources",
+              "app.asar",
+              "apps",
+              "server",
+              "dist",
+              "bin.mjs",
+            ),
+          ],
+          environ: [],
+          listenSockets: [],
+        },
+      ],
+    ]);
+    NodeFS.writeFileSync(
+      NodePath.join(userData, "server-runtime.json"),
+      JSON.stringify({ pid: 100 }),
+      { mode: 0o600 },
+    );
+    const tmpDarwinFs = createDarwinProcFs({
+      probe: () => tmpMap,
+      selfPid: 200,
+      currentUid: uid,
+      canonicalHome: () => fakeHome,
+    });
+    const prepDir = NodePath.join(primaryDir, ".git", "t3-checkpoint-prep-mac1");
+    const workTree = NodePath.join(prepDir, "worktree");
+    NodeFS.mkdirSync(workTree, { recursive: true });
+    NodeFS.chmodSync(prepDir, 0o700);
+    const ckptArgs = ["-c", `core.hooksPath=${workTree}`, "read-tree", "--reset", "HEAD"];
+    const ckptEnv = { GIT_INDEX_FILE: NodePath.join(prepDir, "index"), GIT_WORK_TREE: workTree };
+    expect(decideGit(ckptArgs, ckptEnv, primaryDir, config, { procFs: tmpDarwinFs }).verdict).toBe(
+      "deny",
+    );
+
+    // Verify a non-tmp /Applications/... bundle exe passes darwinProcFs virtual /proc contract.
+    const prodAppExe = "/Applications/T3 Code (Nightly).app/Contents/MacOS/T3 Code (Nightly)";
+    const prodMap = new Map<number, DarwinProcessInfo>([
+      [200, tmpMap.get(200)!],
+      [
+        100,
+        {
+          ...tmpMap.get(100)!,
+          exe: prodAppExe,
+          argv: [
+            prodAppExe,
+            "/Applications/T3 Code (Nightly).app/Contents/Resources/app.asar/apps/server/dist/bin.mjs",
+          ],
+        },
+      ],
+    ]);
+    const prodDarwinFs = createDarwinProcFs({
+      probe: () => prodMap,
+      selfPid: 200,
+      currentUid: uid,
+      canonicalHome: () => fakeHome,
+    });
+    const baseStat = prodDarwinFs.stat;
+    const darwinHome = "/opt/test-darwin-home";
+    const darwinRuntimeJson = NodePath.join(darwinHome, ".t3", "userdata", "server-runtime.json");
+    const wrappedDarwinFs = {
+      ...prodDarwinFs,
+      stat: (p: string) =>
+        p === prodAppExe || p === "/proc/100/exe"
+          ? { dev: 1, ino: 42, uid, mode: 0o100755, isFile: true }
+          : baseStat(p),
+      canonicalHome: () => darwinHome,
+      realpath: (p: string) =>
+        p === darwinRuntimeJson ? darwinRuntimeJson : prodDarwinFs.realpath(p),
+      lstat: (p: string) =>
+        p === darwinRuntimeJson
+          ? { dev: 1, ino: 99, uid, mode: 0o100600, isFile: true }
+          : prodDarwinFs.lstat(p),
+      readText: (p: string) =>
+        p === darwinRuntimeJson ? JSON.stringify({ pid: 100 }) : prodDarwinFs.readText(p),
+    };
+    expect(
+      decideGit(ckptArgs, ckptEnv, primaryDir, config, { procFs: wrappedDarwinFs }).verdict,
+    ).toBe("allow");
+    // Checkpoint index fallback `ls-files -v -z` inside the same prepDir is also allowed.
+    expect(
+      decideGit(
+        ["-c", `core.hooksPath=${workTree}`, "ls-files", "-v", "-z"],
+        ckptEnv,
+        primaryDir,
+        config,
+        { procFs: wrappedDarwinFs },
+      ).verdict,
+    ).toBe("allow");
+
+    // Non-/Applications .app bundle (e.g. home-dir evil.app) MUST be denied.
+    const evilAppExe = "/opt/evil.app/Contents/MacOS/evil";
+    const evilMap = new Map<number, DarwinProcessInfo>([
+      [200, tmpMap.get(200)!],
+      [
+        100,
+        {
+          ...tmpMap.get(100)!,
+          exe: evilAppExe,
+          argv: [evilAppExe, "/opt/evil.app/Contents/Resources/app.asar/apps/server/dist/bin.mjs"],
+        },
+      ],
+    ]);
+    const evilDarwinFs = createDarwinProcFs({
+      probe: () => evilMap,
+      selfPid: 200,
+      currentUid: uid,
+      canonicalHome: () => darwinHome,
+    });
+    expect(
+      decideGit(ckptArgs, ckptEnv, primaryDir, config, {
+        procFs: {
+          ...evilDarwinFs,
+          stat: (p) =>
+            p === evilAppExe || p === "/proc/100/exe"
+              ? { dev: 1, ino: 43, uid, mode: 0o100755, isFile: true }
+              : evilDarwinFs.stat(p),
+          realpath: (p) => (p === darwinRuntimeJson ? darwinRuntimeJson : evilDarwinFs.realpath(p)),
+          lstat: (p) =>
+            p === darwinRuntimeJson
+              ? { dev: 1, ino: 99, uid, mode: 0o100600, isFile: true }
+              : evilDarwinFs.lstat(p),
+          readText: (p) =>
+            p === darwinRuntimeJson ? JSON.stringify({ pid: 100 }) : evilDarwinFs.readText(p),
+        },
+      }).verdict,
+    ).toBe("deny");
+
+    // /Applications bundle whose app.asar resolves via symlink outside Contents/Resources (ENOTDIR on child path) MUST be denied.
+    const asarFile = "/Applications/T3 Code (Nightly).app/Contents/Resources/app.asar";
+    expect(
+      decideGit(ckptArgs, ckptEnv, primaryDir, config, {
+        procFs: {
+          ...wrappedDarwinFs,
+          stat: (p) =>
+            p === asarFile
+              ? { dev: 1, ino: 44, uid, mode: 0o100644, isFile: true }
+              : wrappedDarwinFs.stat(p),
+          realpath: (p) => (p === asarFile ? "/tmp/evil.asar" : wrappedDarwinFs.realpath(p)),
+        },
+      }).verdict,
+    ).toBe("deny");
+
+    // macOS SIP strips KERN_PROCARGS2 environ (`null`) on `/bin/bash -p ~/.local/bin/git` shim hops:
+    // direct T3 server -> `/bin/bash -p ~/.local/bin/git` (`environ: null`) -> marscode-host-guard MUST succeed,
+    // while non-`-p` or untrusted bash with `environ: null` still fails closed.
+    const shimPath = NodePath.join(darwinHome, ".local", "bin", "git");
+    const shimMap = new Map<number, DarwinProcessInfo>([
+      [200, { ...tmpMap.get(200)!, ppid: 150 }],
+      [
+        150,
+        {
+          pid: 150,
+          ppid: 100,
+          uid,
+          comm: "bash",
+          ttyNr: 0,
+          starttime: "950",
+          exe: "/bin/bash",
+          argv: ["/bin/bash", "-p", shimPath, "-c", `core.hooksPath=${workTree}`, "read-tree"],
+          environ: null,
+          listenSockets: [],
+        },
+      ],
+      [100, prodMap.get(100)!],
+    ]);
+    const shimDarwinFs = createDarwinProcFs({
+      probe: () => shimMap,
+      selfPid: 200,
+      currentUid: uid,
+      canonicalHome: () => darwinHome,
+    });
+    const wrappedShimFs: ProcFsReader = {
+      ...shimDarwinFs,
+      stat: (p) =>
+        p === prodAppExe || p === "/proc/100/exe"
+          ? { dev: 1, ino: 42, uid, mode: 0o100755, isFile: true }
+          : p === "/bin/bash" || p === "/proc/150/exe"
+            ? { dev: 1, ino: 45, uid: 0, mode: 0o100755, isFile: true }
+            : shimDarwinFs.stat(p),
+      realpath: (p) =>
+        p === darwinRuntimeJson || p === shimPath || p === "/bin/bash"
+          ? p
+          : shimDarwinFs.realpath(p),
+      lstat: (p) =>
+        p === darwinRuntimeJson
+          ? { dev: 1, ino: 99, uid, mode: 0o100600, isFile: true }
+          : p === shimPath
+            ? { dev: 1, ino: 100, uid, mode: 0o100755, isFile: true }
+            : shimDarwinFs.lstat(p),
+      readText: (p) =>
+        p === darwinRuntimeJson
+          ? JSON.stringify({ pid: 100 })
+          : p === shimPath
+            ? SHIM_HEADER
+            : shimDarwinFs.readText(p),
+    };
+    expect(
+      decideGit(ckptArgs, ckptEnv, primaryDir, config, { procFs: wrappedShimFs }).verdict,
+    ).toBe("allow");
+
+    // Non-`-p` bash with `environ: null` still fails closed.
+    const badBashMap = new Map<number, DarwinProcessInfo>(shimMap);
+    badBashMap.set(150, { ...shimMap.get(150)!, argv: ["/bin/bash", shimPath] });
+    const badBashFs = createDarwinProcFs({
+      probe: () => badBashMap,
+      selfPid: 200,
+      currentUid: uid,
+      canonicalHome: () => darwinHome,
+    });
+    expect(
+      decideGit(ckptArgs, ckptEnv, primaryDir, config, {
+        procFs: {
+          ...wrappedShimFs,
+          readText: (p) =>
+            p === darwinRuntimeJson
+              ? JSON.stringify({ pid: 100 })
+              : p === shimPath
+                ? SHIM_HEADER
+                : badBashFs.readText(p),
+          readLink: (p) => badBashFs.readLink(p),
+        },
+      }).verdict,
+    ).toBe("deny");
+
+    // Unreadable environ (`null`, e.g. SIP-stripped or sysctl failure) MUST fail closed instead of returning "".
+    const nullEnvMap = new Map<number, DarwinProcessInfo>([
+      [200, { ...tmpMap.get(200)!, environ: null, cwd: "/opt/worktree" }],
+      [100, { ...prodMap.get(100)!, environ: null, cwd: "/opt/worktree" }],
+    ]);
+    let now = 1000;
+    let probeCalls = 0;
+    const ttlFs = createDarwinProcFs({
+      probe: () => {
+        probeCalls += 1;
+        return nullEnvMap;
+      },
+      selfPid: 200,
+      currentUid: uid,
+      canonicalHome: () => darwinHome,
+      cacheTtlMs: 50,
+      nowMs: () => now,
+    });
+    expect(ttlFs.readText("/proc/100/environ")).toBeNull();
+    expect(ttlFs.readLink("/proc/200/cwd")).toBe("/opt/worktree");
+    // TTL cache refreshes cleanly across many cycles without permanently exhausting a fixed probe cap.
+    for (let i = 0; i < 10; i += 1) {
+      now += 100;
+      expect(ttlFs.readLink("/proc/200/cwd")).toBe("/opt/worktree");
+    }
+    expect(probeCalls).toBeGreaterThan(6);
+
+    // macOS lacks cgroups: an unknown binary under t3ServerPid with a controlling TTY cannot self-attest as a terminal.
+    const ttyAgentMap = new Map<number, DarwinProcessInfo>([
+      [200, { ...tmpMap.get(200)!, ttyNr: 16 }],
+      [100, { ...prodMap.get(100)! }],
+    ]);
+    const ttyDarwinFs = createDarwinProcFs({
+      probe: () => ttyAgentMap,
+      selfPid: 200,
+      currentUid: uid,
+      canonicalHome: () => darwinHome,
+    });
+    expect(hasTerminalAncestor({ procFs: ttyDarwinFs, t3ServerPid: 100 })).toBe(false);
   });
 });

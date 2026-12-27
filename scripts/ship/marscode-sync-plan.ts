@@ -14,6 +14,11 @@ import {
   type CiHostsSyncPlan,
 } from "./marscode-sync-ci-hosts.ts";
 import {
+  parseMacCliHostsState,
+  planMacCliHostsSync,
+  type MacCliHostsSyncPlan,
+} from "./marscode-sync-mac-cli.ts";
+import {
   parseFleetState,
   planFleetSync,
   type FleetArtifactRecord,
@@ -46,6 +51,8 @@ export interface SyncState {
   readonly fleetHosts?: Readonly<Record<string, FleetHostSyncRecord>> | undefined;
   /** Per-CI-host last synced MarsCode payload commit SHA. */
   readonly ciHosts?: Readonly<Record<string, string>> | undefined;
+  /** Per-macOS-host last synced MarsCode CLI & host-guards commit SHA. */
+  readonly macCliHosts?: Readonly<Record<string, string>> | undefined;
 }
 
 export function emptySyncState(): SyncState {
@@ -78,6 +85,7 @@ export function parseSyncState(raw: string): SyncState {
       ...parseFleetState(parsed),
       ...parseMobileAndroidState(parsed),
       ...parseCiHostsState(parsed),
+      ...parseMacCliHostsState(parsed),
     };
   } catch {
     return emptySyncState();
@@ -168,6 +176,7 @@ export interface SyncPlan {
   readonly mobileAndroid?: TargetDecision | undefined;
   readonly fleet: FleetSyncPlan;
   readonly ciHosts: CiHostsSyncPlan;
+  readonly macCliHosts: MacCliHostsSyncPlan;
   readonly needsWorktreeUpdate: boolean;
   readonly needsInstall: boolean;
 }
@@ -269,6 +278,15 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     force: input.force,
     getChanged,
   });
+  const macCliHosts = planMacCliHostsSync({
+    state: input.state,
+    fleetHosts: input.fleetHosts ?? [],
+    only: onlySet,
+    skipCiHosts: input.skipCiHosts === true,
+    skipFleet: input.skipFleet === true,
+    force: input.force,
+    getChanged,
+  });
 
   const mobileAndroid = planMobileAndroidSync({
     headSha: input.headSha,
@@ -321,6 +339,7 @@ export function planSync(input: PlanSyncInput): SyncPlan {
     ...(mobileAndroid ? { mobileAndroid } : {}),
     fleet,
     ciHosts,
+    macCliHosts,
     needsWorktreeUpdate,
     needsInstall,
   };

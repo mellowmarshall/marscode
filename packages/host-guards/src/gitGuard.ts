@@ -12,6 +12,17 @@ import {
   splitGitGlobals,
   splitSimpleAliasArgs,
 } from "./gitArgParse.ts";
+import {
+  BRANCH_READ_FLAGS,
+  BUILTINS,
+  BUNDLE_READ_SUBS,
+  COMMIT_CREATING_SUBS,
+  CONFIG_OVERRIDE_ENV,
+  READ_ONLY_NO_HOOK_SUBS,
+  REMOTE_READ_SUBS,
+  SKIP_CI_SUBS,
+  STASH_READS,
+} from "./gitCommandSets.ts";
 import { isSafeDeleteOnlyLeasePush } from "./gitDeleteLease.ts";
 import { isCiSlotHookOverrideAllowed, isSafeScratchGitIndexFile } from "./ciSlotGitOps.ts";
 import { checkGitConfigWrite } from "./gitConfigGuard.ts";
@@ -21,81 +32,6 @@ import { ALLOW_VERDICT, decidePush, type GuardVerdict } from "./pushGuard.ts";
 import { formatMergeRefusal, inspectRepo, isUrlInScope, runHardenedGit } from "./repoScope.ts";
 import { isDirectShipQueueDeployHookOverrideAllowed } from "./shipQueueSubmitTrust.ts";
 import { isT3ServerHookOverrideAllowed, isT3ServerWorktreeBranchOp } from "./t3ServerGitOps.ts";
-
-const SKIP_CI_SUBS = new Set(["commit", "push", "merge"]);
-const STASH_READS = new Set(["list", "show", "create"]);
-const BUNDLE_READ_SUBS = new Set(["create", "verify", "list-heads"]);
-const COMMIT_CREATING_SUBS = new Set([
-  "commit",
-  "merge",
-  "pull",
-  "rebase",
-  "cherry-pick",
-  "revert",
-  "am",
-]);
-const READ_ONLY_NO_HOOK_SUBS = new Set([
-  "annotate",
-  "archive",
-  "blame",
-  "cat-file",
-  "check-attr",
-  "check-ignore",
-  "check-ref-format",
-  "cherry",
-  "count-objects",
-  "describe",
-  "diff",
-  "diff-files",
-  "diff-index",
-  "diff-tree",
-  "for-each-ref",
-  "format-patch",
-  "fsck",
-  "grep",
-  "hash-object",
-  "help",
-  "log",
-  "ls-files",
-  "ls-remote",
-  "ls-tree",
-  "merge-base",
-  "merge-tree",
-  "name-rev",
-  "patch-id",
-  "range-diff",
-  "read-tree",
-  "reflog",
-  "rev-list",
-  "rev-parse",
-  "shortlog",
-  "show",
-  "show-branch",
-  "show-ref",
-  "status",
-  "symbolic-ref",
-  "var",
-  "verify-commit",
-  "verify-tag",
-  "version",
-  "whatchanged",
-]);
-const REMOTE_READ_SUBS = new Set(["get-url", "show", "-v", "--verbose"]);
-const BRANCH_READ_FLAGS = new Set([
-  "-a",
-  "--all",
-  "-r",
-  "--remotes",
-  "-l",
-  "--list",
-  "--show-current",
-  "-v",
-  "-vv",
-  "--merged",
-  "--no-merged",
-  "--contains",
-  "--no-contains",
-]);
 
 function isReadOnlyBranchList(sub: ReadonlyArray<string>): boolean {
   return sub
@@ -111,61 +47,6 @@ function isReadOnlyBranchList(sub: ReadonlyArray<string>): boolean {
         a.startsWith("--format="),
     );
 }
-const CONFIG_OVERRIDE_ENV = new Set([
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_COUNT",
-  "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_SYSTEM",
-  "GIT_CONFIG_NOSYSTEM",
-]);
-const BUILTINS = new Set([
-  "add",
-  "am",
-  "apply",
-  "blame",
-  "branch",
-  "bundle",
-  "cat-file",
-  "checkout",
-  "cherry-pick",
-  "clean",
-  "clone",
-  "commit",
-  "config",
-  "describe",
-  "diff",
-  "fetch",
-  "for-each-ref",
-  "grep",
-  "init",
-  "log",
-  "ls-files",
-  "ls-remote",
-  "ls-tree",
-  "merge",
-  "merge-base",
-  "mv",
-  "pull",
-  "push",
-  "rebase",
-  "reflog",
-  "remote",
-  "reset",
-  "restore",
-  "rev-list",
-  "rev-parse",
-  "revert",
-  "rm",
-  "send-pack",
-  "show",
-  "show-ref",
-  "stash",
-  "status",
-  "switch",
-  "symbolic-ref",
-  "tag",
-  "worktree",
-]);
 
 function buildHooksCheckEnv(env: NodeJS.ProcessEnv, clean: boolean): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: "0" };

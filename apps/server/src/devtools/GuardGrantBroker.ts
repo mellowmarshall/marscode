@@ -195,7 +195,9 @@ export class GuardGrantBroker {
   start(platform: NodeJS.Platform = "linux"): Promise<void> {
     this.platform = platform;
     if (this.closed || platform === "win32") return Promise.resolve();
-    if (platform !== "linux" && !this.hasCustomResolver) return Promise.resolve();
+    if (platform !== "linux" && platform !== "darwin" && !this.hasCustomResolver) {
+      return Promise.resolve();
+    }
     if (this.server) return Promise.resolve();
     if (this.startPromise) return this.startPromise;
     const gen = ++this.listenGeneration;

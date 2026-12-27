@@ -32,6 +32,21 @@ export interface SubcommandIo {
   readonly cwd: string;
 }
 
+const HOSTS_VALUE_FLAGS = new Set(["--reason", "--repo", "--source", "--ref"]);
+
+function hasStandaloneHelpFlag(args: ReadonlyArray<string>): boolean {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--") return false;
+    if (HOSTS_VALUE_FLAGS.has(arg)) {
+      i += 1;
+      continue;
+    }
+    if (arg === "--help" || arg === "-h") return true;
+  }
+  return false;
+}
+
 export async function runHostsSubcommand(
   root: string,
   args: ReadonlyArray<string>,
@@ -43,7 +58,7 @@ export async function runHostsSubcommand(
   const usage =
     "ship-queue hosts <check [--json] [--drift] [HOST] | drift [--json] [--reconcile] [--force] [--repo REPO] [--source DIR] [--ref REF] | off NAME [--reason TEXT] | on NAME | provision HOST | sync <HOST|--all> [--source DIR] [--ref REF] [--reconcile-tools|--reconcile-marscode|--exceptions-only]>\n";
 
-  if (!action || action === "--help" || action === "-h") {
+  if (!action || action === "--help" || action === "-h" || hasStandaloneHelpFlag(rest)) {
     io.stdout(usage);
     return 0;
   }

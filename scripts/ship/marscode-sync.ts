@@ -14,7 +14,11 @@ import {
   listChangedFilesBetween,
   resolveHeadSha,
 } from "./marscode-sync-host-git.ts";
-import { installNodeClis, stageShipQueueVersion } from "./marscode-sync-cli-install.ts";
+import {
+  installGuardScriptBundle,
+  installNodeClis,
+  stageShipQueueVersion,
+} from "./marscode-sync-cli-install.ts";
 import {
   acquireSyncLock,
   ensureWarmWorktree,
@@ -26,6 +30,7 @@ import {
 } from "./marscode-sync-install.ts";
 import { syncInstalledDesignScan } from "./marscode-sync-design-scan.ts";
 import { loadCiHostsForSync, runCiHostsSync } from "./marscode-sync-ci-hosts.ts";
+import { runMacCliHostsSync } from "./marscode-sync-mac-cli.ts";
 import { isExistingManagedBinary, parityFingerprint } from "./marscode-sync-parity.ts";
 import { buildDesktopArtifactEnv, prependPathDirs } from "./marscode-sync-desktop-env.ts";
 import { APP_IMAGE_TARGET_ID, SYNC_BINARY_TARGETS } from "./marscode-sync-catalog.ts";
@@ -176,6 +181,7 @@ export function runSync(options: SyncCliOptions): void {
       !plan.needsWorktreeUpdate &&
       !plan.fleet.anyHostToSync &&
       !plan.ciHosts.anyHostToSync &&
+      !plan.macCliHosts.anyHostToSync &&
       !canBootstrapFromFeed
     ) {
       const skipDetail =
@@ -199,6 +205,7 @@ export function runSync(options: SyncCliOptions): void {
     let nextMobileAndroid = state.mobileAndroid;
     const nextFleetHosts: Record<string, FleetHostSyncRecord> = { ...state.fleetHosts };
     const nextCiHosts: Record<string, string> = { ...state.ciHosts };
+    const nextMacCliHosts: Record<string, string> = { ...state.macCliHosts };
     const persist = (): void => {
       saveSyncState(statePath, {
         version: 1,
@@ -210,6 +217,7 @@ export function runSync(options: SyncCliOptions): void {
         ...(nextMobileAndroid ? { mobileAndroid: nextMobileAndroid } : {}),
         ...(Object.keys(nextFleetHosts).length > 0 ? { fleetHosts: nextFleetHosts } : {}),
         ...(Object.keys(nextCiHosts).length > 0 ? { ciHosts: nextCiHosts } : {}),
+        ...(Object.keys(nextMacCliHosts).length > 0 ? { macCliHosts: nextMacCliHosts } : {}),
       });
     };
 
@@ -280,47 +288,28 @@ export function runSync(options: SyncCliOptions): void {
 
     const guardItem = plan.binaries.find((b) => b.target.kind === "guard-protocol")!;
     if (guardItem.decision.action === "build") {
-      const guardInstaller = NodePath.join(
-        syncWorktree,
-        "packages/guard-protocol/scripts/install-guards.sh",
-      );
-      const releaseGuardLock = acquireSyncLock(NodePath.join(options.libDir, ".install.lock"));
-      try {
-        runChecked(
-          "bash",
-          [guardInstaller, "--bin-dir", options.binDir, "--lib-dir", options.guardLibDir],
-          { cwd: syncWorktree, env: toolEnv, inheritStdio: true },
-        );
-      } finally {
-        releaseGuardLock();
-      }
+      installGuardScriptBundle({
+        worktree: syncWorktree,
+        installerRel: "packages/guard-protocol/scripts/install-guards.sh",
+        installerArgs: ["--bin-dir", options.binDir, "--lib-dir", options.guardLibDir],
+        libDir: options.libDir,
+        env: toolEnv,
+      });
       nextTargets[guardItem.target.id] = headSha;
       persist();
     }
 
     const hostGuardItem = plan.binaries.find((b) => b.target.kind === "host-guards")!;
     if (hostGuardItem.decision.action === "build") {
-      if (!options.skipBuild) {
-        runChecked("vp", ["run", "--filter", "@t3tools/host-guards", "build"], {
-          cwd: syncWorktree,
-          env: toolEnv,
-          inheritStdio: true,
-        });
-      }
-      const hostGuardInstaller = NodePath.join(
-        syncWorktree,
-        "packages/host-guards/scripts/install.sh",
-      );
-      const releaseHostGuardLock = acquireSyncLock(NodePath.join(options.libDir, ".install.lock"));
-      try {
-        runChecked("bash", [hostGuardInstaller, "--no-hooks", "--prefix", options.prefix], {
-          cwd: syncWorktree,
-          env: toolEnv,
-          inheritStdio: true,
-        });
-      } finally {
-        releaseHostGuardLock();
-      }
+      installGuardScriptBundle({
+        worktree: syncWorktree,
+        installerRel: "packages/host-guards/scripts/install.sh",
+        installerArgs: ["--no-hooks", "--prefix", options.prefix],
+        libDir: options.libDir,
+        env: toolEnv,
+        buildFilter: "@t3tools/host-guards",
+        skipBuild: options.skipBuild,
+      });
       nextTargets[hostGuardItem.target.id] = headSha;
       persist();
     }
@@ -348,6 +337,21 @@ export function runSync(options: SyncCliOptions): void {
           },
         });
       }
+    }
+
+    if (plan.macCliHosts.anyHostToSync) {
+      runMacCliHostsSync({
+        planned: plan.macCliHosts.hosts,
+        primary: options.primary,
+        headSha,
+        env: toolEnv,
+        log,
+        warn: logErr,
+        onHostSynced: (hostName, sha) => {
+          nextMacCliHosts[hostName] = sha;
+          persist();
+        },
+      });
     }
 
     const desktopTmpDir = NodePath.join(options.dataRoot, ".tmp");
@@ -454,6 +458,7 @@ export function runSync(options: SyncCliOptions): void {
       nextMobileAndroid,
       nextFleetHosts,
       nextCiHosts,
+      nextMacCliHosts,
     });
     nextUpdateFeed = watermarkResult.nextUpdateFeed;
     nextMobileAndroid = watermarkResult.nextMobileAndroid;

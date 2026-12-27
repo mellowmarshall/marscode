@@ -173,3 +173,32 @@ export function stageShipQueueVersion(
   );
   runCmd(shipQueueBin, ["version", "prune"], { cwd: opts.libDir, env, inheritStdio: true });
 }
+
+export function installGuardScriptBundle(input: {
+  readonly worktree: string;
+  readonly installerRel: string;
+  readonly installerArgs: ReadonlyArray<string>;
+  readonly libDir: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly buildFilter?: string | undefined;
+  readonly skipBuild?: boolean | undefined;
+}): void {
+  if (input.buildFilter && !input.skipBuild) {
+    runChecked("vp", ["run", "--filter", input.buildFilter, "build"], {
+      cwd: input.worktree,
+      env: input.env,
+      inheritStdio: true,
+    });
+  }
+  const installer = NodePath.join(input.worktree, input.installerRel);
+  const releaseLock = acquireSyncLock(NodePath.join(input.libDir, ".install.lock"));
+  try {
+    runChecked("bash", [installer, ...input.installerArgs], {
+      cwd: input.worktree,
+      env: input.env,
+      inheritStdio: true,
+    });
+  } finally {
+    releaseLock();
+  }
+}

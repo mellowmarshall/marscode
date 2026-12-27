@@ -1966,4 +1966,69 @@ describe("PeerLink ship-queue forwarding", () => {
       expect(verifyCall?.some((arg) => arg.toLowerCase().includes("hookspath"))).toBe(false);
     }),
   );
+
+  it.effect(
+    "surfaces non-prerequisite git bundle verify failures directly without retrying fetch",
+    () =>
+      Effect.gen(function* () {
+        const fx = makeControllerAndSpokeGit();
+        const bundlePath = NodePath.join(fx.tmp, "guard-refusal.bundle");
+        runGit(fx.spokeWorktree, [
+          "bundle",
+          "create",
+          bundlePath,
+          "^origin/main",
+          "refs/heads/feat/peer-ship",
+        ]);
+        const seenGitArgs: string[][] = [];
+        const receiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot: fx.controllerQueue,
+          makeDeps: (root) => {
+            const base = defaultDeps(root);
+            return {
+              ...base,
+              clock: { now: () => "2026-12-24T12:00:00.000Z" },
+              run: async (req) => {
+                if (req.command === "git") seenGitArgs.push([...req.args]);
+                if (req.command === "git" && req.args[0] === "bundle" && req.args[1] === "verify") {
+                  return {
+                    exitCode: 1,
+                    stdout: "",
+                    stderr:
+                      "host git guard: refusing a git bundle whose hooks directory is overridden\n",
+                  };
+                }
+                return base.run(req);
+              },
+            };
+          },
+          startWorker: () => "worker=mock",
+          runDeploy: async () => 0,
+          waitForChange: () => () => Promise.resolve(),
+        });
+        const res = yield* Effect.promise(() =>
+          receiver.submit(
+            {
+              repo: "owner/my_app",
+              branch: "feat/peer-ship",
+              baseBranch: "main",
+              headSha: fx.headSha,
+              title: "Bundle guard refusal surfacing",
+              body: "Closes #1041\n",
+              review: { source: "file", log: "OK\n" },
+              originEnvironmentId: "env-spoke",
+              noStart: true,
+              skipPreflight: true,
+              bundleBase64: NodeFS.readFileSync(bundlePath).toString("base64"),
+            },
+            "Spoke",
+          ),
+        );
+        expect(res.exitCode).toBe(1);
+        expect(res.stderr).toContain("could not verify git bundle for feat/peer-ship");
+        expect(res.stderr).toContain("host git guard");
+        expect(res.stderr).not.toContain("missing prerequisite commits");
+        expect(seenGitArgs.some((a) => a.includes("fetch") && a.includes("origin"))).toBe(false);
+      }),
+  );
 });

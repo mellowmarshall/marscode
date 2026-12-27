@@ -1,6 +1,7 @@
 import { APP_IMAGE_TARGET_ID } from "./marscode-sync-catalog.ts";
 import { formatCiHostsDryRunLines } from "./marscode-sync-ci-hosts.ts";
 import { formatFleetDryRunLines } from "./marscode-sync-fleet.ts";
+import { formatMacCliHostsDryRunLines } from "./marscode-sync-mac-cli.ts";
 import type {
   FleetHostSyncRecord,
   UpdateFeedConfig,
@@ -50,6 +51,7 @@ export function logDryRunPlan(input: {
   }
   for (const line of formatFleetDryRunLines(input.plan.fleet.hosts)) input.log(line);
   for (const line of formatCiHostsDryRunLines(input.plan.ciHosts.hosts)) input.log(line);
+  for (const line of formatMacCliHostsDryRunLines(input.plan.macCliHosts.hosts)) input.log(line);
 }
 
 export function advanceUnchangedWatermarks(input: {
@@ -60,6 +62,7 @@ export function advanceUnchangedWatermarks(input: {
   readonly nextMobileAndroid: MobileAndroidRecord | undefined;
   readonly nextFleetHosts: Record<string, FleetHostSyncRecord>;
   readonly nextCiHosts: Record<string, string>;
+  readonly nextMacCliHosts?: Record<string, string> | undefined;
 }): {
   readonly advanced: boolean;
   readonly nextUpdateFeed: UpdateFeedRecord | undefined;
@@ -107,6 +110,14 @@ export function advanceUnchangedWatermarks(input: {
     if (entry.decision.action === "skip" && entry.decision.reason === "unchanged") {
       input.nextCiHosts[entry.host.name] = input.headSha;
       advanced = true;
+    }
+  }
+  if (input.nextMacCliHosts) {
+    for (const entry of input.plan.macCliHosts.hosts) {
+      if (entry.decision.action === "skip" && entry.decision.reason === "unchanged") {
+        input.nextMacCliHosts[entry.host.name] = input.headSha;
+        advanced = true;
+      }
     }
   }
   return { advanced, nextUpdateFeed, nextMobileAndroid };
