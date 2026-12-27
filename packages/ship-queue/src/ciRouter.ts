@@ -305,6 +305,14 @@ export function qualifyCiHosts(input: {
   let archMiss = false;
 
   const allowedArches = new Set((input.requiredArch ?? []).map(normalizeArch));
+  const checkArch = (hostName: string, probe: Readonly<Record<string, string>>): boolean => {
+    if (allowedArches.size === 0) return true;
+    const arch = normalizeArch(probe.__arch ?? "");
+    if (arch && allowedArches.has(arch)) return true;
+    missingTokens += ` host=${hostName} arch=${arch || "unknown"}`;
+    archMiss = true;
+    return false;
+  };
 
   for (const host of candidates) {
     if (!input.ignoreOffState && isHostUnavailable(input.queueRoot, host.name)) {
@@ -316,14 +324,7 @@ export function qualifyCiHosts(input: {
       missingTokens += ` host=${host.name} tool=unprobed`;
       continue;
     }
-    if (allowedArches.size > 0) {
-      const arch = normalizeArch(probe.__arch ?? "");
-      if (!arch || !allowedArches.has(arch)) {
-        missingTokens += ` host=${host.name} arch=${arch || "unknown"}`;
-        archMiss = true;
-        continue;
-      }
-    }
+    if (!checkArch(host.name, probe)) continue;
     const lacks = computeHostLacks(input.manifest, probe, "base", input.requiredTools);
     if (lacks.length > 0) {
       lacksByHost[host.name] = lacks;
@@ -339,23 +340,23 @@ export function qualifyCiHosts(input: {
     return { qualified, localOk, offCandidates: [], allOff: false, reason: "", lacksByHost };
   }
 
-  // Check whether any off host could satisfy the job based on its last cached probe.
+  // Check whether any off or maintenance host could satisfy the job (maintenance hosts wait
+  // without failing on pre-upgrade tool versions while their arch fits or is not yet probed).
   const fitOff: string[] = [];
   for (const host of offHosts) {
+    const maintOnly = !isHostOff(input.queueRoot, host.name);
     const cachedProbe =
       input.probesByHost[host.name] ??
       readProbeFile(NodePath.join(input.queueRoot, "hosts", `${host.name}.probe`));
     if (!cachedProbe) {
-      missingTokens += ` host=${host.name} tool=unprobed`;
+      if (maintOnly) fitOff.push(host.name);
+      else missingTokens += ` host=${host.name} tool=unprobed`;
       continue;
     }
-    if (allowedArches.size > 0) {
-      const arch = normalizeArch(cachedProbe.__arch ?? "");
-      if (!arch || !allowedArches.has(arch)) {
-        missingTokens += ` host=${host.name} arch=${arch || "unknown"}`;
-        archMiss = true;
-        continue;
-      }
+    if (!checkArch(host.name, cachedProbe)) continue;
+    if (maintOnly) {
+      fitOff.push(host.name);
+      continue;
     }
     const lacks = computeHostLacks(input.manifest, cachedProbe, "base", input.requiredTools);
     if (lacks.length > 0) {

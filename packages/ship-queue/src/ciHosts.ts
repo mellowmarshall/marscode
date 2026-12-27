@@ -414,6 +414,15 @@ export function loadCiHostsManifest(
     homeDir: options.homeDir,
   });
   const filePath = options.overridePath?.trim() || resolveCiHostsPath(options);
+  if (resolvedCatalog.error) {
+    return {
+      ok: false,
+      path: filePath,
+      catalogMtimeMs: 0,
+      errors: [resolvedCatalog.error],
+      warnings: [],
+    };
+  }
   if (!filePath) {
     return {
       ok: false,

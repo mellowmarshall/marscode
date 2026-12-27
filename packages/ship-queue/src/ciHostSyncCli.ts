@@ -50,13 +50,15 @@ export async function runHostsSyncSubcommand(input: {
     io.stderr(usage);
     return 64;
   }
-  const marscodeRoot =
-    (srcIdx >= 0 ? rest[srcIdx + 1] : undefined) || io.env.MARSCODE_ROOT?.trim() || io.cwd;
-  const sourceRef = (refIdx >= 0 ? rest[refIdx + 1] : undefined) || "HEAD";
+  const explicitSource =
+    (srcIdx >= 0 ? rest[srcIdx + 1] : undefined) || io.env.MARSCODE_ROOT?.trim();
+  const explicitRef = refIdx >= 0 ? rest[refIdx + 1] : undefined;
+  const marscodeRoot = explicitSource || io.cwd;
+  const sourceRef = explicitRef || "HEAD";
   const loaded = loadCiHostsManifest({
     overridePath: manifestPath,
-    marscodeRoot,
-    sourceRef,
+    ...(!exceptionsOnly && explicitSource ? { marscodeRoot: explicitSource } : {}),
+    ...(!exceptionsOnly && explicitRef ? { sourceRef: explicitRef } : {}),
     homeDir: hostDeps?.homeDir,
   });
   if (!loaded.ok || !loaded.manifest) {
@@ -115,6 +117,7 @@ export async function runHostsSyncSubcommand(input: {
         hostName: host.name,
         isLocal: host.ssh === null,
         waitForIdleMs,
+        nowMs: hostDeps?.nowMs,
         onWaiting: (ids) =>
           io.stdout(`waiting for active CI job(s) on ${host.name}: ${ids.join(",")}\n`),
       },

@@ -9,6 +9,7 @@ import type { PinKeySet, PinSpecEntry } from "./pins.ts";
 import { verifyGpgSignature } from "./pinsGpg.ts";
 
 const FETCH_TIMEOUT_MS = 60_000;
+const ASSET_FETCH_TIMEOUT_MS = 300_000;
 const FETCH_MAX_BYTES = 8 * 1024 * 1024;
 const ASSET_MAX_BYTES = 512 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
@@ -77,6 +78,7 @@ function resolveGitHubToken(env: Readonly<Record<string, string | undefined>>): 
 async function openHttpsResponse(
   url: string,
   env: Readonly<Record<string, string | undefined>>,
+  timeoutMs: number = FETCH_TIMEOUT_MS,
 ): Promise<Response> {
   const mirror = resolveSandboxMirror(env);
   let current = rewriteMirrorUrl(url, mirror);
@@ -92,16 +94,19 @@ async function openHttpsResponse(
       method: "GET",
       headers,
       redirect: "manual",
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (resp.status >= 300 && resp.status < 400) {
       await resp.body?.cancel().catch(() => undefined);
       const loc = resp.headers.get("location");
       if (!loc) throw new Error(`${url}: HTTP ${resp.status} without Location`);
-      const next = new URL(loc, current).toString();
-      const allowed =
-        next.startsWith("https://") || (mirror !== null && next.startsWith(`${mirror}/`));
-      if (!allowed) {
+      let next = new URL(loc, current).toString();
+      if (mirror !== null) {
+        if (next.startsWith("https://")) next = rewriteMirrorUrl(next, mirror);
+        if (!next.startsWith(`${mirror}/`)) {
+          throw new Error(`${url} redirects outside sandbox mirror to ${next}`);
+        }
+      } else if (!next.startsWith("https://")) {
         throw new Error(`${url} redirects to ${next}, not HTTPS`);
       }
       current = next;
@@ -142,7 +147,7 @@ async function defaultHashDownload(
   env: Readonly<Record<string, string | undefined>>,
   destPath?: string,
 ): Promise<string> {
-  const resp = await openHttpsResponse(url, env);
+  const resp = await openHttpsResponse(url, env, ASSET_FETCH_TIMEOUT_MS);
   const hash = NodeCrypto.createHash("sha256");
   const fd = destPath ? NodeFS.openSync(destPath, "w", 0o600) : -1;
   try {

@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import type { CiHostsManifest } from "./ciHosts.ts";
 import { runHostsSyncSubcommand } from "./ciHostSyncCli.ts";
+import { manifestCiPlacer } from "./ciPlacement.ts";
 import { isParkedJobReady, routeCiJob } from "./ciRouter.ts";
+import { parseShipDeclaration } from "./declaration.ts";
 import {
   claimCiLeaseUnlessMaintenance,
   hostMaintenanceLockPath,
@@ -383,7 +385,11 @@ describe("hostMaintenanceLock", () => {
     ]) {
       const full = NodePath.join(repo, rel);
       NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
-      NodeFS.writeFileSync(full, "{}\n", "utf8");
+      const content =
+        rel === "infra/ci-host/ci-hosts.json"
+          ? `${JSON.stringify({ schema: 1, toolchain: manifest.toolchain })}\n`
+          : "{}\n";
+      NodeFS.writeFileSync(full, content, "utf8");
     }
     git(["add", "."]);
     git(["commit", "-q", "-m", "init"]);
@@ -445,5 +451,96 @@ describe("hostMaintenanceLock", () => {
     expect(remoteTouched).toBe(false);
     expect(out.join("")).toContain("synced local-box:");
     expect(err.join("")).toContain("worker-a: skipped (busy");
+  });
+
+  it("waits instead of hard-failing or live-probing during rolling toolchain upgrades under maintenance, and avoids cooling down approved root grants on busy hosts", async () => {
+    const work = mkTemp("sq-maint-rolling-");
+    const queueRoot = NodePath.join(work, "queue");
+    const manifestPath = NodePath.join(work, "ci-hosts.json");
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        {
+          name: "worker-a",
+          priority: 1,
+          ssh: "worker-a-ssh",
+          role: "ci",
+          data_root: "/srv/ci",
+          sudo: true,
+        },
+      ],
+      toolchain: {
+        uv: { version: ">=0.14.0", base: true, probe: "uv --version", install: "install-uv" },
+        docker: {
+          version: ">=29.0",
+          base: true,
+          probe: "docker --version",
+          install: null,
+          root: { linux: "/usr/bin/apt-get install -y docker-ce" },
+        },
+      },
+    };
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest), "utf8");
+    // Pre-upgrade cached probe still shows old uv 0.13.9 (below new catalog floor 0.14.0).
+    writeProbeFile(NodePath.join(queueRoot, "hosts", "worker-a.probe"), {
+      __os: "linux",
+      __arch: "x86_64",
+      __home: "/srv/ci",
+      __prefix_drift: "ok",
+      uv: "0.13.9",
+      docker: "28.0.0",
+    });
+
+    const self = { pid: process.pid, startTicks: null };
+    const lockPath = hostMaintenanceLockPath(queueRoot, "worker-a");
+    expect(claimLock(lockPath, self, () => true)).toBe(true);
+    try {
+      let liveProbeAttempted = false;
+      const placer = manifestCiPlacer({
+        queueRoot,
+        manifestPath,
+        deps: {
+          runRemote: async () => {
+            liveProbeAttempted = true;
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        },
+      });
+      const decl = parseShipDeclaration(
+        "ship_repo=demo\nship_gh_repo=acme/demo\nship_ci=true\nship_ci_tool=uv@=0.14.0\n",
+      );
+      const placed = await placer({ jobId: "1", decl, activeLeases: [] });
+      expect(liveProbeAttempted).toBe(false);
+      expect(placed).toEqual({ kind: "wait", reason: "ci_hosts_maintenance hosts=worker-a" });
+    } finally {
+      releaseLock(lockPath, self);
+    }
+
+    // Approved root grant whose host becomes busy mid-approval must NOT persist root cooldown.
+    let approvalCalled = false;
+    const rec = await reconcileToolDrift({
+      queueRoot,
+      manifestPath,
+      marscodeRoot: null,
+      freshProbe: true,
+      deps: {
+        runRemote: async () => ({
+          exitCode: 0,
+          stdout:
+            "__os\tlinux\n__arch\tx86_64\n__home\t/srv/ci\n__prefix_drift\tok\nuv\t0.14.0\ndocker\t28.0.0\n",
+          stderr: "",
+        }),
+      },
+      requestRootApproval: async () => {
+        approvalCalled = true;
+        // Simulate a CI job claiming worker-a while the owner was approving the root prompt.
+        makeOpenJob(queueRoot, "worker-a");
+        return { approved: true };
+      },
+    });
+    expect(approvalCalled).toBe(true);
+    expect(rec.skippedInFlight).toEqual(["worker-a"]);
+    const saved = readToolDriftReconcileState(queueRoot);
+    expect(saved.hosts["worker-a"]?.lastRootRequestAtMs).toBeUndefined();
   });
 });

@@ -427,6 +427,21 @@ describe("pinsRefresh and runDepPatchExport pin integration", () => {
     });
     expect(rc).toBe(0);
     expect(cliOut.join("")).toContain("no pins changed");
+
+    // Unknown pin name and unsafe --base ref fail closed with non-zero exit code.
+    const errOut: string[] = [];
+    expect(
+      await runPinsSubcommand(["refresh", "nonexistent-pin", "--root", repo], {
+        stdout: () => {},
+        stderr: (t) => errOut.push(t),
+        env: mirrorEnv,
+        cwd: repo,
+      }),
+    ).toBe(1);
+    expect(errOut.join("")).toContain("unknown pin(s): nonexistent-pin");
+    await expect(refreshChangedPins({ root: repo, base: "../bad" })).rejects.toThrow(
+      /invalid base git ref/,
+    );
   });
 
   it("fails closed on non-monthEnd date, tampered GPG list, unpinned GPG signer, and mismatched asset signature without modifying disk", async () => {

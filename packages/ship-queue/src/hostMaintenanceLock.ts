@@ -173,34 +173,49 @@ function touchOwnedLock(lockPath: string, self: ProcessIdentity): void {
   }
 }
 
-/** Moves an expired lock aside atomically, restoring it if another caller swapped in a fresh lock. */
-function reapExpiredLock(lockPath: string, nowMs: number, maxAgeMs: number): boolean {
-  let beforeRaw: string;
+/**
+ * Moves an expired lock aside under a serialized `.reap` lock, re-checking freshness and content
+ * after rename so a freshly heartbeated or newly acquired live lock is never unlinked.
+ */
+function reapExpiredLock(
+  lockPath: string,
+  self: ProcessIdentity,
+  isAlive: IsAlive,
+  nowMs: number,
+  maxAgeMs: number,
+): boolean {
+  const reapGuard = `${lockPath}.reap`;
+  if (!claimLock(reapGuard, self, isAlive)) return false;
   try {
-    if (isLockFresh(lockPath, nowMs, maxAgeMs)) return false;
-    beforeRaw = NodeFS.readFileSync(lockPath, "utf8");
-  } catch {
-    return false;
-  }
-  const aside = `${lockPath}.expired.${NodeCrypto.randomUUID()}`;
-  try {
-    NodeFS.renameSync(lockPath, aside);
-  } catch {
-    return false;
-  }
-  try {
-    const movedRaw = NodeFS.readFileSync(aside, "utf8");
-    if (movedRaw !== beforeRaw) {
-      try {
-        NodeFS.linkSync(aside, lockPath);
-      } catch {
-        // Another caller already linked its own lock.
-      }
+    let beforeRaw: string;
+    try {
+      if (isLockFresh(lockPath, nowMs, maxAgeMs)) return false;
+      beforeRaw = NodeFS.readFileSync(lockPath, "utf8");
+    } catch {
       return false;
     }
-    return true;
+    const aside = `${lockPath}.expired.${NodeCrypto.randomUUID()}`;
+    try {
+      NodeFS.renameSync(lockPath, aside);
+    } catch {
+      return false;
+    }
+    try {
+      const movedRaw = NodeFS.readFileSync(aside, "utf8");
+      if (movedRaw !== beforeRaw || isLockFresh(aside, nowMs, maxAgeMs)) {
+        try {
+          NodeFS.linkSync(aside, lockPath);
+        } catch {
+          // Another caller already linked its own lock.
+        }
+        return false;
+      }
+      return true;
+    } finally {
+      NodeFS.rmSync(aside, { force: true });
+    }
   } finally {
-    NodeFS.rmSync(aside, { force: true });
+    releaseLock(reapGuard, self);
   }
 }
 
@@ -212,7 +227,7 @@ function tryClaimWithTtl(
   maxAgeMs: number,
 ): boolean {
   if (claimLock(lockPath, self, isAlive)) return true;
-  if (reapExpiredLock(lockPath, nowMs, maxAgeMs)) {
+  if (reapExpiredLock(lockPath, self, isAlive, nowMs, maxAgeMs)) {
     return claimLock(lockPath, self, isAlive);
   }
   return false;

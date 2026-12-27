@@ -11,12 +11,7 @@ import {
 import type { HostExecDeps } from "./hostProbe.ts";
 import { provisionCiHost } from "./hostProvision.ts";
 import { formatNeedsRootMarks, type RootGrantRequest } from "./rootGrant.ts";
-import {
-  checkHostsToolDrift,
-  readCachedProbesByHost,
-  type HostToolDrift,
-  type ToolDriftReport,
-} from "./toolDrift.ts";
+import { checkHostsToolDrift, readCachedProbesByHost, type ToolDriftReport } from "./toolDrift.ts";
 import {
   buildProvisionFailureHostState,
   buildProvisionSuccessHostState,
@@ -24,6 +19,7 @@ import {
   computeEffectiveManifestDigest,
   isPermanentRootProvisionError,
   mergeAndWriteReconcileState,
+  prioritizeDriftedHosts,
   readToolDriftReconcileState,
   type HostReconcileState,
   type HostRootMeta,
@@ -85,24 +81,6 @@ export interface ReconcileToolDriftResult {
 }
 
 const inFlightHosts = new Set<string>();
-
-function prioritizeDriftedHosts(report: ToolDriftReport): ReadonlyArray<HostToolDrift> {
-  const urgentHosts = new Set<string>();
-  for (const repo of report.repos) {
-    if (repo.strandedOnSingleHost || repo.zeroSatisfyingHosts) {
-      for (const h of repo.driftedSameArchHosts) urgentHosts.add(h);
-    }
-  }
-  return [...report.hosts].toSorted((a, b) => {
-    const aUrgent = urgentHosts.has(a.host) ? 0 : 1;
-    const bUrgent = urgentHosts.has(b.host) ? 0 : 1;
-    if (aUrgent !== bUrgent) return aUrgent - bUrgent;
-    if (b.affectedRepos.length !== a.affectedRepos.length) {
-      return b.affectedRepos.length - a.affectedRepos.length;
-    }
-    return a.host.localeCompare(b.host);
-  });
-}
 
 function inFlightKey(queueRoot: string, hostName: string): string {
   return `${NodePath.resolve(queueRoot)}::${hostName}`;
@@ -341,6 +319,7 @@ export async function reconcileToolDrift(
           hostName: hostDrift.host,
           isLocal: hostIsLocal,
           waitForIdleMs: 0,
+          nowMs: input.deps?.nowMs,
         },
         () =>
           provisionCiHost({
@@ -360,6 +339,10 @@ export async function reconcileToolDrift(
           }),
       );
       if (!lockedProv.acquired) {
+        if (approvedRootTools.length > 0) {
+          if (prevHostState) updatedHosts[hostDrift.host] = prevHostState;
+          else delete updatedHosts[hostDrift.host];
+        }
         skippedInFlight.push(hostDrift.host);
         input.onProgress?.(`PROVISION host=${hostDrift.host} result=skipped_${lockedProv.reason}`);
         continue;

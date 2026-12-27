@@ -4,7 +4,11 @@ import { shellSingleQuote } from "@t3tools/ssh/command";
 export const HOST_UMASK = "022";
 export const HOST_PREFIX_POLICY_REPO = "host-prefix-policy";
 /** Probe metadata keys excluded from pass-record `tools` claims (which enforce a 200-char value cap). */
-export const NON_TOOL_PROBE_KEYS: ReadonlySet<string> = new Set(["__prefix_drift", "__umask"]);
+export const NON_TOOL_PROBE_KEYS: ReadonlySet<string> = new Set([
+  "__prefix_drift",
+  "__umask",
+  "__catalog_fp",
+]);
 
 /** Strips host-hygiene metadata keys before storing probe output in a pass-record claim. */
 export function stripHostMetaProbeKeys(

@@ -219,6 +219,9 @@ export class NativeCiHosts {
       schema: 1,
       at: res.report.at,
       ...(res.report.manifest ? { manifest: res.report.manifest } : {}),
+      ...(res.report.catalog_fingerprint
+        ? { catalog_fingerprint: res.report.catalog_fingerprint }
+        : {}),
       hosts: res.report.hosts as unknown as ReadonlyArray<Record<string, unknown>>,
       settings: res.report.settings,
     };

@@ -741,6 +741,13 @@ describe("NativeCiHosts direct @t3tools/ship-queue integration (zero shell-out)"
     const drift2 = ciHosts.getToolDriftReport("2026-12-27T12:00:05.000Z");
     expect(drift2?.hasDrift).toBe(true);
     expect(drift2?.hosts[0]?.missing[0]?.spec).toBe("uv@>=0.91.0");
+    const panelTools2 = (ciHosts.getPanel().report?.hosts[0]?.tools ?? []) as Array<{
+      readonly name: string;
+      readonly range: string;
+      readonly state: string;
+    }>;
+    expect(panelTools2.find((t) => t.name === "uv")?.range).toBe(">=0.91.0");
+    expect(panelTools2.find((t) => t.name === "uv")?.state).toBe("missing");
   });
 
   effectIt.effect(

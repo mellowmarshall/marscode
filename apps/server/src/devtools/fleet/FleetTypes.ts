@@ -108,6 +108,7 @@ export interface FleetHostsReport {
   readonly schema: number;
   readonly at: string;
   readonly manifest?: string | undefined;
+  readonly catalog_fingerprint?: string | undefined;
   readonly hosts: ReadonlyArray<Record<string, unknown>>;
   readonly settings?: ReadonlyArray<unknown> | undefined;
 }

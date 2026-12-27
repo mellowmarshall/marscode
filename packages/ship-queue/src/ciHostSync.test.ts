@@ -55,7 +55,23 @@ function makeFakeMarscodeRepo(): { readonly root: string; readonly sha: string }
   ]) {
     const full = NodePath.join(root, rel);
     NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
-    NodeFS.writeFileSync(full, "{}\n", "utf8");
+    const content =
+      rel === "infra/ci-host/ci-hosts.json"
+        ? `${JSON.stringify({
+            schema: 1,
+            toolchain: {
+              playbook: {
+                version: ">=6",
+                probe: "playbook version",
+                install: "install-playbook",
+                refresh: true,
+              },
+              runlog: { version: "*", base: true, probe: "runlog", install: "install-runlog" },
+            },
+            guards: { install: "install-guards" },
+          })}\n`
+        : "{}\n";
+    NodeFS.writeFileSync(full, content, "utf8");
   }
   gitSync(root, ["add", "."]);
   gitSync(root, ["commit", "-q", "-m", "init"]);

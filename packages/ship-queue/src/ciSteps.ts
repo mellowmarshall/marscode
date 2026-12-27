@@ -231,8 +231,16 @@ export async function runCiSteps(input: {
   const secretDecl = secretAuthorizedDecl(decl, input.baseDecl, log);
   const secrets = declaredSecrets(secretDecl, log);
   const doppler = { run: deps.run };
-  const claimLease = (h: string) =>
-    claimCiLeaseUnlessMaintenance(deps.root, job.id, h, { manifestPath: input.manifestPath });
+  const claimLease = (h: string) => {
+    const nowIso = deps.clock.now();
+    const nowMs = Date.parse(nowIso);
+    return claimCiLeaseUnlessMaintenance(deps.root, job.id, h, {
+      nowIso,
+      ...(Number.isFinite(nowMs) ? { nowMs } : {}),
+      isAlive: deps.isProcessAlive,
+      manifestPath: input.manifestPath,
+    });
+  };
   if (!claimLease(host)) {
     return waitForCiHost(
       deps,

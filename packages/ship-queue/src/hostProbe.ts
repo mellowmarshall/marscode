@@ -78,6 +78,7 @@ export interface HostsCheckReport {
   readonly schema: 1;
   readonly at: string;
   readonly manifest?: string | undefined;
+  readonly catalog_fingerprint?: string | undefined;
   readonly hosts: ReadonlyArray<HostCheckEntry>;
   readonly settings: ReadonlyArray<Record<string, unknown>>;
 }
@@ -472,6 +473,7 @@ export async function checkCiHosts(input: {
       schema: 1,
       at,
       ...(loaded.path ? { manifest: loaded.path } : {}),
+      ...(loaded.catalogFingerprint ? { catalog_fingerprint: loaded.catalogFingerprint } : {}),
       hosts: entries,
       settings: [],
     },

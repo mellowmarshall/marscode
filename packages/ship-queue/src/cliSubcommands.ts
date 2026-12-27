@@ -219,12 +219,14 @@ export async function runHostsSubcommand(
   }
 
   if (action === "provision") {
-    const hostName = rest[0] ?? "";
+    const provValueIdx = new Set<number>();
+    if (srcIdx >= 0) provValueIdx.add(srcIdx + 1);
+    if (refIdx >= 0) provValueIdx.add(refIdx + 1);
+    const hostName = rest.find((a, idx) => !a.startsWith("--") && !provValueIdx.has(idx)) ?? "";
     if (!hostName) {
       io.stderr(usage);
       return 64;
     }
-    const marscodeRoot = io.env.MARSCODE_ROOT?.trim() || undefined;
     if (!marscodeRoot) {
       io.stderr(
         "ship-queue hosts provision: warning: MARSCODE_ROOT is not set, so the payload (installers and bundles) is not synced first\n",
@@ -235,9 +237,10 @@ export async function runHostsSubcommand(
       hostName,
       manifestPath,
       marscodeRoot,
-      sourceRef: io.env.SHIP_QUEUE_SOURCE_REF?.trim() || undefined,
+      sourceRef,
       requestRootApproval: guardProtocolRootDriftApproval,
       onProgress: (line) => io.stdout(`${line}\n`),
+      deps: hostDeps,
     });
     (res.ok ? io.stdout : io.stderr)(`${res.message}\n`);
     return res.ok ? 0 : 1;

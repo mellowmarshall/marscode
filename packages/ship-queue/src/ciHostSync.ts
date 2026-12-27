@@ -260,6 +260,7 @@ async function runEnsureRemoteHostCurrent(input: {
         hostName: input.host.name,
         excludeJobId: input.jobId,
         waitForIdleMs: 0,
+        nowMs: input.deps?.nowMs,
       },
       async (): Promise<RemoteHostSyncOutcome> => {
         input.log(

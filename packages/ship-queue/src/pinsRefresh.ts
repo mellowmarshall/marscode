@@ -246,10 +246,20 @@ export interface RefreshedPinSummary {
 export async function refreshChangedPins(
   options: RefreshPinsOptions,
 ): Promise<ReadonlyArray<RefreshedPinSummary>> {
-  const base = options.base ?? "HEAD";
+  const base = (options.base ?? "HEAD").trim();
+  if (!base || base.startsWith("-") || /[\s\0\\]/.test(base) || base.includes("..")) {
+    throw new Error(`invalid base git ref: ${JSON.stringify(options.base)}`);
+  }
   const specPath =
     options.specPath ?? NodePath.join(options.root, "infra", "ci-host", "sq_pins.json");
   const spec = options.spec ?? loadPinsSpec(specPath);
+  if (options.names && options.names.size > 0) {
+    const known = new Set(spec.pins.map((p) => p.name));
+    const unknown = [...options.names].filter((n) => !known.has(n)).toSorted();
+    if (unknown.length > 0) {
+      throw new Error(`unknown pin(s): ${unknown.join(", ")}`);
+    }
+  }
   const fetchRelease =
     options.fetchRelease ??
     ((pin, val, held, keys) => fetchPinRelease(pin, val, held, keys, options.vendor));
@@ -261,11 +271,15 @@ export async function refreshChangedPins(
     const abs = NodePath.join(options.root, rel);
     if (!NodeFS.existsSync(abs)) continue;
     nowTexts[rel] = NodeFS.readFileSync(abs, "utf8");
-    const show = NodeChildProcess.spawnSync("git", ["-C", options.root, "show", `${base}:${rel}`], {
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-      timeout: 30_000,
-    });
+    const show = NodeChildProcess.spawnSync(
+      "git",
+      ["-C", options.root, "show", "--end-of-options", `${base}:${rel}`],
+      {
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 30_000,
+      },
+    );
     if (show.status !== 0) {
       throw new Error(`git show ${base}:${rel} failed: ${show.stderr.trim() || show.status}`);
     }
@@ -346,8 +360,14 @@ export async function refreshChangedPins(
       const abs = NodePath.join(options.root, rel);
       const mode = NodeFS.statSync(abs).mode & 0o777;
       const tmp = `${abs}.${process.pid}.tmp`;
-      NodeFS.writeFileSync(tmp, nextText, { encoding: "utf8", mode });
-      NodeFS.renameSync(tmp, abs);
+      try {
+        NodeFS.writeFileSync(tmp, nextText, { encoding: "utf8", mode });
+        NodeFS.chmodSync(tmp, mode);
+        NodeFS.renameSync(tmp, abs);
+      } catch (err) {
+        NodeFS.rmSync(tmp, { force: true });
+        throw err;
+      }
     }
   }
   return refreshed;

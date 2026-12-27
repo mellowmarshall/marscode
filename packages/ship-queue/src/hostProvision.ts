@@ -109,6 +109,7 @@ export async function provisionCiHost(input: ProvisionCiHostInput): Promise<Prov
       hostName: host.name,
       isLocal: host.ssh === null,
       waitForIdleMs: input.waitForIdleMs,
+      nowMs: input.deps?.nowMs,
       onWaiting: (ids) =>
         input.onProgress?.(
           `PROVISION host=${host.name} waiting for active CI job(s) ${ids.join(",")} to finish`,

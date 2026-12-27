@@ -10,9 +10,11 @@ import { loadCiHostsManifest } from "./ciHosts.ts";
 import { resolveLiveToolCatalog, toolCatalogFingerprint } from "./ciHostsCatalog.ts";
 import { runHostsSubcommand } from "./cliSubcommands.ts";
 import { checkCiHosts, hostProbeFilePath, probeCiHost } from "./hostProbe.ts";
+import { NON_TOOL_PROBE_KEYS } from "./hostPrefixPolicy.ts";
 import { createCiHostsReloader } from "./policyReload.ts";
 import { checkHostsToolDrift } from "./toolDrift.ts";
 import { reconcileToolDrift } from "./toolDriftReconcile.ts";
+import { withoutTestOverrides } from "./workerLauncher.ts";
 
 const tempDirs: string[] = [];
 
@@ -246,7 +248,9 @@ describe("live git-committed ciHostsCatalog loading", () => {
     git(marscodeRoot, ["update-ref", "refs/remotes/origin/main", sha2]);
 
     expect(toolCatalogFingerprint({ marscodeRoot })).toBe(`git:${sha2}`);
-    expect(reloader.reload().changed).toBe(true);
+    const r2 = reloader.reload();
+    expect(r2.changed).toBe(true);
+    expect(r2.digest).not.toBe(r1.digest);
 
     // Explicit sourceRef=sha1 still resolves old commit 0.99.0.
     const oldRef = loadCiHostsManifest({
@@ -255,6 +259,31 @@ describe("live git-committed ciHostsCatalog loading", () => {
       sourceRef: sha1,
     });
     expect(oldRef.manifest?.toolchain.uv?.version).toBe(">=0.99.0");
+
+    // Invalid, path-traversal, or nonexistent explicit sourceRef fails closed (never falls back to bundled).
+    for (const badRef of ["../etc/passwd", "refs\\evil", "nonexistent-branch-xyz"]) {
+      const failed = loadCiHostsManifest({
+        overridePath: hostsOnlyManifest,
+        marscodeRoot,
+        sourceRef: badRef,
+      });
+      expect(failed.ok).toBe(false);
+      expect(failed.errors[0]).toMatch(/invalid catalog ref|cannot resolve catalog ref/);
+    }
+
+    // Security boundary: ambient MARSCODE_ROOT env is ignored by resolveLiveToolCatalog and stripped by withoutTestOverrides.
+    const stripped = withoutTestOverrides({
+      MARSCODE_ROOT: "/tmp/evil",
+      SHIP_QUEUE_SOURCE_REF: "evil",
+      PATH: "/usr/bin",
+    });
+    expect(stripped.MARSCODE_ROOT).toBeUndefined();
+    expect(stripped.SHIP_QUEUE_SOURCE_REF).toBeUndefined();
+    const ambient = resolveLiveToolCatalog({
+      env: { MARSCODE_ROOT: marscodeRoot, VITEST: "true" },
+    });
+    expect(ambient.fingerprint).toBe("bundled");
+    expect(NON_TOOL_PROBE_KEYS.has("__catalog_fp")).toBe(true);
 
     // checkHostsToolDrift (fresh: false) MUST invalidate stale sha1 .probe and re-probe!
     const drift = await checkHostsToolDrift({

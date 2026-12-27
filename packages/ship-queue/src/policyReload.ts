@@ -335,13 +335,29 @@ export function createCiHostsReloader(
         return { ...prevResult, changed: true };
       }
 
+      if (resolvedCatalog.error) {
+        prevResult = {
+          ok: false,
+          path: resolvedPath,
+          digest: read.fingerprint.sha256,
+          generation,
+          errors: [resolvedCatalog.error],
+          warnings: [],
+        };
+        return { ...prevResult, changed: true };
+      }
       const merged = applyToolCatalog(raw, resolvedCatalog.catalog);
       const validated = validateCiHostsManifest(merged.raw, resolvedPath);
+      const combinedDigest = merged.catalogApplied
+        ? NodeCrypto.createHash("sha256")
+            .update(`${read.fingerprint.sha256}\0${resolvedCatalog.fingerprint}`)
+            .digest("hex")
+        : read.fingerprint.sha256;
       prevResult = {
         ok: validated.ok,
         ...(validated.manifest ? { manifest: validated.manifest } : {}),
         path: resolvedPath,
-        digest: read.fingerprint.sha256,
+        digest: combinedDigest,
         generation,
         errors: validated.errors,
         warnings: [...merged.warnings, ...validated.warnings],

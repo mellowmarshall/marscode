@@ -1,8 +1,9 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Live git-committed CI tool catalog loader (origin/main or explicit sourceRef, never uncommitted working tree) with bundled fallback.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+
+import { canonicalConfigHomeDir } from "@t3tools/guard-protocol/config-home";
 
 import catalogJson from "../../../infra/ci-host/ci-hosts.json" with { type: "json" };
 
@@ -25,10 +26,12 @@ export interface ToolCatalogOptions {
 
 export interface ResolvedToolCatalog {
   readonly catalog: unknown;
-  /** Stable cache/invalidation key (`git:<sha>`, `file:<dev>:<ino>:<size>:<mtimeMs>`, or `bundled`). */
+  /** Stable cache/invalidation key (`git:<sha>`, `file:<dev>:<ino>:<size>:<mtimeMs>`, `bundled`, or `error`). */
   readonly fingerprint: string;
   /** Last modification timestamp (ms) of the live catalog source, or 0 for bundled fallback. */
   readonly mtimeMs: number;
+  /** Present when an explicit `sourceRef` failed validation, resolution, or parsing (fail-closed). */
+  readonly error?: string | undefined;
 }
 
 export interface ToolCatalogMerge {
@@ -51,6 +54,15 @@ const refCache = new Map<string, RefCacheEntry>();
 const shaCatalogCache = new Map<string, unknown>();
 const fileCatalogCache = new Map<string, FileCacheEntry>();
 
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= MAX_CACHED_SHAS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -72,24 +84,25 @@ function fileStatSig(filePath: string): { readonly sig: string; readonly mtimeMs
   }
 }
 
-function resolveMarscodeCatalogRoot(
+function isSafeGitRef(ref: string): boolean {
+  if (!ref || ref.startsWith("-") || /[\s\0\\]/.test(ref)) return false;
+  if (ref.includes("..")) return false;
+  return true;
+}
+
+/**
+ * Resolves the host's canonical MarsCode checkout (`<canonicalHome>/Dev/marscode`). Never reads
+ * ambient `MARSCODE_ROOT` from the environment so submitter env cannot inject a forged catalog
+ * into a detached worker; explicit callers pass `options.marscodeRoot`.
+ */
+function resolveAmbientMarscodeRoot(
   env: Readonly<Record<string, string | undefined>>,
   homeDir?: string,
 ): string | null {
-  const resolvedHome = homeDir ?? env.HOME?.trim() ?? NodeOS.homedir();
-  const candidates = [
-    env.MARSCODE_ROOT?.trim(),
-    NodePath.join(resolvedHome, "Dev", "marscode"),
-  ].filter((p): p is string => Boolean(p));
-  for (const dir of candidates) {
-    if (
-      NodeFS.existsSync(NodePath.join(dir, ".git")) ||
-      NodeFS.existsSync(NodePath.join(dir, TOOL_CATALOG_SOURCE))
-    ) {
-      return dir;
-    }
-  }
-  return null;
+  if (env.VITEST) return null;
+  const resolvedHome = homeDir ?? canonicalConfigHomeDir(env);
+  const candidate = NodePath.join(resolvedHome, "Dev", "marscode");
+  return NodeFS.existsSync(NodePath.join(candidate, ".git")) ? candidate : null;
 }
 
 function resolveGitDirs(repoRoot: string): {
@@ -119,10 +132,7 @@ function resolveGitDirs(repoRoot: string): {
 function readPackedRefSha(
   commonDir: string,
   refName: string,
-): {
-  readonly sha: string;
-  readonly mtimeMs: number;
-} | null {
+): { readonly sha: string; readonly mtimeMs: number } | null {
   const packedPath = NodePath.join(commonDir, "packed-refs");
   const stat = fileStatSig(packedPath);
   if (!stat) return null;
@@ -156,7 +166,7 @@ function readLooseOrPackedRef(
         return { sha: content, statKey: `HEAD:${headStat.sig}`, mtimeMs: headStat.mtimeMs };
       }
       const sym = /^ref:\s*(\S+)$/.exec(content);
-      if (sym?.[1]) {
+      if (sym?.[1] && isSafeGitRef(sym[1])) {
         const target = readLooseOrPackedRef(dirs, sym[1]);
         if (target) {
           return {
@@ -201,18 +211,14 @@ function readGitCatalogAtSha(repoRoot: string, sha: string): unknown | null {
   if (shaCatalogCache.has(cacheKey)) return shaCatalogCache.get(cacheKey);
   const show = NodeChildProcess.spawnSync(
     "git",
-    ["-C", repoRoot, "show", `${sha}:${TOOL_CATALOG_SOURCE}`],
+    ["-C", repoRoot, "show", "--end-of-options", `${sha}:${TOOL_CATALOG_SOURCE}`],
     { encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER },
   );
   if (show.status !== 0 || !show.stdout) return null;
   try {
     const parsed = JSON.parse(show.stdout) as unknown;
     if (!isCatalogObject(parsed)) return null;
-    if (shaCatalogCache.size >= MAX_CACHED_SHAS) {
-      const oldest = shaCatalogCache.keys().next().value;
-      if (oldest !== undefined) shaCatalogCache.delete(oldest);
-    }
-    shaCatalogCache.set(cacheKey, parsed);
+    setBounded(shaCatalogCache, cacheKey, parsed);
     return parsed;
   } catch {
     return null;
@@ -226,7 +232,7 @@ function resolveGitRefToSha(
 ): { readonly sha: string; readonly statKey: string; readonly mtimeMs: number } | null {
   const trimmed = explicitRef?.trim();
   if (trimmed) {
-    if (trimmed.startsWith("-") || /[\s\0]/.test(trimmed)) return null;
+    if (!isSafeGitRef(trimmed)) return null;
     if (HEX_SHA_RE.test(trimmed)) {
       return { sha: trimmed, statKey: `sha:${trimmed}`, mtimeMs: 0 };
     }
@@ -258,29 +264,73 @@ function resolveGitRefToSha(
 
 function loadLiveCatalogFromCheckout(
   repoRoot: string,
-  sourceRef?: string,
+  sourceRef: string | undefined,
+  allowNonGitFileFallback: boolean,
 ): ResolvedToolCatalog | null {
+  const explicitRef = sourceRef?.trim();
   const dirs = resolveGitDirs(repoRoot);
   if (dirs) {
-    const cacheKey = `${repoRoot}\0${sourceRef?.trim() ?? ""}`;
-    const resolvedRef = resolveGitRefToSha(repoRoot, dirs, sourceRef);
-    if (!resolvedRef) return null;
+    const resolvedRef = resolveGitRefToSha(repoRoot, dirs, explicitRef);
+    if (!resolvedRef) {
+      return explicitRef
+        ? {
+            catalog: undefined,
+            fingerprint: "error",
+            mtimeMs: 0,
+            error: `cannot resolve catalog ref ${JSON.stringify(explicitRef)} in ${repoRoot}`,
+          }
+        : null;
+    }
+    // Full commit SHAs are cached directly in shaCatalogCache, avoiding refCache churn per commit.
+    if (explicitRef && HEX_SHA_RE.test(explicitRef)) {
+      const catalog = readGitCatalogAtSha(repoRoot, resolvedRef.sha);
+      if (!catalog) {
+        return {
+          catalog: undefined,
+          fingerprint: "error",
+          mtimeMs: 0,
+          error: `cannot read ${TOOL_CATALOG_SOURCE} at ${resolvedRef.sha} in ${repoRoot}`,
+        };
+      }
+      return { catalog, fingerprint: `git:${resolvedRef.sha}`, mtimeMs: 0 };
+    }
+
+    const cacheKey = `${repoRoot}\0${explicitRef ?? ""}`;
     const cached = refCache.get(cacheKey);
     if (cached && cached.statKey === resolvedRef.statKey) {
       return cached.result;
     }
     const catalog = readGitCatalogAtSha(repoRoot, resolvedRef.sha);
-    if (!catalog) return null;
+    if (!catalog) {
+      return explicitRef
+        ? {
+            catalog: undefined,
+            fingerprint: "error",
+            mtimeMs: 0,
+            error: `cannot read ${TOOL_CATALOG_SOURCE} at ${explicitRef} (${resolvedRef.sha}) in ${repoRoot}`,
+          }
+        : null;
+    }
     const result: ResolvedToolCatalog = {
       catalog,
       fingerprint: `git:${resolvedRef.sha}`,
       mtimeMs: resolvedRef.mtimeMs,
     };
-    refCache.set(cacheKey, { statKey: resolvedRef.statKey, result });
+    setBounded(refCache, cacheKey, { statKey: resolvedRef.statKey, result });
     return result;
   }
 
-  // Non-git directory fallback (used by isolated test fixtures without `.git`).
+  if (explicitRef) {
+    return {
+      catalog: undefined,
+      fingerprint: "error",
+      mtimeMs: 0,
+      error: `cannot resolve catalog ref ${JSON.stringify(explicitRef)}: ${repoRoot} is not a git repository`,
+    };
+  }
+  if (!allowNonGitFileFallback) return null;
+
+  // Non-git directory fallback (only for explicit `marscodeRoot` callers such as test fixtures).
   const filePath = NodePath.join(repoRoot, TOOL_CATALOG_SOURCE);
   const stat = fileStatSig(filePath);
   if (!stat) return null;
@@ -294,7 +344,7 @@ function loadLiveCatalogFromCheckout(
       fingerprint: `file:${stat.sig}`,
       mtimeMs: stat.mtimeMs,
     };
-    fileCatalogCache.set(filePath, { statKey: stat.sig, result });
+    setBounded(fileCatalogCache, filePath, { statKey: stat.sig, result });
     return result;
   } catch {
     return null;
@@ -302,30 +352,48 @@ function loadLiveCatalogFromCheckout(
 }
 
 /**
- * Resolves the live committed `infra/ci-host/ci-hosts.json` tool catalog from `marscodeRoot`
- * (or auto-discovered `MARSCODE_ROOT` / `~/Dev/marscode`), falling back to the bundled catalog.
+ * Resolves the live committed `infra/ci-host/ci-hosts.json` tool catalog from an explicit
+ * `marscodeRoot` or the host's canonical `~/Dev/marscode` git checkout, falling back to the
+ * bundled catalog when absent. Fails closed when an explicit `sourceRef` cannot be resolved.
  */
 export function resolveLiveToolCatalog(options?: ToolCatalogOptions): ResolvedToolCatalog {
+  const explicitRef = options?.sourceRef?.trim();
+  if (explicitRef && !isSafeGitRef(explicitRef)) {
+    return {
+      catalog: undefined,
+      fingerprint: "error",
+      mtimeMs: 0,
+      error: `invalid catalog ref ${JSON.stringify(explicitRef)}`,
+    };
+  }
   if (options?.marscodeRoot === null) {
     return { catalog: catalogJson, fingerprint: "bundled", mtimeMs: 0 };
   }
   const env = options?.env ?? process.env;
-  const root = options?.marscodeRoot?.trim() || resolveMarscodeCatalogRoot(env, options?.homeDir);
+  const explicitRoot = options?.marscodeRoot?.trim() || null;
+  const root = explicitRoot ?? resolveAmbientMarscodeRoot(env, options?.homeDir);
   if (root) {
-    const live = loadLiveCatalogFromCheckout(root, options?.sourceRef);
+    const live = loadLiveCatalogFromCheckout(root, explicitRef, explicitRoot !== null);
     if (live) return live;
+  } else if (explicitRef) {
+    return {
+      catalog: undefined,
+      fingerprint: "error",
+      mtimeMs: 0,
+      error: `cannot resolve catalog ref ${JSON.stringify(explicitRef)}: no MarsCode git checkout found`,
+    };
   }
   return { catalog: catalogJson, fingerprint: "bundled", mtimeMs: 0 };
 }
 
-/** Returns the current live catalog fingerprint (`git:<sha>`, `file:...`, or `bundled`). */
+/** Returns the current live catalog fingerprint (`git:<sha>`, `file:...`, `bundled`, or `error`). */
 export function toolCatalogFingerprint(options?: ToolCatalogOptions): string {
   return resolveLiveToolCatalog(options).fingerprint;
 }
 
 /** The tracked CI tool catalog (live committed `origin/main` when available, else bundled). */
 export function trackedToolCatalog(options?: ToolCatalogOptions): unknown {
-  return resolveLiveToolCatalog(options).catalog;
+  return resolveLiveToolCatalog(options).catalog ?? catalogJson;
 }
 
 /**
