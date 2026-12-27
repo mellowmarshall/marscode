@@ -31,6 +31,11 @@ const SENSITIVE_HTTP_HEADERS: ReadonlySet<string> = new Set([
 const SENSITIVE_ENV_NAME =
   /(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|AUTH|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|COOKIE|SESSION|DSN|CONNECTION_STRING)(?:$|_)/i;
 
+const SENSITIVE_CREDENTIAL_KEY =
+  /(?:^|[_-])(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth|credential|cookie|session|dsn|connection[_-]?string)(?:$|[_-])|(?:api|access|private|auth)Key|(?:access|refresh|auth|bearer|client)Token|clientSecret/i;
+
+const INLINE_CREDENTIAL_URI = /[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@/i;
+
 const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:$/;
 const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
 
@@ -170,6 +175,15 @@ function isSyncableHttpUrl(rawUrl: string): boolean {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
   if (parsed.username !== "" || parsed.password !== "") return false;
+  for (const [paramName, paramValue] of parsed.searchParams) {
+    if (
+      SENSITIVE_CREDENTIAL_KEY.test(paramName.trim()) &&
+      paramValue !== "" &&
+      !PLAIN_ENV_REF.test(paramValue)
+    ) {
+      return false;
+    }
+  }
   const host = normalizeHostname(parsed.hostname);
   if (host.length === 0 || host === "localhost" || host.endsWith(".localhost")) return false;
   const ipv4 = parseIpv4Octets(host);
@@ -246,6 +260,54 @@ function sanitizePortableOAuth(
   };
 }
 
+function isPlaintextCredentialHeaderSpec(rawHeader: string): boolean {
+  const colonIndex = rawHeader.indexOf(":");
+  if (colonIndex <= 0) return false;
+  const headerName = rawHeader.slice(0, colonIndex).trim().toLowerCase();
+  const headerValue = rawHeader.slice(colonIndex + 1).trim();
+  return (
+    SENSITIVE_HTTP_HEADERS.has(headerName) &&
+    headerValue !== "" &&
+    !PLAIN_HEADER_REF.test(headerValue)
+  );
+}
+
+function hasPlaintextCredentialArgs(args: ReadonlyArray<string>): boolean {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (INLINE_CREDENTIAL_URI.test(arg)) return true;
+    if (!arg.startsWith("-")) continue;
+    const eqIndex = arg.indexOf("=");
+    if (eqIndex > 0) {
+      const flag = arg.slice(0, eqIndex).replace(/^-+/, "");
+      const value = arg.slice(eqIndex + 1);
+      if (SENSITIVE_CREDENTIAL_KEY.test(flag) && value !== "" && !PLAIN_HEADER_REF.test(value)) {
+        return true;
+      }
+      if (
+        (flag === "H" || flag.toLowerCase() === "header") &&
+        isPlaintextCredentialHeaderSpec(value)
+      ) {
+        return true;
+      }
+      continue;
+    }
+    const flag = arg.replace(/^-+/, "");
+    const next = args[i + 1];
+    if (next === undefined) continue;
+    if (SENSITIVE_CREDENTIAL_KEY.test(flag) && next !== "" && !PLAIN_HEADER_REF.test(next)) {
+      return true;
+    }
+    if (
+      (flag === "H" || flag.toLowerCase() === "header") &&
+      isPlaintextCredentialHeaderSpec(next)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sanitizeOutgoingTransport(
   transport: McpServerTransport,
   homeDir: string,
@@ -253,7 +315,8 @@ function sanitizeOutgoingTransport(
   if (transport.type === "stdio") {
     if (
       NON_EMPTY_ENV_FALLBACK_REF.test(transport.command) ||
-      transport.args.some((arg) => NON_EMPTY_ENV_FALLBACK_REF.test(arg))
+      transport.args.some((arg) => NON_EMPTY_ENV_FALLBACK_REF.test(arg)) ||
+      hasPlaintextCredentialArgs(transport.args)
     ) {
       return null;
     }
@@ -291,7 +354,8 @@ export function sanitizeIncomingMcpTransport(
   if (transport.type === "stdio") {
     if (
       NON_EMPTY_ENV_FALLBACK_REF.test(transport.command) ||
-      transport.args.some((arg) => NON_EMPTY_ENV_FALLBACK_REF.test(arg))
+      transport.args.some((arg) => NON_EMPTY_ENV_FALLBACK_REF.test(arg)) ||
+      hasPlaintextCredentialArgs(transport.args)
     ) {
       return null;
     }

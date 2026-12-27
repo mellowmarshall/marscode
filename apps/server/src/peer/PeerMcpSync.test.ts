@@ -66,7 +66,13 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
           transport: {
             type: "stdio",
             command: "/home/alice/.local/bin/search-mcp",
-            args: ["serve", "--config", "/home/alice/.config/search.json"],
+            args: [
+              "serve",
+              "--config",
+              "/home/alice/.config/search.json",
+              "--api-key",
+              "${SEARCH_KEY}",
+            ],
             env: [
               { name: "SEARCH_DIR", value: "/home/alice/.cache/search", sensitive: false },
               { name: "API_TOKEN", value: "${SEARCH_API_TOKEN}", sensitive: false },
@@ -111,6 +117,58 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
             env: [],
           },
         },
+        [McpServerName.make("arg-apikey-pair")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["serve", "--api-key", "sk-live-arg-secret"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-token-equals")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["serve", "--access-token=ghp_literal"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-header-auth")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["-H", "Authorization: Bearer sk-live-header"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-uri-creds")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/db-mcp",
+            args: ["postgres://admin:hunter2@db.example.com/prod"],
+            env: [],
+          },
+        },
+        [McpServerName.make("query-token-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1?access_token=secret123",
+            headers: [],
+          },
+        },
+        [McpServerName.make("query-apikey-http")]: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.example.com/v1?apiKey=sk_live_query",
+            headers: [],
+          },
+        },
         [McpServerName.make("disabled-stdio")]: {
           enabled: false,
           transport: {
@@ -124,7 +182,7 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
           enabled: true,
           transport: {
             type: "http",
-            url: "https://mcp.example.com/v1",
+            url: "https://mcp.example.com/v1?version=2&access_token=${MCP_QUERY_TOKEN}",
             headers: [
               { name: "X-Client", value: "desktop", sensitive: false },
               { name: "Authorization", value: "Bearer ${MCP_TOKEN}", sensitive: false },
@@ -246,7 +304,7 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
       transport: {
         type: "stdio",
         command: "~/.local/bin/search-mcp",
-        args: ["serve", "--config", "~/.config/search.json"],
+        args: ["serve", "--config", "~/.config/search.json", "--api-key", "${SEARCH_KEY}"],
         env: [
           { name: "SEARCH_DIR", value: "~/.cache/search", sensitive: false },
           { name: "API_TOKEN", value: "${SEARCH_API_TOKEN}", sensitive: false },
@@ -266,7 +324,7 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
       name: McpServerName.make("remote-http"),
       transport: {
         type: "http",
-        url: "https://mcp.example.com/v1",
+        url: "https://mcp.example.com/v1?version=2&access_token=${MCP_QUERY_TOKEN}",
         headers: [
           { name: "X-Client", value: "desktop", sensitive: false },
           { name: "Authorization", value: "Bearer ${MCP_TOKEN}", sensitive: false },
@@ -348,6 +406,20 @@ it.effect(
             headers: [],
             oauth: { clientId: "cid", issuer: "http://127.0.0.1:9999" },
           },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          { type: "stdio", command: "~/.local/bin/tool", args: ["--api-key", "sk-live"], env: [] },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          { type: "http", url: "https://mcp.example.com/v1?access_token=abc", headers: [] },
           "/Users/bob",
           pathService,
         ),
