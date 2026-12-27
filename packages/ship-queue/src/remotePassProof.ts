@@ -3,6 +3,7 @@ import { shellSingleQuote } from "@t3tools/ssh/command";
 import { loadCiHostsManifest } from "./ciHosts.ts";
 import type { ShipDeclaration } from "./declaration.ts";
 import { buildHostProbeScript, parseProbeOutput } from "./hostProbe.ts";
+import { stripHostMetaProbeKeys } from "./hostPrefixPolicy.ts";
 
 export const REMOTE_PASS_PROBE_SENTINEL = "---SQ-REMOTE-PASS-PROOF---";
 export const REMOTE_PASS_TOOLS_SENTINEL = "---SQ-REMOTE-TOOLS---";
@@ -85,6 +86,6 @@ export function parseRemotePassProof(stdout: string): RemotePassProof | undefine
   return {
     head,
     clean,
-    tools: parseProbeOutput(toolsLines.join("\n")),
+    tools: stripHostMetaProbeKeys(parseProbeOutput(toolsLines.join("\n"))),
   };
 }

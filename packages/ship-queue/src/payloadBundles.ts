@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { expandDataRoot, type CiHostEntry } from "./ciHosts.ts";
 import { execOnHost, type HostExecDeps } from "./hostProbe.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
+import { HOST_UMASK } from "./hostPrefixPolicy.ts";
 import { buildToolchainEnv } from "./toolchainEnv.ts";
 import type { ProcessRunner } from "./types.ts";
 
@@ -91,6 +92,7 @@ export async function buildPayloadBundles(input: {
   const run = input.run ?? nodeProcessRunner;
   const script = [
     "set -euo pipefail",
+    `umask ${HOST_UMASK}`,
     "root=$1; sha=$2; cache=$3; keep=$4; lockwait=$5; shift 5",
     'mkdir -p "$cache"',
     // One build at a time per cache: concurrent installs race on the managed toolchain download

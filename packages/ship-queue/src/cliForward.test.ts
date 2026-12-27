@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { runShipQueueCli } from "./cli.ts";
 import { createJob } from "./jobStore.ts";
+import { nodeProcessRunner } from "./nodeProcess.ts";
 
 const cleanupDirs: string[] = [];
 const cleanupServers: NodeNet.Server[] = [];
@@ -493,5 +494,42 @@ describe("ship-queue CLI PeerLink forwarding", () => {
         { allowTestOverride: true },
       ),
     ).toBeNull();
+  });
+
+  it("creates PeerLink submit bundles without overriding core.hooksPath", async () => {
+    const root = mkTempDir("sq-fwd-root-");
+    const fx = makeGitFixture();
+    const seenArgs: string[][] = [];
+    const mock = await startMockForwardServer((req) =>
+      req.op === "probe"
+        ? [{ type: "remote", controllerPeerId: "env-ctrl" }]
+        : [{ type: "exit", code: 0 }],
+    );
+    const res = await runCli(
+      [
+        "submit",
+        "--review",
+        fx.reviewFile,
+        fx.worktree,
+        "feat/remote-ship",
+        "Remote ship test",
+        fx.bodyFile,
+      ],
+      {
+        deps: {
+          root,
+          run: async (req) => {
+            if (req.command === "git") seenArgs.push([...req.args]);
+            return nodeProcessRunner(req);
+          },
+        },
+        forwardSocketPath: mock.socketPath,
+      },
+    );
+    expect(res.code, res.stderr).toBe(0);
+    const bundleCall = seenArgs.find((a) => a.includes("bundle") && a.includes("create"));
+    expect(bundleCall).toBeDefined();
+    expect(bundleCall?.slice(0, 2)).toEqual(["bundle", "create"]);
+    expect(bundleCall?.some((arg) => arg.toLowerCase().includes("hookspath"))).toBe(false);
   });
 });

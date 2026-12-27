@@ -15,6 +15,7 @@
 # CI_PATH_SETUP), never ~/.local/bin: an agent's shell finds ~/.local/bin
 # before the host guards' shims, so a raw fly there would step around them.
 set -euo pipefail
+umask 022
 
 tool=${1:?usage: ci-fleet-tools.sh fly|hcloud|op|doppler}
 platform=$(uname -sm)

@@ -109,6 +109,7 @@ export function buildLinuxStageProbeScript(input: {
   const qSha = shellSingleQuote(sha);
   return [
     "set -eu",
+    "umask 022",
     `T3_HOME=${remotePathExpr(input.t3Home)}`,
     'VERSIONS_DIR="$T3_HOME/runtime/versions"',
     `TARGET="$VERSIONS_DIR"/${qVer}`,
@@ -161,6 +162,7 @@ export function buildLinuxActivateScript(input: {
 
   return [
     "set -eu",
+    "umask 022",
     `T3_HOME=${t3HomeExpr}`,
     `HEAD_SHA=${qSha}`,
     'VERSIONS_DIR="$T3_HOME/runtime/versions"',

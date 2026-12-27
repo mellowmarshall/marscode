@@ -11,6 +11,7 @@
 # --real-git, --real-node or --real-gh replaces a kept record for its own shim; --refresh-real
 # resolves every shim's binary from this run's PATH again.
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PKG_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"

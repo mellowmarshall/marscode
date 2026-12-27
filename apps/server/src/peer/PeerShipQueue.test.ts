@@ -1911,4 +1911,59 @@ describe("PeerLink ship-queue forwarding", () => {
         ).toBe(true);
       }),
   );
+
+  it.effect("verifies incoming submit bundles without overriding core.hooksPath", () =>
+    Effect.gen(function* () {
+      const fx = makeControllerAndSpokeGit();
+      const bundlePath = NodePath.join(fx.tmp, "no-hook-override.bundle");
+      runGit(fx.spokeWorktree, [
+        "bundle",
+        "create",
+        bundlePath,
+        "^origin/main",
+        "refs/heads/feat/peer-ship",
+      ]);
+      const seenGitArgs: string[][] = [];
+      const receiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+        queueRoot: fx.controllerQueue,
+        makeDeps: (root) => {
+          const base = defaultDeps(root);
+          return {
+            ...base,
+            clock: { now: () => "2026-12-24T12:00:00.000Z" },
+            run: async (req) => {
+              if (req.command === "git") seenGitArgs.push([...req.args]);
+              return base.run(req);
+            },
+          };
+        },
+        startWorker: () => "worker=mock",
+        runDeploy: async () => 0,
+        waitForChange: () => () => Promise.resolve(),
+      });
+      const res = yield* Effect.promise(() =>
+        receiver.submit(
+          {
+            repo: "owner/my_app",
+            branch: "feat/peer-ship",
+            baseBranch: "main",
+            headSha: fx.headSha,
+            title: "Bundle verify without hook override",
+            body: "Closes #1036\n",
+            review: { source: "file", log: "OK\n" },
+            originEnvironmentId: "env-spoke",
+            noStart: true,
+            skipPreflight: true,
+            bundleBase64: NodeFS.readFileSync(bundlePath).toString("base64"),
+          },
+          "Spoke",
+        ),
+      );
+      expect(res.exitCode, res.stderr).toBe(0);
+      const verifyCall = seenGitArgs.find((a) => a.includes("bundle") && a.includes("verify"));
+      expect(verifyCall).toBeDefined();
+      expect(verifyCall?.slice(0, 2)).toEqual(["bundle", "verify"]);
+      expect(verifyCall?.some((arg) => arg.toLowerCase().includes("hookspath"))).toBe(false);
+    }),
+  );
 });

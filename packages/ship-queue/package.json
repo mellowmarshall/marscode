@@ -90,6 +90,10 @@
       "types": "./src/hostProbe.ts",
       "import": "./src/hostProbe.ts"
     },
+    "./hostPrefixPolicy": {
+      "types": "./src/hostPrefixPolicy.ts",
+      "import": "./src/hostPrefixPolicy.ts"
+    },
     "./hostProvision": {
       "types": "./src/hostProvision.ts",
       "import": "./src/hostProvision.ts"

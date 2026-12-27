@@ -3,6 +3,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { HOST_UMASK } from "./hostPrefixPolicy.ts";
+
 /** Relative `$HOME` directories prepended to `PATH` (including `~/.vite-plus/bin`). */
 export const TOOLCHAIN_GNU_REL_DIR = ".local/share/ship-queue-ci/gnu/bin";
 
@@ -238,6 +240,7 @@ export function buildToolchainShellSetup(options?: {
     .join(" ");
 
   const parts: string[] = [
+    `umask ${HOST_UMASK}`,
     `sq_path=":$PATH:"`,
     `sq_gnu=${gnuExpr}`,
     `sq_pg_vec=""; sq_pg_any=""; if [ -d "${pgLibDir}" ]; then while IFS= read -r sq_pg; do [ -n "$sq_pg" ] && [ -f "$sq_pg" ] && [ -x "$sq_pg" ] || continue; sq_pg_v="\${sq_pg%/bin/postgres}"; sq_pg_v="\${sq_pg_v##*/}"; sq_pg_any="\${sq_pg%/postgres}"; [ -f "${pgShareDir}/$sq_pg_v/extension/vector.control" ] && sq_pg_vec="$sq_pg_any"; done < <(ls -1d "${pgLibDir}"/*/bin/postgres 2>/dev/null | sort -V); fi; sq_pg_dir="\${sq_pg_vec:-$sq_pg_any}"`,

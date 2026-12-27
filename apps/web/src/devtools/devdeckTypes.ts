@@ -449,7 +449,7 @@ function dedupeStrings(items: ReadonlyArray<unknown>): ReadonlyArray<string> {
 }
 
 const SYNC_FAILURE_RE =
-  /(?<![A-Za-z0-9-])(failed|errors?|unreachable|needs-admin|permission denied|timed out|exited [1-9]\d*|refused|corrupt)(?![A-Za-z0-9-])/i;
+  /(?<![A-Za-z0-9-])(failed|errors?|unreachable|needs-admin|permission denied|timed out|exited [1-9]\d*|refused|corrupt|replace with a real directory|expected directory at)(?![A-Za-z0-9-])/i;
 
 function extractDriftState(item: DevdeckDriftEntry): string {
   if (typeof item === "string") return "";
@@ -481,7 +481,7 @@ function classifyHostProblem(input: {
     const text = extractDriftText(entry);
     if (!text) continue;
     const state = extractDriftState(entry);
-    if (state === "error" || state === "failed" || state === "unreachable") {
+    if (state === "error" || state === "failed" || state === "unreachable" || state === "unknown") {
       syncErrorLines.push(text);
     } else if (state === "needs-root" || state === "needs-admin") {
       needsRootDriftLines.push(text);

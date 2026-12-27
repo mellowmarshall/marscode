@@ -17,7 +17,6 @@ import type { CliIo, CliOptions } from "./cli.ts";
 import { DEPLOY_USAGE, parseDeployArgs } from "./deployCli.ts";
 import {
   currentBranch,
-  git,
   gitOut,
   resolveBaseBranch,
   resolveRepoSlug,
@@ -147,7 +146,13 @@ async function createBranchBundleBase64(input: {
       ...(mergeBase ? [`^${mergeBase}`] : []),
       `refs/heads/${branch}`,
     ];
-    const created = await git(deps.run, worktree, bundleArgs);
+    // `git bundle create` executes no hooks, so avoid `-c core.hooksPath=/dev/null` for compatibility with older host-guards.
+    const created = await deps.run({
+      command: "git",
+      args: bundleArgs,
+      cwd: worktree,
+      env: { GIT_TERMINAL_PROMPT: "0" },
+    });
     if (created.exitCode !== 0) {
       return {
         ok: false,

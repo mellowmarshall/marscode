@@ -9,6 +9,7 @@ import { syncProvisionHostExceptions } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest, type CiHostEntry } from "./ciHosts.ts";
 import { computeHostLacks, isToolOutOfScope } from "./ciToolVersion.ts";
 import { execOnHost, probeCiHost, type HostExecDeps } from "./hostProbe.ts";
+import { maybeRepairHostPrefix, verifyPrefixDriftAfterRepair } from "./hostPrefixPolicy.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import {
   buildPayloadBundles,
@@ -180,6 +181,7 @@ export async function syncCiHostPayload(input: {
     NodeFS.rmSync(NodePath.dirname(payloadFile), { recursive: true, force: true });
   }
   const unpackScript = [
+    "umask 022",
     `d=${REMOTE_PAYLOAD_DIR}`,
     'mkdir -p "$(dirname "$d")"',
     'next="$d.next.$$"',
@@ -218,6 +220,8 @@ export async function provisionCiHost(input: {
   readonly sourceRef?: string | undefined;
   /** When true with `marscodeRoot`, skip payload upload if `.marscode-payload-sha` already matches and warn-continue on sync failure. */
   readonly syncPayloadIfStale?: boolean | undefined;
+  /** When true, runs TOCTOU-safe prefix permission repair even when `onlyTools` is set (default: `!onlyTools`). */
+  readonly repairPrefix?: boolean | undefined;
   /** Restrict provisioning to this subset of tool names (used by automated drift convergence). */
   readonly onlyTools?: ReadonlyArray<string> | undefined;
   /** When false, never executes root/sudo/WSL-root commands; owner root-grant approval remains required. */
@@ -235,6 +239,8 @@ export async function provisionCiHost(input: {
   readonly skippedRootTools?: ReadonlyArray<string> | undefined;
   /** Tools whose installer kept another install's CLI that the new one has no flag parity with. */
   readonly skippedTools?: ReadonlyArray<string> | undefined;
+  /** True when host prefix permissions were actually repaired (changed) during this provision pass. */
+  readonly prefixRepaired?: boolean | undefined;
 }> {
   const loaded = loadCiHostsManifest({ overridePath: input.manifestPath });
   if (!loaded.ok || !loaded.manifest) {
@@ -329,6 +335,17 @@ export async function provisionCiHost(input: {
   const skippedRootTools: string[] = [];
   const skippedTools: string[] = [];
   let failed = "";
+  const prefixOutcome = await maybeRepairHostPrefix({
+    shouldRepair: input.repairPrefix ?? !onlyNames,
+    hostName: host.name,
+    setup,
+    policy: manifest.prefix_policy,
+    preProbePrefixDrift: probe.__prefix_drift,
+    exec: (script, opts) => execOnHost(host, script, input.deps, opts),
+    onProgress: input.onProgress,
+  });
+  const { prefixRepaired, prefixNeedsVerify } = prefixOutcome;
+  if (prefixOutcome.failed && !failed) failed = prefixOutcome.failed;
 
   for (const [toolName, spec] of Object.entries(manifest.toolchain)) {
     if (onlyNames && !onlyNames.has(toolName)) continue;
@@ -411,7 +428,7 @@ export async function provisionCiHost(input: {
     }
   }
 
-  if (installedTools.length > 0 || guardsRefreshed) {
+  if (installedTools.length > 0 || guardsRefreshed || prefixNeedsVerify) {
     const afterProbe = await probeCiHost({
       queueRoot: input.queueRoot,
       manifest,
@@ -441,6 +458,15 @@ export async function provisionCiHost(input: {
             input.onProgress?.(failed);
           }
         }
+        if (prefixNeedsVerify) {
+          const msg = verifyPrefixDriftAfterRepair({
+            hostName: host.name,
+            rawPrefixDrift: afterProbe.__prefix_drift,
+            targeted: onlyNames !== null,
+            onProgress: input.onProgress,
+          });
+          if (msg && !failed) failed = msg;
+        }
       }
     }
   }
@@ -451,12 +477,20 @@ export async function provisionCiHost(input: {
   }
 
   return failed
-    ? { ok: false, message: failed, installedTools, skippedRootTools, skippedTools }
+    ? {
+        ok: false,
+        message: failed,
+        installedTools,
+        skippedRootTools,
+        skippedTools,
+        ...(prefixRepaired ? { prefixRepaired } : {}),
+      }
     : {
         ok: true,
         message: `Provisioned ${host.name}`,
         installedTools,
         skippedRootTools,
         skippedTools,
+        ...(prefixRepaired ? { prefixRepaired } : {}),
       };
 }

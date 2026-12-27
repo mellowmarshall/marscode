@@ -21,6 +21,7 @@
 # ~/.local/bin so interactive shells, device tooling and CI steps run the same
 # pinned binaries with no shadowing.
 set -euo pipefail
+umask 022
 
 ci_tool_name="ci-jvm"
 # shellcheck source=infra/ci-host/ci-download.sh

@@ -3,21 +3,34 @@ import * as NodeFS from "node:fs";
 import { DEFAULT_REMOTE_DATA_ROOT } from "./dataRootPolicy.ts";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { canonicalConfigHomeDir, marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 
 import { VERSION_RANGE_RE } from "./ciToolVersion.ts";
 import { applyToolCatalog } from "./ciHostsCatalog.ts";
+import {
+  extractCiHostEntries,
+  isValidSshAlias,
+  readCiHostEntries,
+  resolveCiHostsPath,
+} from "./ciHostsResolve.ts";
 import { validateToolBins } from "./ciPathConfinement.ts";
+import { validatePrefixPolicy, type CiPrefixPolicy } from "./hostPrefixPolicy.ts";
 import { validateToolRootCommands } from "./rootGrant.ts";
+
+export { extractCiHostEntries, isValidSshAlias, readCiHostEntries, resolveCiHostsPath };
 
 const TOOL_NAME_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const HOST_NAME_RE = /^[A-Za-z0-9._-]+$/;
 const SAFE_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const SAFE_SSH_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$/;
 const ROOT_PATH_RE = /^(\/[A-Za-z0-9._/-]+|~|~\/[A-Za-z0-9._/-]+)$/;
 const SOURCE_DEV_ROOT_RE = /^(~|\/home\/[^/]+|\/Users\/[^/]+)\/+dev(\/|$)/i;
-
-const MANIFEST_FIELDS = new Set(["schema", "note", "hosts", "toolchain", "guards"]);
+const MANIFEST_FIELDS = new Set([
+  "schema",
+  "note",
+  "hosts",
+  "toolchain",
+  "guards",
+  "prefix_policy",
+]);
 const HOST_FIELDS = new Set([
   "name",
   "ssh",
@@ -92,6 +105,7 @@ export interface CiHostsManifest {
   readonly hosts: ReadonlyArray<CiHostEntry>;
   readonly toolchain: Readonly<Record<string, CiToolEntry>>;
   readonly guards?: CiGuardsEntry | undefined;
+  readonly prefix_policy?: CiPrefixPolicy | undefined;
 }
 
 export interface ResolveCiHostsPathOptions {
@@ -105,10 +119,6 @@ export interface ManifestValidationResult {
   readonly manifest?: CiHostsManifest | undefined;
   readonly errors: ReadonlyArray<string>;
   readonly warnings: ReadonlyArray<string>;
-}
-
-export function isValidSshAlias(alias: string): boolean {
-  return SAFE_SSH_ALIAS_RE.test(alias);
 }
 
 export function isSafeHostName(name: string): boolean {
@@ -136,84 +146,6 @@ export function hostsCommandManifestOverride(
 ): string | undefined {
   if (env.HOST_GUARDS_TEST !== "1") return undefined;
   return env.SHIP_QUEUE_CI_HOSTS?.trim() || undefined;
-}
-
-/**
- * Resolves `ci-hosts.json`: `overridePath` (a caller's own, never the environment's), then
- * MarsCode's host-local file (`~/.local/lib/marscode/ci-hosts.json`, migrated once from the
- * retired queue's folder by the shared config-home loader).
- */
-export function resolveCiHostsPath(options: ResolveCiHostsPathOptions = {}): string | null {
-  const env = options.env ?? process.env;
-  const homeDir = options.homeDir ?? canonicalConfigHomeDir(env);
-
-  if (options.overridePath?.trim()) {
-    const p = options.overridePath.trim();
-    return isReadableFile(p) ? p : null;
-  }
-  const hostLocal = marscodeConfigPath("ci-hosts.json", { homeDir });
-  return isReadableFile(hostLocal) ? hostLocal : null;
-}
-
-function isReadableFile(filePath: string): boolean {
-  try {
-    return NodeFS.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Lenient host-list reader shared by MarsCode fleet discovery, host-config sync, and job-host
- * inference. Tolerates minimal manifests (e.g., unit-test fixtures that only declare `hosts`).
- */
-export function readCiHostEntries(
-  options: ResolveCiHostsPathOptions = {},
-): ReadonlyArray<CiHostEntry> {
-  const filePath = options.overridePath?.trim() || resolveCiHostsPath(options);
-  if (!filePath) return [];
-  try {
-    const raw = JSON.parse(NodeFS.readFileSync(filePath, "utf8")) as unknown;
-    return extractCiHostEntries(raw);
-  } catch {
-    return [];
-  }
-}
-
-export function extractCiHostEntries(raw: unknown): ReadonlyArray<CiHostEntry> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-  const hostsRaw = (raw as { readonly hosts?: unknown }).hosts;
-  if (!Array.isArray(hostsRaw)) return [];
-  const out: CiHostEntry[] = [];
-  for (const item of hostsRaw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const name = typeof rec.name === "string" ? rec.name.trim() : "";
-    if (!name) continue;
-    const ssh = typeof rec.ssh === "string" && rec.ssh.trim() ? rec.ssh.trim() : null;
-    if (ssh !== null && !isValidSshAlias(ssh)) continue;
-    const role = typeof rec.role === "string" && rec.role.trim() ? rec.role.trim() : "ci";
-    const defaultDataRoot = ssh === null ? "/data/Dev" : DEFAULT_REMOTE_DATA_ROOT;
-    const data_root =
-      typeof rec.data_root === "string" && rec.data_root.trim()
-        ? rec.data_root.trim()
-        : defaultDataRoot;
-    out.push({
-      name,
-      ssh,
-      role,
-      data_root,
-      ...(typeof rec.priority === "number" && Number.isInteger(rec.priority) && rec.priority >= 1
-        ? { priority: rec.priority }
-        : {}),
-      ...(isValidIpcFactor(rec.ipc_factor) ? { ipc_factor: rec.ipc_factor } : {}),
-      ...(typeof rec.wsl === "string" && rec.wsl.trim() ? { wsl: rec.wsl.trim() } : {}),
-      ...(rec.sudo === true ? { sudo: true } : {}),
-      ...(typeof rec.on === "string" && rec.on.trim() ? { on: rec.on.trim() } : {}),
-      ...(typeof rec.note === "string" ? { note: rec.note } : {}),
-    });
-  }
-  return out;
 }
 
 /** Strict closed-schema validator for `ci-hosts.json` (schema v1). */
@@ -445,6 +377,8 @@ export function validateCiHostsManifest(
     }
   }
 
+  const prefixRes = validatePrefixPolicy(obj.prefix_policy);
+  errors.push(...prefixRes.errors);
   if (errors.length > 0) return { ok: false, errors, warnings };
   return {
     ok: true,
@@ -454,6 +388,7 @@ export function validateCiHostsManifest(
       hosts,
       toolchain,
       ...(guards ? { guards } : {}),
+      ...(prefixRes.policy ? { prefix_policy: prefixRes.policy } : {}),
     },
     errors: [],
     warnings,
@@ -477,10 +412,11 @@ export function loadCiHostsManifest(
   try {
     raw = JSON.parse(NodeFS.readFileSync(filePath, "utf8")) as unknown;
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
       path: filePath,
-      errors: [`not readable JSON (${err instanceof Error ? err.message : String(err)})`],
+      errors: [`not readable JSON (${msg})`],
       warnings: [],
     };
   }

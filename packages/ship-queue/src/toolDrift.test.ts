@@ -580,6 +580,7 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
       __os: "linux",
       __arch: "x86_64",
       __home: "/srv/ci",
+      __prefix_drift: "ok",
       git: "2.45.0",
       node: "20.11.0",
     });

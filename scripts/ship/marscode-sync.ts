@@ -55,6 +55,7 @@ function logErr(message: string): void {
 }
 
 export function runSync(options: SyncCliOptions): void {
+  process.umask(0o022);
   const homeDir = NodeOS.homedir();
   const nodeBin = NodeFS.realpathSync(process.execPath);
   const headSha = resolveHeadSha(options);

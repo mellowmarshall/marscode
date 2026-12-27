@@ -201,7 +201,8 @@ export async function reconcileToolDrift(
         prevHostState.lastRootRequestAtMs !== undefined &&
         hostCheckMs - prevHostState.lastRootRequestAtMs < maxBackoffMs);
     const canAskRoot = Boolean(grantPlan && input.requestRootApproval && !rootCooledDown);
-    const hasWork = autoSpecs.length > 0 || canAskRoot;
+    const shouldRepairPrefix = hostDrift.autoRepairablePrefix === true;
+    const hasWork = autoSpecs.length > 0 || canAskRoot || shouldRepairPrefix;
 
     if (!hasWork) {
       if (hostDrift.rootRequiredTools.length > 0) {
@@ -306,7 +307,7 @@ export async function reconcileToolDrift(
       }
 
       const targetSpecs = [...new Set([...autoSpecs, ...approvedRootSpecs])].toSorted();
-      if (targetSpecs.length === 0) continue;
+      if (targetSpecs.length === 0 && !shouldRepairPrefix) continue;
 
       attempted.push(hostDrift.host);
       const resolvedMarscodeRoot =
@@ -321,6 +322,7 @@ export async function reconcileToolDrift(
         sourceRef: input.sourceRef,
         syncPayloadIfStale: true,
         onlyTools: targetSpecs,
+        repairPrefix: shouldRepairPrefix,
         allowRoot: approvedRootTools.length > 0,
         ...(approvedRootTools.length > 0 ? { allowedRootTools: approvedRootTools } : {}),
         onProgress: input.onProgress,
@@ -328,7 +330,10 @@ export async function reconcileToolDrift(
       });
       const finishedAtMs = nowFn();
       if (prov.ok) {
-        const installed = prov.installedTools ?? [];
+        const installed = [
+          ...(prov.installedTools ?? []),
+          ...(prov.prefixRepaired ? ["prefix-perms"] : []),
+        ];
         if (installed.length > 0) {
           provisioned.push({ host: hostDrift.host, tools: installed });
         }

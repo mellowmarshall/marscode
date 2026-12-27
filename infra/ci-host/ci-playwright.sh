@@ -31,6 +31,7 @@
 # stable release at its next provision. npm checks the package's registry
 # integrity; Playwright downloads its own builds.
 set -euo pipefail
+umask 022
 
 t="$HOME/.local/share/ship-queue-ci"
 p="$t/npm/lib/node_modules/playwright-core"

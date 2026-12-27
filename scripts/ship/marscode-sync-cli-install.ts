@@ -33,8 +33,8 @@ export function atomicInstallNodeCli(
     throw new Error(`marscode-sync: missing built bundle ${bundleSrc}`);
   }
   const releasesDir = NodePath.join(opts.libDir, ".releases");
-  NodeFS.mkdirSync(opts.binDir, { recursive: true });
-  NodeFS.mkdirSync(releasesDir, { recursive: true });
+  NodeFS.mkdirSync(opts.binDir, { recursive: true, mode: 0o755 });
+  NodeFS.mkdirSync(releasesDir, { recursive: true, mode: 0o755 });
   const releaseInstallLock = acquireSyncLock(NodePath.join(opts.libDir, ".install.lock"));
 
   const linkTmp = NodePath.join(opts.libDir, `.${target.binName}.next.${process.pid}`);

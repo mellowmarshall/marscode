@@ -2,6 +2,8 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { stripHostMetaProbeKeys } from "./hostPrefixPolicy.ts";
+
 export const PASS_RECORD_SCHEMA = 1;
 export const PASS_KEEP_DAYS = 14;
 export const PASS_KEEP_PER_STAGE = 200;
@@ -141,7 +143,7 @@ export function createPassClaim(input: {
     command: input.command,
     context: input.context,
     excludes: [...new Set(input.excludes ?? [])].toSorted(),
-    tools: { ...input.tools },
+    tools: stripHostMetaProbeKeys(input.tools),
     at: Math.floor(input.nowEpochSec),
     ...(report ? { report } : {}),
   };

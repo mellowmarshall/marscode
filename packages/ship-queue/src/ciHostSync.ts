@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import { syncExceptionsToRemoteHost } from "./ciExceptionsSync.ts";
 import { loadCiHostsManifest, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
 import { execOnHost, type HostExecDeps } from "./hostProbe.ts";
+import { runHostPrefixRepair } from "./hostPrefixPolicy.ts";
 import { provisionCiHost, SKIPPED_INSTALL, syncCiHostPayload } from "./hostProvision.ts";
 import {
   payloadBundleCacheDir,
@@ -45,6 +46,15 @@ export async function reconcileMarscodeToolsOnHost(input: {
   const installedTools: string[] = [];
   const skippedTools: string[] = [];
   let failed = "";
+
+  const repair = await runHostPrefixRepair({
+    hostName: host.name,
+    setup,
+    policy: manifest.prefix_policy,
+    exec: (script, opts) => execOnHost(host, script, input.deps, opts),
+    onProgress: input.onProgress,
+  });
+  if (!repair.ok && !failed) failed = repair.line;
 
   for (const toolName of MARSCODE_PAYLOAD_TOOLS) {
     const spec = manifest.toolchain[toolName];

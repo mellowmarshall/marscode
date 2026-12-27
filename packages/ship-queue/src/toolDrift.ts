@@ -16,6 +16,12 @@ import {
   type ToolCheckState,
 } from "./ciToolVersion.ts";
 import { isHostOff, probeCiHost, readProbeFile, type HostExecDeps } from "./hostProbe.ts";
+import {
+  hasAutoRepairablePrefixDrift,
+  HOST_PREFIX_POLICY_REPO,
+  parsePrefixDrift,
+  type PrefixDriftItem,
+} from "./hostPrefixPolicy.ts";
 import { collectRepoToolRequirements, type RepoToolRequirement } from "./repoRequirements.ts";
 import { rootCommandOf } from "./rootGrant.ts";
 
@@ -37,6 +43,8 @@ export interface HostToolDrift {
   readonly autoProvisionableTools: ReadonlyArray<string>;
   readonly rootRequiredTools: ReadonlyArray<string>;
   readonly affectedRepos: ReadonlyArray<string>;
+  readonly prefixDrift?: ReadonlyArray<PrefixDriftItem> | undefined;
+  readonly autoRepairablePrefix?: boolean | undefined;
 }
 
 export interface RepoStrandingStatus {
@@ -317,9 +325,23 @@ export function evaluateToolDrift(input: {
     }
   }
 
+  const prefixDriftByHost = new Map<string, ReadonlyArray<PrefixDriftItem>>();
+  for (const h of probedHosts) {
+    const items = parsePrefixDrift(h.probe.__prefix_drift);
+    if (items.length === 0) continue;
+    prefixDriftByHost.set(h.entry.name, items);
+    let rec = hostMissingMap.get(h.entry.name);
+    if (!rec) {
+      rec = { info: h, missingByTool: new Map(), affectedRepos: new Set() };
+      hostMissingMap.set(h.entry.name, rec);
+    }
+    rec.affectedRepos.add(HOST_PREFIX_POLICY_REPO);
+  }
+
   const hosts: HostToolDrift[] = [...hostMissingMap.values()]
     .map(({ info, missingByTool, affectedRepos }) => {
       const missing = [...missingByTool.values()].toSorted((a, b) => a.tool.localeCompare(b.tool));
+      const pDrift = prefixDriftByHost.get(info.entry.name);
       return {
         host: info.entry.name,
         arch: info.arch,
@@ -334,6 +356,9 @@ export function evaluateToolDrift(input: {
           .map((m) => m.tool)
           .toSorted(),
         affectedRepos: [...affectedRepos].toSorted(),
+        ...(pDrift
+          ? { prefixDrift: pDrift, autoRepairablePrefix: hasAutoRepairablePrefixDrift(pDrift) }
+          : {}),
       };
     })
     .toSorted((a, b) => a.host.localeCompare(b.host));
@@ -430,8 +455,12 @@ export function formatToolDriftReport(report: ToolDriftReport): string {
       const specs = h.missing.map((m) => `${m.spec}[${m.have}]`).join(", ");
       const rootTag =
         h.rootRequiredTools.length > 0 ? ` needs-root=${h.rootRequiredTools.join(",")}` : "";
+      const prefixTag =
+        h.prefixDrift && h.prefixDrift.length > 0
+          ? ` prefix=${h.prefixDrift.map((p) => p.raw).join(",")}`
+          : "";
       lines.push(
-        `DRIFT host=${h.host} (${h.arch || "unknown"}) missing=${specs}${rootTag} repos=${h.affectedRepos.join(",")}`,
+        `DRIFT host=${h.host} (${h.arch || "unknown"}) missing=${specs || "none"}${prefixTag}${rootTag} repos=${h.affectedRepos.join(",")}`,
       );
     }
   }

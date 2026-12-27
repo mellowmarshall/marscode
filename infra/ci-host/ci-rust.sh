@@ -25,6 +25,7 @@
 # toolchain, or whose default toolchain is older than TOOLCHAIN, gets this one
 # as its default (a newer default is kept). Never the sh.rustup.rs script. Bash 3.2.
 set -euo pipefail
+umask 022
 # Off for the whole script: even `rustup --version` installs a missing active
 # toolchain (a rust-toolchain.toml where it runs) when this is on. The explicit
 # `rustup toolchain install` below is not an install on use, so it still runs.

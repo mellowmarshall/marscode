@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One pinned Renovate install on the queue hub. Does not enable any repo.
 set -euo pipefail
+umask 022
 data_root="${SHIP_QUEUE_DATA_ROOT:-$HOME/.local/share/ship-queue-ci}"
 runtime="$data_root/renovate-runtime"
 version=44.236.5

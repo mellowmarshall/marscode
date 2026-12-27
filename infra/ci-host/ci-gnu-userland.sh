@@ -23,6 +23,7 @@
 # the older ones go. CI_PATH_SETUP puts gnu/bin first on the CI's PATH.
 # Linux hosts have the GNU userland natively: the tool is darwin-only.
 set -euo pipefail
+umask 022
 
 # The bundle's version, gnu/BUNDLE: the tool's probe reads it, and a change
 # below raises it so every Mac is drift until it is rebuilt.
