@@ -1,11 +1,7 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  ServerProviderUsageLimits,
-  UsageLimitSourceAccount,
-  UsageLimitSourceSnapshots,
-} from "@t3tools/contracts/providerUsageLimits";
+import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import {
   type ServerProvider,
   type ServerProviderModel,
@@ -17,13 +13,10 @@ import {
 } from "@t3tools/contracts/settings";
 
 import {
-  applicableUsageLimitsWindows,
-  exhaustedUsageLimitsWindow,
-  hubRoutes,
-  instanceHubs,
-  matchingUsageSourceAccounts,
-  remainingPercent,
-} from "./usageLimits.ts";
+  tryResolvePooledAntigravityFallback,
+  tryResolvePooledAntigravityNewThread,
+} from "./antigravityPoolNewThread.ts";
+import { findUsageExhaustion, minimumRemainingPercent } from "./newThreadUsageLimits.ts";
 
 export interface ResolveNewThreadModelSelectionInput {
   readonly defaultSelection: ModelSelection | null;
@@ -75,57 +68,6 @@ function isUsableProviderForNewThread(
   return true;
 }
 
-function earliestResetAt(resets: ReadonlyArray<string | undefined>): string | null {
-  let best: { ms: number; iso: string } | null = null;
-  for (const raw of resets) {
-    if (!raw) continue;
-    const ms = Date.parse(raw);
-    if (!Number.isFinite(ms)) continue;
-    if (!best || ms < best.ms) best = { ms, iso: raw };
-  }
-  return best?.iso ?? null;
-}
-
-function routedHubAccounts(
-  provider: ServerProvider,
-  model: string,
-  sources: UsageLimitSourceSnapshots,
-): { readonly hasHub: boolean; readonly accounts: ReadonlyArray<UsageLimitSourceAccount> } {
-  const hubs = instanceHubs(provider, sources).filter((source) => !source.error);
-  if (hubs.length === 0) return { hasHub: false, accounts: [] };
-  const routes = hubRoutes(hubs, provider.driver, model);
-  return {
-    hasHub: true,
-    accounts: hubs.flatMap((source) => source.accounts.filter(routes)),
-  };
-}
-
-function hasUsableDirectLimits(provider: ServerProvider): provider is ServerProvider & {
-  readonly usageLimits: ServerProviderUsageLimits;
-} {
-  return Boolean(
-    provider.usageLimits &&
-    !provider.usageLimits.unavailable &&
-    provider.usageLimits.windows.length > 0,
-  );
-}
-
-function newestMatchingSourceAccount(
-  provider: ServerProvider,
-  providers: readonly ServerProvider[],
-  sources: UsageLimitSourceSnapshots,
-): UsageLimitSourceAccount | null {
-  const matched = matchingUsageSourceAccounts(provider, providers, sources).filter(
-    (account) => !account.usageLimits.unavailable && account.usageLimits.windows.length > 0,
-  );
-  if (matched.length === 0) return null;
-  return matched.reduce((best, current) =>
-    Date.parse(current.usageLimits.checkedAt) > Date.parse(best.usageLimits.checkedAt)
-      ? current
-      : best,
-  );
-}
-
 function modelSubProviderUnavailable(provider: ServerProvider | undefined, model: string): boolean {
   const subProvider = provider?.models.find(
     (entry) => entry.slug === model || entry.aliases?.includes(model),
@@ -136,120 +78,6 @@ function modelSubProviderUnavailable(provider: ServerProvider | undefined, model
       (entry) => entry.name === subProvider && entry.unavailableReason !== undefined,
     ),
   );
-}
-
-function findUsageExhaustion(
-  provider: ServerProvider | undefined,
-  model: string,
-  providers: readonly ServerProvider[],
-  sources: UsageLimitSourceSnapshots,
-  now: number,
-): { readonly resetsAt: string | null } | null {
-  if (!provider) return null;
-  const direct = exhaustedUsageLimitsWindow(
-    provider.usageLimits,
-    provider.driver,
-    now,
-    model,
-    provider.models,
-  );
-  if (direct) return { resetsAt: direct.resetsAt ?? null };
-  if (sources.length === 0) return null;
-
-  const { hasHub, accounts: hubAccounts } = routedHubAccounts(provider, model, sources);
-  if (hasHub && hubAccounts.length > 0) {
-    const resets: Array<string | undefined> = [];
-    for (const account of hubAccounts) {
-      if (account.usageLimits.unavailable) return null;
-      const exhausted = exhaustedUsageLimitsWindow(
-        account.usageLimits,
-        account.driver,
-        now,
-        model,
-        account.driver === provider.driver ? provider.models : [],
-      );
-      if (!exhausted) return null;
-      resets.push(exhausted.resetsAt);
-    }
-    return { resetsAt: earliestResetAt(resets) };
-  }
-
-  if (hasUsableDirectLimits(provider)) return null;
-  const newest = newestMatchingSourceAccount(provider, providers, sources);
-  if (!newest) return null;
-  const matchedExhausted = exhaustedUsageLimitsWindow(
-    newest.usageLimits,
-    newest.driver,
-    now,
-    model,
-    provider.models,
-  );
-  return matchedExhausted ? { resetsAt: matchedExhausted.resetsAt ?? null } : null;
-}
-
-function limitsRemainingPercent(
-  usageLimits: ServerProviderUsageLimits | undefined,
-  driver: ServerProvider["driver"],
-  now: number,
-  model: string,
-  models: ServerProvider["models"],
-): number | null {
-  if (!usageLimits || usageLimits.unavailable || usageLimits.windows.length === 0) {
-    return null;
-  }
-  const active = applicableUsageLimitsWindows(usageLimits, driver, now, model, models);
-  if (active.length === 0) return null;
-  if (driver === "cursor") {
-    const api = active.find((window) => window.id === "apiPercentUsed");
-    const auto = active.find((window) => window.id === "autoPercentUsed");
-    if (/^(auto|default|grok|composer)/.test(model)) {
-      const candidates = [api, auto].filter(
-        (window): window is NonNullable<typeof window> => window !== undefined,
-      );
-      return candidates.length > 0 ? Math.max(...candidates.map(remainingPercent)) : null;
-    }
-    return api ? remainingPercent(api) : null;
-  }
-  return Math.min(...active.map(remainingPercent));
-}
-
-function minimumRemainingPercent(
-  provider: ServerProvider,
-  model: string,
-  providers: readonly ServerProvider[],
-  sources: UsageLimitSourceSnapshots,
-  now: number,
-): number | null {
-  const directRemaining = limitsRemainingPercent(
-    provider.usageLimits,
-    provider.driver,
-    now,
-    model,
-    provider.models,
-  );
-  if (directRemaining !== null) return directRemaining;
-  if (sources.length === 0) return null;
-
-  const { hasHub, accounts: hubAccounts } = routedHubAccounts(provider, model, sources);
-  if (hasHub && hubAccounts.length > 0) {
-    const remaining = hubAccounts
-      .map((account) =>
-        limitsRemainingPercent(
-          account.usageLimits,
-          account.driver,
-          now,
-          model,
-          account.driver === provider.driver ? provider.models : [],
-        ),
-      )
-      .filter((value): value is number => value !== null);
-    return remaining.length > 0 ? Math.max(...remaining) : null;
-  }
-
-  const newest = newestMatchingSourceAccount(provider, providers, sources);
-  return newest
-    ? limitsRemainingPercent(newest.usageLimits, newest.driver, now, model, provider.models)
-    : null;
 }
 
 function resolveModelSlug(provider: ServerProvider, model: string): string {
@@ -409,28 +237,41 @@ function selectFallbackCandidate(
 ): ModelSelection | null {
   const sources = input.usageLimitSources ?? [];
   if (input.fallbackSelection) {
-    const fallbackProvider = input.providers.find(
-      (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
-    );
-    const sameAsExcluded =
-      excludedSelection !== null &&
-      fallbackProvider !== undefined &&
-      input.fallbackSelection.instanceId === excludedSelection.instanceId &&
-      resolveModelSlug(fallbackProvider, input.fallbackSelection.model) ===
-        resolveModelSlug(fallbackProvider, excludedSelection.model);
-    if (
-      !sameAsExcluded &&
-      !modelSubProviderUnavailable(fallbackProvider, input.fallbackSelection.model) &&
-      isUsableProviderForNewThread(fallbackProvider, input.settings, input.projectId) &&
-      !findUsageExhaustion(
-        fallbackProvider,
-        input.fallbackSelection.model,
-        input.providers,
-        sources,
-        input.now,
-      )
-    ) {
-      return input.fallbackSelection;
+    const pooledFallback = tryResolvePooledAntigravityFallback({
+      fallbackSelection: input.fallbackSelection,
+      excludedSelection,
+      providers: input.providers,
+      now: input.now,
+      settings: input.settings,
+      projectId: input.projectId,
+      sources,
+    });
+    if (pooledFallback !== undefined) {
+      if (pooledFallback !== null) return pooledFallback;
+    } else {
+      const fallbackProvider = input.providers.find(
+        (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
+      );
+      const sameAsExcluded =
+        excludedSelection !== null &&
+        fallbackProvider !== undefined &&
+        input.fallbackSelection.instanceId === excludedSelection.instanceId &&
+        resolveModelSlug(fallbackProvider, input.fallbackSelection.model) ===
+          resolveModelSlug(fallbackProvider, excludedSelection.model);
+      if (
+        !sameAsExcluded &&
+        !modelSubProviderUnavailable(fallbackProvider, input.fallbackSelection.model) &&
+        isUsableProviderForNewThread(fallbackProvider, input.settings, input.projectId) &&
+        !findUsageExhaustion(
+          fallbackProvider,
+          input.fallbackSelection.model,
+          input.providers,
+          sources,
+          input.now,
+        )
+      ) {
+        return input.fallbackSelection;
+      }
     }
   }
   return (
@@ -454,6 +295,19 @@ export function resolveNewThreadModelSelection(
     return candidate ? { selection: candidate, fallback: null } : unchanged;
   }
 
+  const pooledResult = tryResolvePooledAntigravityNewThread({
+    selection,
+    providers: input.providers,
+    now: input.now,
+    settings: input.settings,
+    projectId: input.projectId,
+    sources,
+    fallbackWhenUnavailable: input.fallbackWhenUnavailable,
+    nullWhenAllUnavailable: input.nullWhenAllUnavailable,
+    selectFallback: (poolProvider, excluded) =>
+      selectFallbackCandidate(input, poolProvider, excluded),
+  });
+  if (pooledResult !== null) return pooledResult;
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
   const projectEnabled =
     !provider ||

@@ -16,6 +16,7 @@ import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   AgentFeedbackMode,
@@ -78,6 +79,7 @@ import { AgentInstructionsSettings } from "./AgentInstructionsSettings";
 import { SnoozePresetsRow, sameSnoozePresets } from "./SnoozePresetsSettings";
 import { useDesktopUpdateState, useRunningAppVersion } from "../../state/desktopUpdate";
 import { managedTelemetryOffMessage, usePrimaryManagedPolicy } from "../../state/managedPolicy";
+import { useEnvironmentsWithScope } from "../../state/session";
 import {
   getTextGenerationModelOptionsByInstance,
   resolveAppModelSelectionState,
@@ -483,6 +485,19 @@ export function useSettingsRestore(onRestored?: () => void) {
   } = useTheme();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const settingsScope = useOptionalSettingsScope();
+  const scopedTargets = settingsScope?.targets ?? [];
+  const providerManageableEnvIds = useEnvironmentsWithScope(
+    scopedTargets,
+    AuthProvidersManageScope,
+  );
+  const canResetAntigravityPooling =
+    scopedTargets.length > 0 &&
+    scopedTargets.every((target) => providerManageableEnvIds.has(target.environmentId));
+  const isAntigravityPoolingDirty =
+    canResetAntigravityPooling &&
+    settings.antigravityAccountPoolingEnabled !==
+      DEFAULT_UNIFIED_SETTINGS.antigravityAccountPoolingEnabled;
 
   const isTextGenerationModelDirty = !Equal.equals(
     settings.textGenerationModelSelection ?? null,
@@ -629,6 +644,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.enableProviderUpdateChecks !== DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks
       ? [gt`Provider update checks`]
       : []),
+    ...(isAntigravityPoolingDirty ? [gt`Pool Antigravity accounts`] : []),
     ...(settings.continueThreadsAfterServerUpdate !==
     DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate
       ? [gt`Continue threads after restarts`]
@@ -770,6 +786,12 @@ export function useSettingsRestore(onRestored?: () => void) {
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
+      ...(isAntigravityPoolingDirty
+        ? {
+            antigravityAccountPoolingEnabled:
+              DEFAULT_UNIFIED_SETTINGS.antigravityAccountPoolingEnabled,
+          }
+        : {}),
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
       keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,

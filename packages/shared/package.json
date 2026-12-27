@@ -225,6 +225,7 @@
     "./githubAttribution": "./src/githubAttribution.ts",
     "./keybindingOverrides": "./src/keybindingOverrides.ts",
     "./newThreadModelSelection": "./src/newThreadModelSelection.ts",
+    "./antigravityPool": "./src/antigravityPool.ts",
     "./procIdentity": "./src/procIdentity.ts",
     "./usageLimitsHealth": "./src/usageLimitsHealth.ts"
   },

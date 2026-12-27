@@ -73,6 +73,16 @@ export function UsageLimitsPooled({
   const [combinedDrivers, setCombinedDrivers] = useState<ReadonlySet<string>>(
     () => new Set(readUsagePagePreferences().combinedLimitDrivers ?? []),
   );
+  const [stackedDrivers, setStackedDrivers] = useState<ReadonlySet<string>>(
+    () => new Set(readUsagePagePreferences().stackedLimitDrivers ?? []),
+  );
+  const antigravityPoolingEnabled = [...presentations.values()].some(
+    (presentation) =>
+      presentation.serverConfig?.settings?.antigravityAccountPoolingEnabled === true,
+  );
+  const isDriverCombined = (driver: string) =>
+    combinedDrivers.has(driver) ||
+    (driver === "antigravity" && antigravityPoolingEnabled && !stackedDrivers.has(driver));
   const [accountNames, setAccountNames] = useState<Readonly<Record<string, string>>>(
     () => readUsagePagePreferences().limitAccountNames ?? {},
   );
@@ -105,11 +115,21 @@ export function UsageLimitsPooled({
   }
 
   const toggleCombined = (driver: string, nextCombined: boolean) => {
-    const next = new Set(combinedDrivers);
-    if (nextCombined) next.add(driver);
-    else next.delete(driver);
-    setCombinedDrivers(next);
-    patchUsagePagePreferences({ combinedLimitDrivers: [...next] });
+    const nextCombinedSet = new Set(combinedDrivers);
+    const nextStackedSet = new Set(stackedDrivers);
+    if (nextCombined) {
+      nextCombinedSet.add(driver);
+      nextStackedSet.delete(driver);
+    } else {
+      nextCombinedSet.delete(driver);
+      nextStackedSet.add(driver);
+    }
+    setCombinedDrivers(nextCombinedSet);
+    setStackedDrivers(nextStackedSet);
+    patchUsagePagePreferences({
+      combinedLimitDrivers: [...nextCombinedSet],
+      stackedLimitDrivers: [...nextStackedSet],
+    });
   };
 
   const renameAccount = (accountKey: string, nextName: string) => {
@@ -123,7 +143,7 @@ export function UsageLimitsPooled({
   let aheadOrTight = 0;
   let depleted = 0;
   for (const pool of pools) {
-    if (pool.accounts.length > 1 && combinedDrivers.has(String(pool.driver))) {
+    if (pool.accounts.length > 1 && isDriverCombined(String(pool.driver))) {
       const primary = classifyPoolWindows(pool).primary;
       if (!primary) continue;
       const health = buildCombinedPoolBar(primary, now);
@@ -195,7 +215,7 @@ export function UsageLimitsPooled({
           pool={pool}
           externalLinks={externalLinks.filter((link) => link.driver === pool.driver)}
           recovery={recoveryByDriver.get(pool.driver)}
-          combined={combinedDrivers.has(String(pool.driver))}
+          combined={isDriverCombined(String(pool.driver))}
           onToggleCombined={toggleCombined}
           customNames={accountNames}
           onRename={renameAccount}

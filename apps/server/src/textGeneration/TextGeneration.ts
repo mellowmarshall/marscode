@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -15,6 +16,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as AntigravityPoolRouter from "../provider/AntigravityPoolRouter.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -73,17 +75,29 @@ export const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const sourceControl = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const antigravityPoolRouterOpt = yield* Effect.serviceOption(
+    AntigravityPoolRouter.AntigravityPoolRouter,
+  );
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
   const generate = Effect.fn("TextGeneration.generate")(function* <A>(
     operation: TextGenerationOp,
-    selection: ModelSelection,
+    initialSelection: ModelSelection,
     projectId: ProjectId | null | undefined,
     invoke: (
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
+    options?: { readonly disableFallback?: boolean | undefined },
   ) {
+    const disableFallback = options?.disableFallback === true;
+    let selection =
+      !disableFallback && Option.isSome(antigravityPoolRouterOpt)
+        ? yield* antigravityPoolRouterOpt.value.routeModelSelection({
+            modelSelection: initialSelection,
+            projectId,
+          })
+        : initialSelection;
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
     const investigation =
@@ -120,7 +134,16 @@ export const make = Effect.gen(function* () {
             ?.supportsTextGeneration === false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
-    if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
+    const quotaExhausted = Boolean(exhaustedUsageWindow(selected, now, selection.model));
+    if (unusable || quotaExhausted) {
+      if (disableFallback) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: quotaExhausted
+            ? `Provider instance '${selection.instanceId}' usage limit is exhausted.`
+            : `Provider instance '${selection.instanceId}' is unavailable for ${operation}.`,
+        });
+      }
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -234,6 +257,7 @@ export const make = Effect.gen(function* () {
           input.projectId,
           (service, modelSelection) =>
             service.generatePlaybookChallenge({ ...input, modelSelection }),
+          { disableFallback: input.disableFallback },
         );
       },
     ),

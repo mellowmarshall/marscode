@@ -592,6 +592,63 @@ it.effect(
     }),
 );
 
+it.effect(
+  "refuses silent provider fallback during playbook challenge when disableFallback is set",
+  () =>
+    Effect.gen(function* () {
+      const ANTIGRAVITY_ID = ProviderInstanceId.make("antigravity");
+      const ANTIGRAVITY_2_ID = ProviderInstanceId.make("antigravity_2");
+      const calls: string[] = [];
+      const layer = makeChallengeLayer({
+        instances: [
+          makeChallengeInstance({
+            instanceId: ANTIGRAVITY_ID,
+            driver: "antigravity",
+            model: ANTIGRAVITY_DEFAULT_MODEL,
+            enabled: false,
+            textGeneration: TextGenerationOperations.fromRunner("AntigravityTextGen", (req) => {
+              calls.push("antigravity");
+              return TextGenerationOperations.decodeJsonReply(
+                req,
+                "Antigravity",
+                JSON.stringify(CHALLENGE_REPLY),
+              );
+            }),
+          }),
+          makeChallengeInstance({
+            instanceId: ANTIGRAVITY_2_ID,
+            driver: "antigravity",
+            model: ANTIGRAVITY_DEFAULT_MODEL,
+            textGeneration: TextGenerationOperations.fromRunner("Antigravity2TextGen", (req) => {
+              calls.push("antigravity_2");
+              return TextGenerationOperations.decodeJsonReply(
+                req,
+                "Antigravity",
+                JSON.stringify(CHALLENGE_REPLY),
+              );
+            }),
+          }),
+        ],
+        providerInstances: {
+          [ANTIGRAVITY_ID]: { driver: ProviderDriverKind.make("antigravity"), enabled: false },
+          [ANTIGRAVITY_2_ID]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+        },
+      });
+      const service = yield* TextGeneration.TextGeneration.pipe(Effect.provide(layer));
+      const err = yield* service
+        .generatePlaybookChallenge({
+          cwd: "/tmp/repo",
+          prompt: "Check the diff",
+          outputSchema: ChallengeSchema,
+          modelSelection: { instanceId: ANTIGRAVITY_ID, model: ANTIGRAVITY_DEFAULT_MODEL },
+          disableFallback: true,
+        })
+        .pipe(Effect.flip);
+      expect(err._tag).toBe("TextGenerationError");
+      expect(calls).toEqual([]);
+    }),
+);
+
 it.effect("a provider update does not hold a branch name past its timeout", () =>
   Effect.gen(function* () {
     const instanceId = ProviderInstanceId.make("codex");

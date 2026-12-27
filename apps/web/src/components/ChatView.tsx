@@ -1665,12 +1665,18 @@ export default function ChatView(props: ChatViewProps) {
     automaticEnvironment,
     autoUpdateEnvironments,
   });
+  const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
   const providerInstanceEntries = providerInstanceEntriesFor(
     providerStatuses,
     settings,
     activeProject?.id ?? null,
+    {
+      pinnedInstanceId:
+        activeThread && threadHasStarted(activeThread)
+          ? (activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId ?? null)
+          : null,
+    },
   );
-  const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
   const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [

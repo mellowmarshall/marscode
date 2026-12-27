@@ -7,6 +7,10 @@ import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageL
 import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
 import { marscodeConfigPath } from "@t3tools/guard-protocol/config-home";
 import { normalizeProviderId } from "@t3tools/playbook/modelClassify";
+import {
+  antigravityPoolHealthForModel,
+  isAntigravityInstanceId,
+} from "@t3tools/shared/antigravityPool";
 
 import {
   normalizeHostConfig,
@@ -203,12 +207,15 @@ export function resolveReviewRolePlan(
     readonly providers?: ReadonlyArray<ServerProvider> | undefined;
     readonly limitSources?: ReadonlyArray<UsageLimitSourceSnapshot> | undefined;
     readonly availability?: Readonly<Record<string, boolean>> | undefined;
+    readonly antigravityPoolingEnabled?: boolean | undefined;
     readonly nowMs?: number | undefined;
   } = {},
 ): ResolvedRolePlan {
   const roleCfg = config[role];
   const threshold = roleCfg.min_remaining_pct;
   const nowMs = options.nowMs ?? Date.now();
+  const providers = options.providers ?? [];
+  const antigravityPooling = options.antigravityPoolingEnabled === true;
   const usageOptions = {
     providers: options.providers,
     limitSources: options.limitSources,
@@ -216,7 +223,7 @@ export function resolveReviewRolePlan(
   };
 
   const availFromProviders: Record<string, boolean> = {};
-  for (const prov of options.providers ?? []) {
+  for (const prov of providers) {
     availFromProviders[normalizeProviderId(prov.instanceId)] =
       prov.enabled &&
       prov.installed &&
@@ -225,12 +232,23 @@ export function resolveReviewRolePlan(
       prov.auth.status !== "unauthenticated" &&
       isProviderAvailable(prov);
   }
+  const anyAntigravityAvailable = providers.some(
+    (prov) =>
+      prov.driver === "antigravity" && availFromProviders[normalizeProviderId(prov.instanceId)],
+  );
   const hasExplicitAvail =
     options.availability !== undefined ||
     (options.providers !== undefined && options.providers.length > 0);
   const isAvailable = (providerId: string): boolean => {
     if (options.availability && providerId in options.availability) {
       return Boolean(options.availability[providerId]);
+    }
+    if (
+      antigravityPooling &&
+      providers.length > 0 &&
+      isAntigravityInstanceId(providers, providerId)
+    ) {
+      return anyAntigravityAvailable;
     }
     if (hasExplicitAvail && providerId in availFromProviders) {
       return Boolean(availFromProviders[providerId]);
@@ -241,9 +259,35 @@ export function resolveReviewRolePlan(
   const allSpecs: ReadonlyArray<ReviewModelSpec> = [roleCfg.default, ...roleCfg.fallbacks];
   const specRemaining = new Map<ReviewModelSpec, number | null>();
   for (const spec of allSpecs) {
+    if (
+      antigravityPooling &&
+      providers.length > 0 &&
+      isAntigravityInstanceId(providers, spec.provider)
+    ) {
+      const poolHealth = antigravityPoolHealthForModel({
+        providers,
+        now: nowMs,
+        model: spec.model,
+        usageLimitSources: options.limitSources,
+      });
+      specRemaining.set(spec, poolHealth.allExhausted ? 0 : poolHealth.bestRemainingPct);
+      continue;
+    }
     specRemaining.set(spec, resolveSpecRemainingPct(spec, usageOptions));
   }
   const usageMap = buildUsageRemainingSummary(allSpecs, specRemaining, usageOptions);
+  if (antigravityPooling && providers.length > 0) {
+    const poolHealth = antigravityPoolHealthForModel({
+      providers,
+      now: nowMs,
+      usageLimitSources: options.limitSources,
+    });
+    if (poolHealth.allExhausted) {
+      usageMap.antigravity = 0;
+    } else if (poolHealth.bestRemainingPct !== null) {
+      usageMap.antigravity = poolHealth.bestRemainingPct;
+    }
+  }
 
   const enrich = (
     spec: ReviewModelSpec,

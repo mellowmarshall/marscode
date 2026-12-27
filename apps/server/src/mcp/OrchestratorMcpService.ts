@@ -169,6 +169,12 @@ import * as DevtoolsConfig from "../devtools/DevtoolsConfig.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as AntigravityPoolRouter from "../provider/AntigravityPoolRouter.ts";
+import {
+  antigravityPoolCanonicalInstanceId,
+  isAntigravityAccountPoolingEnabled,
+  isAntigravityInstanceId,
+} from "@t3tools/shared/antigravityPool";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -618,8 +624,17 @@ function knownOptions(
   return options.filter((option) => descriptors.some((descriptor) => descriptor.id === option.id));
 }
 
-const selectsModel = (selection: ModelSelection, provider: ServerProvider, model: string) =>
-  selection.instanceId === provider.instanceId &&
+const selectsModel = (
+  selection: ModelSelection,
+  provider: ServerProvider,
+  model: string,
+  pooledAntigravity = false,
+  providers: readonly ServerProvider[] = [provider],
+) =>
+  (selection.instanceId === provider.instanceId ||
+    (pooledAntigravity &&
+      provider.driver === "antigravity" &&
+      isAntigravityInstanceId(providers, selection.instanceId))) &&
   (advertisedModel(provider, selection.model)?.slug ?? selection.model) ===
     (advertisedModel(provider, model)?.slug ?? model);
 
@@ -631,9 +646,12 @@ export function savedModelOptions(
   settings: Pick<ServerSettingsValues, "defaultModelSelection" | "fallbackModelSelection">,
   provider: ServerProvider,
   model: string,
+  pooledAntigravity = false,
+  providers: readonly ServerProvider[] = [provider],
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
   const saved = [settings.defaultModelSelection, settings.fallbackModelSelection].find(
-    (selection) => selection !== null && selectsModel(selection, provider, model),
+    (selection) =>
+      selection !== null && selectsModel(selection, provider, model, pooledAntigravity, providers),
   );
   const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
   return withoutAgentModePicks(
@@ -1812,6 +1830,9 @@ const make = Effect.gen(function* () {
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const antigravityPoolRouterOpt = yield* Effect.serviceOption(
+    AntigravityPoolRouter.AntigravityPoolRouter,
+  );
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const processSpawner = Option.getOrUndefined(
     yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner),
@@ -2223,6 +2244,8 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
+    readonly routingKey?: string | undefined;
+    readonly recordAssignment?: boolean | undefined;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -2233,7 +2256,65 @@ const make = Effect.gen(function* () {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+    const poolingEnabled =
+      input.skipProjectEnablementFilter !== true &&
+      Option.isSome(antigravityPoolRouterOpt) &&
+      (yield* antigravityPoolRouterOpt.value.isPoolingEnabled);
+    const parentIsAntigravity = isAntigravityInstanceId(
+      input.providers,
+      input.parent.thread.modelSelection.instanceId,
+    );
+    const targetsAntigravity =
+      requestedDriver === "antigravity" ||
+      (requestedInstanceId !== undefined &&
+        isAntigravityInstanceId(input.providers, requestedInstanceId)) ||
+      (requestedInstanceId === undefined && requestedDriver === undefined && parentIsAntigravity);
+    const inheritingPooledAntigravity = poolingEnabled && targetsAntigravity && parentIsAntigravity;
     let instanceId = requestedInstanceId;
+
+    if (poolingEnabled && targetsAntigravity && Option.isSome(antigravityPoolRouterOpt)) {
+      const antigravityProviders = input.providers.filter(
+        (candidate) => candidate.driver === "antigravity",
+      );
+      const nonCapableIds = new Set(
+        antigravityProviders
+          .filter((candidate) => !orchestrationCapableInstanceIds.has(candidate.instanceId))
+          .map((candidate) => candidate.instanceId as string),
+      );
+      const rawRequestedModel = input.target?.model;
+      const baseRequestedModel =
+        rawRequestedModel === undefined
+          ? undefined
+          : (antigravityProviders
+              .map((candidate) => antigravitySuffixedModel(candidate, rawRequestedModel)?.model)
+              .find((model): model is string => model !== undefined) ?? rawRequestedModel);
+      const routingModel =
+        baseRequestedModel ??
+        (inheritingPooledAntigravity ? input.parent.thread.modelSelection.model : undefined);
+      const requireAdvertised =
+        input.skipAdvertisedModelCheck !== true && routingModel !== undefined;
+      let routed = yield* antigravityPoolRouterOpt.value.selectAccount({
+        model: routingModel,
+        projectId: input.parent.thread.projectId,
+        routingKey: input.routingKey,
+        recordAssignment: input.recordAssignment,
+        excludeInstanceIds: nonCapableIds.size > 0 ? nonCapableIds : undefined,
+        requireAdvertisedModel: requireAdvertised,
+      });
+      if (routed === null && requireAdvertised) {
+        routed = yield* antigravityPoolRouterOpt.value.selectAccount({
+          model: routingModel,
+          projectId: input.parent.thread.projectId,
+          routingKey: input.routingKey,
+          recordAssignment: input.recordAssignment,
+          excludeInstanceIds: nonCapableIds.size > 0 ? nonCapableIds : undefined,
+          requireAdvertisedModel: false,
+        });
+      }
+      if (routed !== null && orchestrationCapableInstanceIds.has(routed)) {
+        instanceId = routed;
+      }
+    }
 
     if (instanceId === undefined && requestedDriver !== undefined) {
       const candidates = input.providers.filter(
@@ -2308,10 +2389,19 @@ const make = Effect.gen(function* () {
     const requestedModel = input.target?.model;
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
+    const inheritsParentInstance =
+      instanceId === inheritedSelection.instanceId ||
+      (inheritingPooledAntigravity && provider.driver === "antigravity");
+    const inheritsParentModel =
+      instanceId === inheritedSelection.instanceId ||
+      (inheritingPooledAntigravity &&
+        provider.driver === "antigravity" &&
+        (provider.models.length === 0 ||
+          advertisedModel(provider, inheritedSelection.model) !== undefined));
     const model =
       antigravityTarget?.model ??
       requestedModel ??
-      (instanceId === inheritedSelection.instanceId
+      (inheritsParentModel
         ? inheritedSelection.model
         : input.skipProjectEnablementFilter === true
           ? // A retry only replays its accepted command, so it resolves as before preferences.
@@ -2351,15 +2441,12 @@ const make = Effect.gen(function* () {
         callerRuntimeMode: input.parent.thread.runtimeMode,
         picked: requestedOptions,
         descriptors: descriptors ?? [],
-        held:
-          instanceId === input.parent.thread.modelSelection.instanceId
-            ? input.parent.thread.modelSelection.options
-            : undefined,
+        held: inheritsParentInstance ? input.parent.thread.modelSelection.options : undefined,
       });
     }
 
     let options: ReadonlyArray<ProviderOptionSelection> | undefined;
-    if (selectsModel(inheritedSelection, provider, model)) {
+    if (selectsModel(inheritedSelection, provider, model, poolingEnabled, input.providers)) {
       options = knownOptions(
         withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
         descriptors,
@@ -2372,6 +2459,8 @@ const make = Effect.gen(function* () {
         resolveProjectSettings(settings, input.parent.thread.projectId).settings,
         provider,
         model,
+        poolingEnabled,
+        input.providers,
       );
     }
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
@@ -3525,31 +3614,119 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
+        providers: (() => {
+          const antigravityPooling = isAntigravityAccountPoolingEnabled(settings);
+          const mapSingleProvider = (provider: ServerProvider) => {
+            // Snapshots list instances any project enables; delegate_task checks the caller's project.
+            const constraints = providerConstraints(
+              enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
+            );
+            const isFavorite = (model: ServerProviderModel) =>
+              (settings.favorites ?? []).some(
+                (favorite) =>
+                  favorite.provider === provider.instanceId &&
+                  resolveModelFavoriteSlug([provider], favorite) === model.slug,
+              );
+            const { listed, omitted } = listCapabilityModels({
+              provider,
+              preferences: settings.providerModelPreferences?.[provider.instanceId],
+              searchTerms,
+              isPinned: (model) =>
+                model.isCustom ||
+                (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+                isFavorite(model),
+            });
+            return {
+              providerInstanceId: provider.instanceId,
+              driverKind: provider.driver,
+              displayName: provider.displayName ?? null,
+              models: listed.map((model) => {
+                const options = model.capabilities?.optionDescriptors ?? [];
+                return {
+                  id: model.slug,
+                  ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                    ? {}
+                    : { label: model.name }),
+                  ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
+                  ...(isFavorite(model) ? { favorite: true as const } : {}),
+                };
+              }),
+              ...(omitted === 0 ? {} : { omittedModels: omitted }),
+              ...(provider.supportedRuntimeModes === undefined ||
+              provider.supportedRuntimeModes.length === 0
+                ? {}
+                : { runtimeModes: [...provider.supportedRuntimeModes] }),
+              canRunChildTask: constraints.length === 0,
+              canRunCrossProviderChildTask: constraints.length === 0,
+              constraints: [...constraints],
+            };
+          };
+          if (!antigravityPooling) return providers.map(mapSingleProvider);
+          const antigravityProviders = providers.filter((p) => p.driver === "antigravity");
+          if (antigravityProviders.length <= 1) return providers.map(mapSingleProvider);
+          const canonicalId = antigravityPoolCanonicalInstanceId(
+            providers,
+            settings,
+            parent?.thread.projectId ?? null,
           );
+          const canonicalProvider =
+            antigravityProviders.find((p) => p.instanceId === canonicalId) ??
+            antigravityProviders[0]!;
+          const memberConstraints = antigravityProviders.map((provider) =>
+            providerConstraints(
+              enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
+            ),
+          );
+          const healthyIdx = memberConstraints.findIndex((c) => c.length === 0);
+          const poolConstraints =
+            healthyIdx >= 0
+              ? []
+              : (memberConstraints[
+                  Math.max(
+                    0,
+                    antigravityProviders.findIndex((p) => p.instanceId === canonicalId),
+                  )
+                ] ?? []);
+          const mergedModels: ServerProviderModel[] = [];
+          const seenSlugs = new Set<string>();
+          for (const member of antigravityProviders) {
+            for (const model of member.models) {
+              if (seenSlugs.has(model.slug)) continue;
+              seenSlugs.add(model.slug);
+              mergedModels.push(model);
+            }
+          }
+          const syntheticProvider: ServerProvider = {
+            ...canonicalProvider,
+            instanceId: canonicalId,
+            displayName: "Antigravity",
+            models: mergedModels,
+          };
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
-                favorite.provider === provider.instanceId &&
-                resolveModelFavoriteSlug([provider], favorite) === model.slug,
+                antigravityProviders.some((member) => member.instanceId === favorite.provider) &&
+                resolveModelFavoriteSlug([syntheticProvider], favorite) === model.slug,
             );
           const { listed, omitted } = listCapabilityModels({
-            provider,
-            preferences: settings.providerModelPreferences?.[provider.instanceId],
+            provider: syntheticProvider,
+            preferences: settings.providerModelPreferences?.[canonicalId],
             searchTerms,
             isPinned: (model) =>
               model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+              (inherited !== undefined &&
+                isAntigravityInstanceId(providers, inherited.instanceId) &&
+                inherited.model === model.slug) ||
               isFavorite(model),
           });
-          return {
-            providerInstanceId: provider.instanceId,
-            driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
+          const runtimeModesSource =
+            healthyIdx >= 0 ? antigravityProviders[healthyIdx]! : canonicalProvider;
+          const pooledEntry = {
+            providerInstanceId: canonicalId,
+            driverKind: syntheticProvider.driver,
+            displayName: "Antigravity",
             models: listed.map((model) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
@@ -3562,15 +3739,28 @@ const make = Effect.gen(function* () {
               };
             }),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),
-            ...(provider.supportedRuntimeModes === undefined ||
-            provider.supportedRuntimeModes.length === 0
+            ...(runtimeModesSource.supportedRuntimeModes === undefined ||
+            runtimeModesSource.supportedRuntimeModes.length === 0
               ? {}
-              : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
+              : { runtimeModes: [...runtimeModesSource.supportedRuntimeModes] }),
+            canRunChildTask: poolConstraints.length === 0,
+            canRunCrossProviderChildTask: poolConstraints.length === 0,
+            constraints: [...poolConstraints],
           };
-        }),
+          const result: Array<ReturnType<typeof mapSingleProvider>> = [];
+          let insertedPool = false;
+          for (const provider of providers) {
+            if (provider.driver === "antigravity") {
+              if (!insertedPool) {
+                result.push(pooledEntry);
+                insertedPool = true;
+              }
+              continue;
+            }
+            result.push(mapSingleProvider(provider));
+          }
+          return result;
+        })(),
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
@@ -3588,17 +3778,31 @@ const make = Effect.gen(function* () {
               : Effect.succeed([]),
           ),
           Effect.map((limitSources) => {
+            const antigravityPoolingEnabled = isAntigravityAccountPoolingEnabled(settings);
+            const canonicalAntigravityId = antigravityPoolingEnabled
+              ? antigravityPoolCanonicalInstanceId(
+                  providers,
+                  settings,
+                  parent?.thread.projectId ?? null,
+                )
+              : null;
+            const normalizeReviewProvider = (providerId: string) =>
+              canonicalAntigravityId !== null && isAntigravityInstanceId(providers, providerId)
+                ? canonicalAntigravityId
+                : providerId;
             const hostCfg = DevtoolsConfig.readDevtoolsHostConfig();
             const sq = DevtoolsConfig.resolveReviewRolePlan("ship_queue_review", hostCfg, {
               providers,
               limitSources,
+              antigravityPoolingEnabled,
             });
             const pb = DevtoolsConfig.resolveReviewRolePlan("playbook_challenge", hostCfg, {
               providers,
               limitSources,
+              antigravityPoolingEnabled,
             });
             const formatReviewModel = (plan: DevtoolsConfig.ResolvedRolePlan) => ({
-              providerInstanceId: plan.selected.provider,
+              providerInstanceId: normalizeReviewProvider(plan.selected.provider),
               model: plan.selected.model,
               effort: plan.selected.effort,
               remainingPct: plan.selected.remainingPct,
@@ -3606,7 +3810,7 @@ const make = Effect.gen(function* () {
               reason: plan.reason,
               minRemainingPct: plan.minRemainingPct,
               candidates: plan.candidates.map((candidate) => ({
-                providerInstanceId: candidate.provider,
+                providerInstanceId: normalizeReviewProvider(candidate.provider),
                 model: candidate.model,
                 effort: candidate.effort,
                 isDefault: candidate.isDefault,
@@ -3679,6 +3883,7 @@ const make = Effect.gen(function* () {
         parent,
         target: input.target,
         providers,
+        routingKey: commandId,
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
@@ -4122,6 +4327,8 @@ const make = Effect.gen(function* () {
                     parent,
                     target: request.target,
                     providers,
+                    routingKey: commandId,
+                    recordAssignment: request.prompt !== undefined,
                     cwd,
                   });
               const runtimeMode = yield* resolveRuntimeMode(

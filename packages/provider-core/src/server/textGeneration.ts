@@ -130,6 +130,7 @@ export interface PlaybookChallengeGenerationInput<A> {
   timeoutMs?: number | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
+  disableFallback?: boolean | undefined;
 }
 
 export interface ProviderTextGeneration {

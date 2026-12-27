@@ -55,6 +55,11 @@ export function useComposerProviderModel(
     providerStatuses,
     settings,
     activeProjectId,
+    {
+      pinnedInstanceId: threadStarted
+        ? (lockedInstanceId ?? threadModelSelection?.instanceId ?? null)
+        : null,
+    },
   );
   const selection = resolveComposerProviderSelection({
     entries: providerInstanceEntries,

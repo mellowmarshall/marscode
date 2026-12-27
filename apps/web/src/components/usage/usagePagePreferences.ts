@@ -9,6 +9,7 @@ const UsagePagePreferencesSchema = Schema.Struct({
   windowDays: Schema.Literals([1, 7, 30, 90, 365, 0]),
   hiddenProviders: Schema.optional(Schema.Array(UsageProviderKind)),
   combinedLimitDrivers: Schema.optional(Schema.Array(Schema.String)),
+  stackedLimitDrivers: Schema.optional(Schema.Array(Schema.String)),
   limitAccountNames: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 export type UsagePagePreferences = typeof UsagePagePreferencesSchema.Type;

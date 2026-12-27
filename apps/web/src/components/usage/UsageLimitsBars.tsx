@@ -1,5 +1,5 @@
 import { type LimitAccount, usageLimitDisplayPercent } from "@t3tools/shared/usageLimits";
-import type { LimitHealthLevel } from "@t3tools/shared/usageLimitsHealth";
+import type { CombinedPoolBarSegment, LimitHealthLevel } from "@t3tools/shared/usageLimitsHealth";
 import { CheckIcon, PencilIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { type CSSProperties, useRef, useState } from "react";
@@ -50,6 +50,19 @@ export function healthTextClass(level: LimitHealthLevel): string {
   }
 }
 
+const POOL_SEGMENT_COLORS = [
+  "oklch(0.68 0.16 155)",
+  "oklch(0.66 0.15 235)",
+  "oklch(0.66 0.16 295)",
+  "oklch(0.72 0.15 65)",
+  "oklch(0.65 0.17 15)",
+  "oklch(0.68 0.14 195)",
+] as const;
+
+export function poolSegmentColor(index: number): string {
+  return POOL_SEGMENT_COLORS[Math.abs(index) % POOL_SEGMENT_COLORS.length]!;
+}
+
 const HATCH_STYLE: CSSProperties = {
   backgroundImage:
     "repeating-linear-gradient(135deg, var(--foreground) 0 1px, transparent 1px 6px)",
@@ -61,6 +74,8 @@ export function SemanticMainBar({
   paceRemainingPercent,
   resetLabel,
   dividerPositions = [],
+  segments,
+  accountColorIndex,
   ariaLabel,
   selected = false,
   onClick,
@@ -70,6 +85,8 @@ export function SemanticMainBar({
   readonly paceRemainingPercent: number | null;
   readonly resetLabel: string | null;
   readonly dividerPositions?: readonly number[];
+  readonly segments?: readonly CombinedPoolBarSegment[] | undefined;
+  readonly accountColorIndex?: ReadonlyMap<string, number> | undefined;
   readonly ariaLabel: string;
   readonly selected?: boolean;
   readonly onClick?: () => void;
@@ -82,6 +99,9 @@ export function SemanticMainBar({
   const displayed = usageLimitDisplayPercent(clamped, showUsed);
   const spent = Math.max(0, 100 - clamped);
   const fillBg = healthFillGradient(level);
+  const stackedSegments = segments && segments.length > 1 ? segments : null;
+  const visibleStackedSegments =
+    stackedSegments?.filter((segment) => segment.widthPercent > 0) ?? [];
 
   return (
     <button
@@ -98,7 +118,27 @@ export function SemanticMainBar({
     >
       <div aria-hidden className="absolute inset-0 overflow-hidden rounded-md">
         <div className="absolute inset-0" style={paceMark?.gap}>
-          {displayed > 0 && fillBg ? (
+          {stackedSegments ? (
+            <div className="absolute inset-y-0 left-0 flex h-full w-full items-stretch">
+              {visibleStackedSegments.map((segment) => {
+                const colorIndex =
+                  accountColorIndex?.get(segment.accountKey) ??
+                  stackedSegments.findIndex((entry) => entry.accountKey === segment.accountKey);
+                return (
+                  <span
+                    key={segment.accountKey}
+                    data-stacked-segment={segment.accountKey}
+                    className="h-full shrink-0 border-r border-card/70 last:border-r-0 transition-[width] duration-200"
+                    style={{
+                      width: `${segment.widthPercent}%`,
+                      backgroundColor: poolSegmentColor(colorIndex >= 0 ? colorIndex : 0),
+                      opacity: segment.level === "off" ? 0.45 : 0.9,
+                    }}
+                  />
+                );
+              })}
+            </div>
+          ) : displayed > 0 && fillBg ? (
             <div
               className="absolute inset-y-0 left-0 rounded-md opacity-90 transition-[width] duration-200"
               style={{ width: `${displayed}%`, backgroundImage: fillBg }}
@@ -110,16 +150,18 @@ export function SemanticMainBar({
               style={{ width: `${spent}%`, ...HATCH_STYLE }}
             />
           ) : null}
-          {dividerPositions.map((pos) => (
-            <span
-              key={pos}
-              className="pointer-events-none absolute inset-y-0 w-[1.5px] -translate-x-1/2"
-              style={{
-                left: `${pos}%`,
-                backgroundColor: "color-mix(in srgb, var(--card) 55%, transparent)",
-              }}
-            />
-          ))}
+          {!stackedSegments
+            ? dividerPositions.map((pos) => (
+                <span
+                  key={pos}
+                  className="pointer-events-none absolute inset-y-0 w-[1.5px] -translate-x-1/2"
+                  style={{
+                    left: `${pos}%`,
+                    backgroundColor: "color-mix(in srgb, var(--card) 55%, transparent)",
+                  }}
+                />
+              ))
+            : null}
         </div>
       </div>
       {paceMark ? (
@@ -150,6 +192,8 @@ export function SemanticSubBar({
   paceRemainingPercent,
   resetLabel,
   dividerPositions = [],
+  segments,
+  accountColorIndex,
   ariaLabel,
   selected = false,
   onClick,
@@ -160,6 +204,8 @@ export function SemanticSubBar({
   readonly paceRemainingPercent: number | null;
   readonly resetLabel: string | null;
   readonly dividerPositions?: readonly number[];
+  readonly segments?: readonly CombinedPoolBarSegment[] | undefined;
+  readonly accountColorIndex?: ReadonlyMap<string, number> | undefined;
   readonly ariaLabel: string;
   readonly selected?: boolean;
   readonly onClick?: () => void;
@@ -171,6 +217,9 @@ export function SemanticSubBar({
     paceRemainingPercent === null ? null : usageLimitDisplayPercent(paceRemainingPercent, showUsed);
   const quiet = level === "ok" && clamped >= 95 && resetLabel === null;
   const fillColor = quiet ? "var(--muted-foreground)" : healthSolidColor(level);
+  const stackedSegments = segments && segments.length > 1 ? segments : null;
+  const visibleStackedSegments =
+    stackedSegments?.filter((segment) => segment.widthPercent > 0) ?? [];
 
   return (
     <button
@@ -183,9 +232,29 @@ export function SemanticSubBar({
       <span className="truncate text-2xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
         {label}
       </span>
-      <span className="relative h-1 w-full rounded-full bg-muted">
+      <span className="relative h-1.5 w-full rounded-full bg-muted">
         <span aria-hidden className="absolute inset-0 overflow-hidden rounded-full">
-          {displayed > 0 ? (
+          {stackedSegments ? (
+            <span className="absolute inset-y-0 left-0 flex h-full w-full items-stretch">
+              {visibleStackedSegments.map((segment) => {
+                const colorIndex =
+                  accountColorIndex?.get(segment.accountKey) ??
+                  stackedSegments.findIndex((entry) => entry.accountKey === segment.accountKey);
+                return (
+                  <span
+                    key={segment.accountKey}
+                    data-stacked-segment={segment.accountKey}
+                    className="h-full shrink-0 border-r border-card/70 last:border-r-0 transition-[width] duration-200"
+                    style={{
+                      width: `${segment.widthPercent}%`,
+                      backgroundColor: poolSegmentColor(colorIndex >= 0 ? colorIndex : 0),
+                      opacity: segment.level === "off" ? 0.45 : 0.88,
+                    }}
+                  />
+                );
+              })}
+            </span>
+          ) : displayed > 0 ? (
             <span
               className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-200"
               style={{
@@ -195,16 +264,18 @@ export function SemanticSubBar({
               }}
             />
           ) : null}
-          {dividerPositions.map((pos) => (
-            <span
-              key={pos}
-              className="pointer-events-none absolute inset-y-0 w-[1.5px] -translate-x-1/2"
-              style={{
-                left: `${pos}%`,
-                backgroundColor: "color-mix(in srgb, var(--card) 60%, transparent)",
-              }}
-            />
-          ))}
+          {!stackedSegments
+            ? dividerPositions.map((pos) => (
+                <span
+                  key={pos}
+                  className="pointer-events-none absolute inset-y-0 w-[1.5px] -translate-x-1/2"
+                  style={{
+                    left: `${pos}%`,
+                    backgroundColor: "color-mix(in srgb, var(--card) 60%, transparent)",
+                  }}
+                />
+              ))
+            : null}
         </span>
         {paceDisplay !== null ? (
           <span

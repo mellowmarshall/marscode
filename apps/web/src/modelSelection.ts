@@ -40,7 +40,9 @@ import {
   type ProviderInstanceEntry,
   deriveProviderInstanceEntries,
   NO_PROVIDER_MODEL_SELECTION,
+  pooledAntigravityModelsFor,
   resolveDefaultProviderModelSelection,
+  resolveEffectiveProviderInstanceEntry,
   resolveProjectDefaultProviderModelSelection,
 } from "./providerInstances";
 import { MAX_CUSTOM_MODEL_LENGTH } from "@t3tools/client-runtime/custom-model-editor";
@@ -284,8 +286,10 @@ export function resolveAppModelSelectionForInstance(
     readonly preserveHiddenSelection?: boolean;
   },
 ): string | null {
-  const entry = deriveProviderInstanceEntries(providers).find(
-    (candidate) => candidate.instanceId === instanceId,
+  const entry = resolveEffectiveProviderInstanceEntry(
+    deriveProviderInstanceEntries(providers),
+    settings,
+    instanceId,
   );
   if (!entry) return null;
   const options = getAppModelOptionsForInstance(
@@ -344,7 +348,7 @@ export function defaultModelSelectionsAreMixed(
     const selection =
       stored === null
         ? resolveProjectDefaultProviderModelSelection(providers, settings, projectId)
-        : resolveDefaultProviderModelSelection(providers, stored);
+        : resolveDefaultProviderModelSelection(providers, stored, settings);
     return {
       stored,
       effective: selection
@@ -371,12 +375,18 @@ export function getCustomModelOptionsByInstance(
   listOptions?: { readonly keepHiddenSelection?: boolean },
 ): ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>> {
   const out = new Map<ProviderInstanceId, ReadonlyArray<ModelEsque>>();
-  for (const entry of deriveProviderInstanceEntries(providers)) {
+  const derived = deriveProviderInstanceEntries(providers);
+  const pooledAgyModels = pooledAntigravityModelsFor(derived, settings);
+  for (const entry of derived) {
+    const effectiveEntry =
+      pooledAgyModels && entry.driverKind === "antigravity"
+        ? { ...entry, models: pooledAgyModels }
+        : entry;
     out.set(
       entry.instanceId,
       getAppModelOptionsForInstance(
         settings,
-        entry,
+        effectiveEntry,
         entry.instanceId === selectedInstanceId ? selectedModel : null,
         listOptions,
       ),
@@ -407,14 +417,18 @@ export function getTextGenerationModelOptionsByInstance(
   selectedInstanceId?: ProviderInstanceId | null,
   selectedModel?: string | null,
 ): ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>> {
+  const derived = deriveProviderInstanceEntries(
+    providers.filter((provider) => provider.supportsTextGeneration !== false),
+  );
+  const pooledAgyModels = pooledAntigravityModelsFor(derived, settings);
   return new Map(
-    deriveProviderInstanceEntries(
-      providers.filter((provider) => provider.supportsTextGeneration !== false),
-    ).map((entry) => [
+    derived.map((entry) => [
       entry.instanceId,
       getTextGenerationModelOptionsForInstance(
         settings,
-        entry,
+        pooledAgyModels && entry.driverKind === "antigravity"
+          ? { ...entry, models: pooledAgyModels }
+          : entry,
         entry.instanceId === selectedInstanceId ? selectedModel : null,
       ),
     ]),

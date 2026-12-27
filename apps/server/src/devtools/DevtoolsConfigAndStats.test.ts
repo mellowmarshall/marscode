@@ -248,6 +248,59 @@ describe("DevtoolsConfig & usage-based review model resolution", () => {
     expect(sqPlan.selected.remainingPct).toBe(83);
   });
 
+  it("treats pooled Antigravity as healthy when any pooled Antigravity account has remaining quota", () => {
+    const makeAgy = (instanceId: string, usedPercent: number) => ({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+      installed: true,
+      version: "1.5.30",
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-09-03T11:55:00.000Z",
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt: "2026-09-03T11:55:00.000Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session" as const,
+            label: "Gemini · 5-hour",
+            usedPercent,
+            resetsAt: FUTURE,
+            windowDurationMins: 300,
+          },
+        ],
+      },
+    });
+    const cfg = {
+      ...DEFAULT_DEVTOOLS_HOST_CONFIG,
+      playbook_challenge: {
+        default: { provider: "antigravity", model: "gemini-4-neon", effort: "high" as const },
+        fallbacks: [{ provider: "codex", model: "gpt-6.2-astra", effort: "medium" as const }],
+        min_remaining_pct: 10,
+      },
+    };
+    const plan = resolveReviewRolePlan("playbook_challenge", cfg, {
+      providers: [makeAgy("antigravity", 100), makeAgy("antigravity_2", 25)],
+      antigravityPoolingEnabled: true,
+    });
+    expect(plan.fallbackUsed).toBe(false);
+    expect(plan.selected.provider).toBe("antigravity");
+    expect(plan.selected.remainingPct).toBe(75);
+    expect(plan.usageRemaining.antigravity).toBe(75);
+  });
+
   it("pools proxy-backed Claude accounts, ignores monthly_spend and unrelated model caps, and keeps Antigravity instances separate", () => {
     const hubOrigin = "https://hub.example.test:8317";
     const providers = [
