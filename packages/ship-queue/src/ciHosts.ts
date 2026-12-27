@@ -70,6 +70,8 @@ const isValidIpcFactor = (v: unknown): v is number =>
 export interface CiHostEntry {
   readonly name: string;
   readonly ssh: string | null;
+  /** Set in memory for linked T3 PeerLink CI workers (dispatched over PeerLink without SSH). */
+  readonly peerEnvironmentId?: string | undefined;
   readonly role: string;
   readonly data_root: string;
   readonly priority?: number | undefined;
@@ -78,6 +80,11 @@ export interface CiHostEntry {
   readonly sudo?: boolean | undefined;
   readonly on?: string | undefined;
   readonly note?: string | undefined;
+}
+
+/** True only for this local machine (neither SSH-remote nor PeerLink-remote). */
+export function isLocalCiHost(host: Pick<CiHostEntry, "ssh" | "peerEnvironmentId">): boolean {
+  return host.ssh === null && !host.peerEnvironmentId;
 }
 
 export interface CiToolEntry {

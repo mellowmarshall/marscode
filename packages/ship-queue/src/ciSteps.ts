@@ -92,11 +92,19 @@ async function placeCi(
       activeLeases(deps.root, job.id),
     );
   }
+  const waitSince =
+    job.ci_wait && job.ci_wait.tip === tip && job.ci_wait.since
+      ? Date.parse(job.ci_wait.since)
+      : Number.NaN;
+  const waitElapsedMs = Number.isFinite(waitSince)
+    ? Math.max(0, Date.parse(deps.clock.now()) - waitSince)
+    : 0;
   return deps.ciPlacer({
     jobId: job.id,
     decl,
     services,
     activeLeases: activeLeases(deps.root, job.id),
+    waitElapsedMs,
   });
 }
 

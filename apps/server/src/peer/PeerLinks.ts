@@ -148,6 +148,7 @@ export class PeerLinks extends Context.Service<
       readonly access?: AuthMcpClientAccess | undefined;
       readonly environmentIds?: ReadonlySet<EnvironmentId> | undefined;
       readonly concurrency?: number | undefined;
+      readonly probeTimeoutMs?: number | undefined;
     }) => Effect.Effect<ReadonlyArray<ResolvedPeerLinkOutcome>, PeerLinkError>;
     /** Records the outcome of a call, so listing shows whether the peer answered last time. */
     readonly recordOutcome: (
@@ -910,6 +911,7 @@ const make = Effect.gen(function* () {
   const resolveFromRow = Effect.fn("PeerLinks.resolveFromRow")(function* (
     initialRow: PeerLinkRow,
     initialLink: PeerLink,
+    probeTimeoutMs?: number | undefined,
   ) {
     const environmentId = initialLink.environmentId;
     const notLinked = new PeerLinkError({
@@ -951,17 +953,27 @@ const make = Effect.gen(function* () {
     // The token goes only to an address that still answers as this peer,
     // so one that now answers as another machine never receives it. The
     // addresses race, so a silent one never delays one that answers.
+    const raceAnswers = Effect.raceAll(
+      link.urls.map((url) =>
+        answersAs(
+          url,
+          environmentId,
+          probeTimeoutMs !== undefined ? LIST_PROBE_RETRY_DELAY : undefined,
+        ).pipe(
+          Effect.flatMap(Effect.fromOption),
+          Effect.map((peer) => ({ url, peer })),
+        ),
+      ),
+    );
     const answered =
       link.urls.length === 0
         ? Option.none()
-        : yield* Effect.raceAll(
-            link.urls.map((url) =>
-              answersAs(url, environmentId).pipe(
-                Effect.flatMap(Effect.fromOption),
-                Effect.map((peer) => ({ url, peer })),
-              ),
-            ),
-          ).pipe(Effect.option);
+        : yield* probeTimeoutMs !== undefined
+            ? raceAnswers.pipe(
+                Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
+                Effect.orElseSucceed(Option.none),
+              )
+            : raceAnswers.pipe(Effect.option);
     if (Option.isNone(answered)) {
       return yield* LinkedPeerSilent.at(link);
     }
@@ -1035,7 +1047,7 @@ const make = Effect.gen(function* () {
     return yield* Effect.forEach(
       matched,
       ({ row, link }) =>
-        resolveFromRow(row, link).pipe(
+        resolveFromRow(row, link, options?.probeTimeoutMs).pipe(
           Effect.map((peer): ResolvedPeerLinkOutcome => ({ ok: true, peer })),
           Effect.catch((error): Effect.Effect<ResolvedPeerLinkOutcome> =>
             Effect.succeed({ ok: false, link, error }),

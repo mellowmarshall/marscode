@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeStringDecoder from "node:string_decoder";
 
 import { resolveForwardDir } from "./shipQueueControllerState.ts";
+import type { ShipQueueCiRunRequest } from "./shipQueueCiTypes.ts";
 import { verifyLinuxSocketPeer } from "./socketPeer.ts";
 
 export const SHIP_QUEUE_FORWARD_PROTOCOL_VERSION = 1;
@@ -66,6 +67,13 @@ export type ShipQueueForwardRequest =
       readonly threadId?: string | undefined;
       readonly actor?: string | undefined;
       readonly json: boolean;
+    }
+  | { readonly v: 1; readonly op: "ci_peers" }
+  | {
+      readonly v: 1;
+      readonly op: "ci_run";
+      readonly environmentId: string;
+      readonly payload: ShipQueueCiRunRequest;
     };
 
 export type ShipQueueForwardEvent =

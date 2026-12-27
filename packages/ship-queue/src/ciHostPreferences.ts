@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { canonicalConfigHomeDir } from "@t3tools/guard-protocol/config-home";
 
-import type { CiHostEntry } from "./ciHosts.ts";
+import { isLocalCiHost, type CiHostEntry } from "./ciHosts.ts";
 
 export const DEFAULT_HOST_PREFERENCE_WEIGHT = 50;
 export const MIN_CI_HOST_PREFERENCE_WEIGHT = 1;
@@ -38,18 +38,18 @@ export function normalizeCiHostWeight(raw: unknown): number {
 }
 
 function hostLookupKeys(
-  host: Pick<CiHostEntry, "name" | "ssh" | "on">,
+  host: Pick<CiHostEntry, "name" | "ssh" | "on" | "peerEnvironmentId">,
   localHostname: string,
 ): ReadonlyArray<string> {
   const keys: string[] = [host.name];
-  if (host.ssh === null) {
+  if (isLocalCiHost(host)) {
     const trimmed = localHostname.trim();
     if (trimmed) {
       keys.push(trimmed);
       const shortName = trimmed.split(".")[0];
       if (shortName && shortName !== trimmed) keys.push(shortName);
     }
-  } else {
+  } else if (host.ssh) {
     const ssh = host.ssh.trim();
     if (ssh) {
       keys.push(ssh);
@@ -66,10 +66,10 @@ function hostLookupKeys(
 /**
  * Reads MarsCode's saved Load Balancing preferences (`loadBalancingEnabled` +
  * `loadBalancingHostWeights`) and maps them onto declared CI hosts (`name`, `ssh`, `on`, plus
- * local hostname for `ssh: null` entries). Returns empty when disabled or unreadable (all Normal 50).
+ * local hostname for local `isLocalCiHost` entries). Returns empty when disabled or unreadable (all Normal 50).
  */
 export function readCiHostPreferences(
-  hosts: ReadonlyArray<Pick<CiHostEntry, "name" | "ssh" | "on">>,
+  hosts: ReadonlyArray<Pick<CiHostEntry, "name" | "ssh" | "on" | "peerEnvironmentId">>,
   options?: {
     readonly t3StateDir?: string | undefined;
     readonly localHostname?: string | undefined;

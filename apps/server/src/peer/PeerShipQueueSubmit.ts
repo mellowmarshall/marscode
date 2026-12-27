@@ -30,19 +30,22 @@ import {
 } from "./PeerShipQueueSpokeReceiver.ts";
 import {
   canonicalPath,
+  cleanText,
+  decodeStrictBase64,
   findOpenJobsForBranchBounded,
-  resolveRegisteredPrimaryForSlug,
+  isSafeRepoSlug,
+  isStrictlyInside,
+  parseWorktreeBranches,
   runDetachedChecks,
   sweepStaleRemoteWorktrees,
   validateGitBranchName,
 } from "./PeerShipQueuePreflight.ts";
+import { ensureRegisteredPrimaryForSlug } from "./PeerShipQueueRepoClone.ts";
 
 const MAX_REVIEW_BYTES = 256 * 1024;
 const MAX_TITLE_CHARS = 300;
-const SAFE_REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const SAFE_THREAD_ID_RE = /^[A-Za-z0-9%:_.-]{1,256}$/;
 const SAFE_SHA_RE = /^[0-9a-f]{40}$/;
-const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 export interface PeerShipQueueJsonResult {
@@ -74,57 +77,6 @@ export interface PeerShipQueueSubmitPayload {
   readonly bundleBase64: string;
 }
 
-function cleanText(raw: string | undefined, maxLen: number): string {
-  if (!raw) return "";
-  return raw
-    .replace(/[\x00-\x1f\x7f]+/g, " ")
-    .trim()
-    .slice(0, maxLen);
-}
-
-function isSafeRepoSlug(slug: string): boolean {
-  if (!SAFE_REPO_SLUG_RE.test(slug)) return false;
-  const [owner, name] = slug.split("/");
-  return Boolean(
-    owner && name && !owner.includes("..") && !name.includes("..") && !owner.startsWith("-"),
-  );
-}
-
-function decodeStrictBase64(raw: string): Buffer | null {
-  if (!raw || raw.length % 4 !== 0 || !BASE64_RE.test(raw)) return null;
-  const buf = Buffer.from(raw, "base64");
-  return buf.byteLength > 0 ? buf : null;
-}
-
-function isStrictlyInside(candidate: string, rootDir: string): boolean {
-  const rel = NodePath.relative(canonicalPath(rootDir), canonicalPath(candidate));
-  return Boolean(rel) && !rel.startsWith("..") && !NodePath.isAbsolute(rel);
-}
-
-function parseWorktreeBranches(porcelain: string): ReadonlyArray<{
-  readonly worktree: string;
-  readonly branchRef: string;
-}> {
-  const out: Array<{ worktree: string; branchRef: string }> = [];
-  let worktree = "";
-  let branchRef = "";
-  const flush = () => {
-    if (worktree && branchRef) out.push({ worktree, branchRef });
-    worktree = "";
-    branchRef = "";
-  };
-  for (const rawLine of porcelain.split(/\r?\n/)) {
-    if (!rawLine.trim()) {
-      flush();
-      continue;
-    }
-    if (rawLine.startsWith("worktree ")) worktree = rawLine.slice("worktree ".length).trim();
-    else if (rawLine.startsWith("branch ")) branchRef = rawLine.slice("branch ".length).trim();
-  }
-  flush();
-  return out;
-}
-
 export async function handlePeerSubmit(input: {
   readonly root: string;
   readonly deps: ShipQueueDeps;
@@ -136,6 +88,8 @@ export async function handlePeerSubmit(input: {
   readonly bindRemoteJob?:
     | ((input: RemoteJobBindInput) => { readonly ok: boolean; readonly error?: string })
     | undefined;
+  readonly homeDir?: string | undefined;
+  readonly cloneUrlOverride?: string | undefined;
 }): Promise<PeerShipQueueJsonResult> {
   const { root, deps, payload, startWorker, withBranchLock, withRepoLock, inFlightWorktrees } =
     input;
@@ -184,8 +138,16 @@ export async function handlePeerSubmit(input: {
     return refuse("git bundle exceeds maximum allowed size", 413);
   }
 
-  const primary = await resolveRegisteredPrimaryForSlug(root, deps, repo);
-  if (!primary) return refuse(`repository ${repo} is not registered on this controller`, 404);
+  const ensuredPrimary = await ensureRegisteredPrimaryForSlug({
+    root,
+    deps,
+    repo,
+    withRepoLock,
+    homeDir: input.homeDir,
+    cloneUrlOverride: input.cloneUrlOverride,
+  });
+  if (!ensuredPrimary.ok) return refuse(ensuredPrimary.reason, ensuredPrimary.httpStatus);
+  const primary = ensuredPrimary.primary;
   const branch = payload.branch.trim();
   if (!(await validateGitBranchName(deps, primary, branch))) {
     return refuse(`invalid branch name '${branch}'`, 400);

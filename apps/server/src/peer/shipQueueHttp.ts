@@ -28,6 +28,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerShipQueueReceiver from "./PeerShipQueueReceiver.ts";
+import { makePeerCiWorkerRoutes } from "./shipQueueCiHttp.ts";
 import { makeSpokeLifecycleRoutes } from "./shipQueueSpokeHttp.ts";
 
 const ACCESS_RECHECK_INTERVAL = Duration.seconds(30);
@@ -164,19 +165,18 @@ const readJsonObject = Effect.fn("ShipQueuePeerHttp.readJsonObject")(function* (
   return parsed.value as Record<string, unknown>;
 });
 
-function ndjsonStreamResponse(input: {
+function ndjsonStreamResponse<TEvent extends Record<string, unknown>>(input: {
   readonly linkExpiresAt: DateTime.Utc | undefined;
   readonly abortOnClose: boolean;
   readonly revoked?: Effect.Effect<unknown, never> | undefined;
   readonly run: (
-    write: (event: PeerShipQueueReceiver.PeerShipQueueStreamEvent) => void,
+    write: (event: TEvent | { readonly type: "ping" }) => void,
     signal: AbortSignal,
   ) => Promise<void>;
 }): HttpServerResponse.HttpServerResponse {
   const encoder = new TextEncoder();
   const abortController = new AbortController();
   let cleanupFn: (() => void) | null = null;
-
   const webStream = new ReadableStream<Uint8Array>({
     start(controller) {
       let closed = false;
@@ -187,12 +187,10 @@ function ndjsonStreamResponse(input: {
         if (input.abortOnClose) abortController.abort();
         try {
           controller.close();
-        } catch {
-          // Already closed.
-        }
+        } catch {}
       };
       cleanupFn = finish;
-      const write = (event: PeerShipQueueReceiver.PeerShipQueueStreamEvent) => {
+      const write = (event: Record<string, unknown>) => {
         if (closed) return;
         try {
           controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
@@ -200,13 +198,10 @@ function ndjsonStreamResponse(input: {
           finish();
         }
       };
-      const pingTimer = setInterval(() => {
-        write({ type: "ping" });
-      }, PING_INTERVAL_MS);
+      const pingTimer = setInterval(() => write({ type: "ping" }), PING_INTERVAL_MS);
       pingTimer.unref();
-
       void input
-        .run(write, abortController.signal)
+        .run(write as (event: TEvent | { readonly type: "ping" }) => void, abortController.signal)
         .catch((err) => {
           write({
             type: "stderr",
@@ -493,6 +488,12 @@ export const layer = Layer.unwrap(
         readJsonObject,
         jsonError,
         withLinkExpiry,
+      }),
+      makePeerCiWorkerRoutes(receiver, {
+        readJsonObject,
+        jsonError,
+        withLinkExpiry,
+        ndjsonStreamResponse,
       }),
     );
   }),

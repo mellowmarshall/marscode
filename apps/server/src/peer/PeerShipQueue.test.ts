@@ -43,6 +43,7 @@ import { makeShipQueueThreadHolds } from "../devtools/ShipQueueThreadHoldSync.ts
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import { defaultStartControllerWorker } from "./PeerShipQueueWorkerStart.ts";
 import * as PeerShipQueueDeploy from "./PeerShipQueueDeploy.ts";
 import * as PeerShipQueuePreflight from "./PeerShipQueuePreflight.ts";
 import * as PeerShipQueueProxy from "./PeerShipQueueProxy.ts";
@@ -818,6 +819,8 @@ describe("PeerLink ship-queue forwarding", () => {
         });
         const receiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
           queueRoot: fx.controllerQueue,
+          homeDir: NodePath.join(fx.tmp, "ctrl-home"),
+          cloneUrlOverride: NodePath.join(fx.tmp, "missing-origin.git"),
           makeDeps: makeTestDeps,
           startWorker: () => "worker=mock",
         });
@@ -2054,16 +2057,11 @@ describe("PeerLink ship-queue forwarding", () => {
           NodePath.join(queueRoot, "versions", "current.json"),
           JSON.stringify({ version: "v-test-1", entryPath, stagedAt: "2026-12-27T00:00:00.000Z" }),
         );
-        const status = PeerShipQueueReceiver.defaultStartControllerWorker(
-          queueRoot,
-          "linux",
-          "99",
-          {
-            launch: () => {
-              throw new Error("no trusted host node binary");
-            },
+        const status = defaultStartControllerWorker(queueRoot, "linux", "99", {
+          launch: () => {
+            throw new Error("no trusted host node binary");
           },
-        );
+        });
         expect(status).toBe("worker=unavailable");
       }),
   );

@@ -12,13 +12,14 @@ import {
   PEER_LINK_SHIP_QUEUE_STATUS_ROUTE,
   PEER_LINK_SHIP_QUEUE_WATCH_ROUTE,
 } from "@t3tools/contracts/peerLink";
+import { parseShipQueueCiRunRequest } from "@t3tools/guard-protocol/ship-queue-ci-types";
 import {
   SHIP_QUEUE_FORWARD_PROTOCOL_VERSION,
   type ShipQueueForwardRequest,
 } from "@t3tools/guard-protocol/ship-queue-forward";
 
 export const MAX_SMALL_RESPONSE_BYTES = 1024 * 1024;
-const MAX_STREAM_LINE_BYTES = 2 * 1024 * 1024;
+const MAX_STREAM_LINE_BYTES = 4 * 1024 * 1024;
 
 export interface ForwardTarget {
   readonly path: string;
@@ -29,7 +30,10 @@ export interface ForwardTarget {
 }
 
 export function routeForNonSubmit(
-  req: Exclude<ShipQueueForwardRequest, { readonly op: "probe" | "submit" }>,
+  req: Exclude<
+    ShipQueueForwardRequest,
+    { readonly op: "probe" | "submit" | "ci_peers" | "ci_run" }
+  >,
   shortTimeoutMs: number,
 ): ForwardTarget {
   switch (req.op) {
@@ -133,6 +137,10 @@ export async function pumpNdjsonResponse(
   stream: ReadableStream<Uint8Array>,
   socket: NodeNet.Socket,
   signal: AbortSignal,
+  options?: {
+    readonly wrapNonControlAsStdout?: boolean | undefined;
+    readonly idleTimeoutMs?: number | undefined;
+  },
 ): Promise<void> {
   const reader = stream.getReader();
   const decoder = new NodeStringDecoder.StringDecoder("utf8");
@@ -141,14 +149,37 @@ export async function pumpNdjsonResponse(
   };
   if (signal.aborted) onAbortStream();
   else signal.addEventListener("abort", onAbortStream, { once: true });
+
+  const idleTimeoutMs = options?.idleTimeoutMs;
+  let idleTimedOut = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (!idleTimeoutMs || idleTimeoutMs <= 0) return;
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true;
+      void reader.cancel().catch(() => {});
+    }, idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+  resetIdleTimer();
+
   let carry = "";
   let sawExit = false;
+  const wrapData = options?.wrapNonControlAsStdout === true;
   const handleLine = (line: string) => {
     if (!line) return;
+    if (Buffer.byteLength(line, "utf8") > MAX_STREAM_LINE_BYTES) {
+      throw new Error("stream line exceeded limit");
+    }
     try {
       const ev = JSON.parse(line) as Record<string, unknown>;
       if (ev.type === "exit") sawExit = true;
-      writeSocketEvent(socket, ev);
+      if (wrapData && ev.type !== "exit" && ev.type !== "ping") {
+        writeSocketEvent(socket, { type: "stdout", text: `${line}\n` });
+      } else {
+        writeSocketEvent(socket, ev);
+      }
     } catch {
       // Ignore malformed line; missing exit frame reports error below.
     }
@@ -156,7 +187,11 @@ export async function pumpNdjsonResponse(
   try {
     for (;;) {
       const { value, done } = await reader.read();
+      if (idleTimedOut) {
+        throw new Error("peer stream timed out while idle");
+      }
       if (done) break;
+      resetIdleTimer();
       const text = decoder.write(value);
       let start = 0;
       for (;;) {
@@ -177,6 +212,7 @@ export async function pumpNdjsonResponse(
     const rem = (carry + decoder.end()).trim();
     if (rem) handleLine(rem);
   } finally {
+    if (idleTimer) clearTimeout(idleTimer);
     signal.removeEventListener("abort", onAbortStream);
     reader.releaseLock();
   }
@@ -303,6 +339,19 @@ export function parseForwardRequest(raw: string): ShipQueueForwardRequest | null
   switch (rec.op) {
     case "probe":
       return { v: 1, op: "probe" };
+    case "ci_peers":
+      return { v: 1, op: "ci_peers" };
+    case "ci_run": {
+      if (typeof rec.environmentId !== "string" || !rec.environmentId.trim()) return null;
+      const payload = parseShipQueueCiRunRequest(rec.payload);
+      if (!payload) return null;
+      return {
+        v: 1,
+        op: "ci_run",
+        environmentId: rec.environmentId.trim(),
+        payload,
+      };
+    }
     case "status":
       if (
         typeof rec.json !== "boolean" ||

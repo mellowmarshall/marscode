@@ -72,13 +72,71 @@ function remoteBaseRef(baseRef: string): string {
   return `refs/remotes/${baseRef || "origin/main"}`;
 }
 
-/** The host's own checkout of the repo, ~/Dev/<ship_repo>, cloned from GitHub when it has none. */
+/**
+ * Ensures the remote SSH host has a git checkout at `~/Dev/<ship_repo>`:
+ * reuses an existing checkout, else tries `git clone` -> `gh repo clone` -> empty `git init`
+ * bootstrap so the immediately following `git push --force` transfers all commits over SSH even
+ * for private repositories on credential-free CI workers.
+ */
+/**
+ * Ensures the remote SSH host has a git checkout at `~/Dev/<ship_repo>`:
+ * reuses an existing checkout, else stages in a private `mktemp -d` directory (`git clone` ->
+ * `gh repo clone` -> empty `git init` bootstrap) and publishes atomically under a short `mkdir`
+ * lock without ever recursively deleting `~/Dev/<ship_repo>`.
+ */
 function ensureCloneScript(setup: string, repo: string, ghRepo: string): string {
   const dir = `"$HOME/Dev/"${shellSingleQuote(repo)}`;
+  const tmpTemplate = `"$HOME/Dev/.ship-queue-clone-"${shellSingleQuote(repo)}".XXXXXX"`;
+  const lockDir = `"$HOME/Dev/.ship-queue-clone-"${shellSingleQuote(repo)}".lock"`;
   const url = shellSingleQuote(`https://github.com/${ghRepo}.git`);
+  const slug = shellSingleQuote(ghRepo);
   return `${setup}
 d=${dir}
-if git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then echo "ok $d"; else mkdir -p "$HOME/Dev" && GIT_TERMINAL_PROMPT=0 git clone -q ${url} "$d" && echo "cloned $d"; fi`;
+if git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "ok $d"
+elif [ -e "$d" ] && [ -n "$(ls -A "$d" 2>/dev/null)" ]; then
+  echo "destination $d exists and is not a git repository" >&2
+  exit 1
+else
+  mkdir -p "$HOME/Dev"
+  tmp=$(mktemp -d ${tmpTemplate}) || exit 1
+  lock=${lockDir}
+  locked=0
+  trap 'rm -rf "$tmp"; [ "$locked" = 1 ] && rmdir "$lock" 2>/dev/null || true' EXIT
+  act=""
+  if GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=15 clone -q ${url} "$tmp/repo" >/dev/null 2>&1; then
+    act="cloned"
+  else
+    rm -rf "$tmp/repo"
+    if command -v gh >/dev/null 2>&1 && GIT_TERMINAL_PROMPT=0 gh repo clone ${slug} "$tmp/repo" -- -q >/dev/null 2>&1; then
+      act="cloned"
+    else
+      rm -rf "$tmp/repo"
+      mkdir -p "$tmp/repo" && git init -q "$tmp/repo" && git -C "$tmp/repo" remote add origin ${url} && act="bootstrapped"
+    fi
+  fi
+  [ -n "$act" ] || exit 1
+  i=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -ge 50 ] && break
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  [ "$i" -lt 50 ] && locked=1
+  if git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "ok $d"
+  else
+    rmdir "$d" 2>/dev/null || true
+    if [ ! -e "$d" ] && mv "$tmp/repo" "$d"; then
+      echo "$act $d"
+    elif git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then
+      echo "ok $d"
+    else
+      echo "destination $d exists and is not a git repository" >&2
+      exit 1
+    fi
+  fi
+fi`;
 }
 
 function dropRefs(jobId: string): ReadonlyArray<string> {
@@ -142,7 +200,10 @@ export async function runRemoteCi(input: RemoteCiInput): Promise<RemoteCiResult>
   const clone = await runRemote(host.ssh, ensureCloneScript(setup, repo, ghRepo), {
     timeoutMs: 900_000,
   });
-  const cloneDir = lastLine(clone.stdout, "ok ") ?? lastLine(clone.stdout, "cloned ");
+  const cloneDir =
+    lastLine(clone.stdout, "ok ") ??
+    lastLine(clone.stdout, "cloned ") ??
+    lastLine(clone.stdout, "bootstrapped ");
   if (clone.exitCode !== 0 || !cloneDir) {
     return {
       kind: "infra",
