@@ -33,6 +33,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as PeerHttp from "./http.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import * as PeerMcpSync from "./PeerMcpSync.ts";
 import * as PeerProviderSync from "./PeerProviderSync.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -127,7 +128,11 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
         Layer.provide(
           PeerHttp.layer.pipe(
             Layer.provide(
-              Layer.mergeAll(PeerClientPairing.layerIssuer, PeerProviderSync.layerReceiver),
+              Layer.mergeAll(
+                PeerClientPairing.layerIssuer,
+                PeerProviderSync.layerReceiver,
+                PeerMcpSync.layerReceiver,
+              ),
             ),
           ),
         ),

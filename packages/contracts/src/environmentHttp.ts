@@ -104,6 +104,8 @@ import {
 import {
   PeerLinkClientPairingCredential,
   PeerLinkClientPairingRequest,
+  PeerLinkMcpSyncRequest,
+  PeerLinkMcpSyncResponse,
   PeerLinkProviderSyncRequest,
   PeerLinkProviderSyncResponse,
 } from "./peerLink.ts";
@@ -1200,6 +1202,18 @@ class EnvironmentPeerLinkHttpApi extends HttpApiGroup.make("peerLink")
       headers: OptionalBearerHeaders,
       payload: PeerLinkProviderSyncRequest,
       success: PeerLinkProviderSyncResponse,
+      error: [
+        EnvironmentHttpUnauthorizedError,
+        EnvironmentHttpForbiddenError,
+        EnvironmentHttpInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("mcpSync", "/api/peer-link/mcp-sync", {
+      headers: OptionalBearerHeaders,
+      payload: PeerLinkMcpSyncRequest,
+      success: PeerLinkMcpSyncResponse,
       error: [
         EnvironmentHttpUnauthorizedError,
         EnvironmentHttpForbiddenError,

@@ -1,6 +1,10 @@
-import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
+import type {
+  McpServerConfig,
+  McpServerName,
+  McpServerProjectOverride,
+} from "@t3tools/contracts/agentTools";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import { isManagedSettingPath, type ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProjectScript } from "@t3tools/contracts/project";
@@ -441,6 +445,14 @@ export class ServerSettingsService extends Context.Service<
       instance: ProviderInstanceConfig,
     ) => Effect.Effect<boolean, ServerSettingsError>;
 
+    readonly provisionMcpServers?: (
+      entries: ReadonlyArray<{
+        readonly name: McpServerName;
+        readonly server: McpServerConfig;
+        readonly eager?: boolean | undefined;
+      }>,
+    ) => Effect.Effect<ReadonlyArray<McpServerName>, ServerSettingsError>;
+
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
     readonly updateProjectMcpServer: (
       projectId: ProjectId,
@@ -560,6 +572,49 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         );
       }).pipe(Effect.map(() => applied));
     },
+    provisionMcpServers: (entries) =>
+      Effect.suspend(() => {
+        if (entries.length === 0) return Effect.succeed<ReadonlyArray<McpServerName>>([]);
+        let applied: Array<McpServerName> = [];
+        return updateTestSettings((currentSettings) => {
+          applied = [];
+          if (
+            isManagedSettingPath(managedPolicy, "mcpServers") ||
+            isManagedSettingPath(managedPolicy, "autoProvisionedMcpServerNames")
+          ) {
+            return Effect.succeed(currentSettings);
+          }
+          const nextServers: Record<string, McpServerConfig> = { ...currentSettings.mcpServers };
+          const nextAutoProvisioned = [...currentSettings.autoProvisionedMcpServerNames];
+          const autoSet = new Set<string>(nextAutoProvisioned);
+          const nextEager = [...currentSettings.eagerMcpServers];
+          const eagerSet = new Set<string>(nextEager);
+          const eagerLocked = isManagedSettingPath(managedPolicy, "eagerMcpServers");
+          for (const entry of entries) {
+            if (Object.hasOwn(nextServers, entry.name) || autoSet.has(entry.name)) continue;
+            nextServers[entry.name] = entry.server;
+            nextAutoProvisioned.push(entry.name);
+            autoSet.add(entry.name);
+            applied.push(entry.name);
+            if (
+              entry.eager === true &&
+              entry.server.transport.type === "stdio" &&
+              !eagerLocked &&
+              !eagerSet.has(entry.name)
+            ) {
+              nextEager.push(entry.name);
+              eagerSet.add(entry.name);
+            }
+          }
+          if (applied.length === 0) return Effect.succeed(currentSettings);
+          return Effect.succeed({
+            ...currentSettings,
+            mcpServers: nextServers as ServerSettings["mcpServers"],
+            autoProvisionedMcpServerNames: nextAutoProvisioned,
+            eagerMcpServers: nextEager,
+          });
+        }).pipe(Effect.map(() => applied));
+      }),
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
@@ -2128,6 +2183,53 @@ const make = Effect.gen(function* () {
         { skipWhenSameRef: true },
       ).pipe(Effect.map(() => applied));
     },
+    provisionMcpServers: (entries) =>
+      Effect.suspend(() => {
+        if (entries.length === 0) return Effect.succeed<ReadonlyArray<McpServerName>>([]);
+        let applied: Array<McpServerName> = [];
+        return updateAndPersistSettings(
+          {},
+          (current) => {
+            applied = [];
+            if (
+              isManagedSettingPath(managedPolicy, "mcpServers") ||
+              isManagedSettingPath(managedPolicy, "autoProvisionedMcpServerNames")
+            ) {
+              return Effect.succeed(current);
+            }
+            const nextServers: Record<string, McpServerConfig> = { ...current.mcpServers };
+            const nextAutoProvisioned = [...current.autoProvisionedMcpServerNames];
+            const autoSet = new Set<string>(nextAutoProvisioned);
+            const nextEager = [...current.eagerMcpServers];
+            const eagerSet = new Set<string>(nextEager);
+            const eagerLocked = isManagedSettingPath(managedPolicy, "eagerMcpServers");
+            for (const entry of entries) {
+              if (Object.hasOwn(nextServers, entry.name) || autoSet.has(entry.name)) continue;
+              nextServers[entry.name] = entry.server;
+              nextAutoProvisioned.push(entry.name);
+              autoSet.add(entry.name);
+              applied.push(entry.name);
+              if (
+                entry.eager === true &&
+                entry.server.transport.type === "stdio" &&
+                !eagerLocked &&
+                !eagerSet.has(entry.name)
+              ) {
+                nextEager.push(entry.name);
+                eagerSet.add(entry.name);
+              }
+            }
+            if (applied.length === 0) return Effect.succeed(current);
+            return Effect.succeed({
+              ...current,
+              mcpServers: nextServers as ServerSettings["mcpServers"],
+              autoProvisionedMcpServerNames: nextAutoProvisioned,
+              eagerMcpServers: nextEager,
+            });
+          },
+          { skipWhenSameRef: true },
+        ).pipe(Effect.map(() => applied));
+      }),
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),

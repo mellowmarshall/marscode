@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { McpServerName, McpServerTransport } from "./agentTools.ts";
 import { AuthEnvironmentScope, AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -283,6 +284,24 @@ export const PeerLinkProviderSyncResponse = Schema.Struct({
   skipped: Schema.Array(ProviderInstanceId),
 });
 export type PeerLinkProviderSyncResponse = typeof PeerLinkProviderSyncResponse.Type;
+
+export const PeerLinkMcpSyncEntry = Schema.Struct({
+  name: McpServerName,
+  transport: McpServerTransport,
+  eager: Schema.optionalKey(Schema.Boolean),
+});
+export type PeerLinkMcpSyncEntry = typeof PeerLinkMcpSyncEntry.Type;
+
+export const PeerLinkMcpSyncRequest = Schema.Struct({
+  servers: Schema.Array(PeerLinkMcpSyncEntry).check(Schema.isMaxLength(64)),
+});
+export type PeerLinkMcpSyncRequest = typeof PeerLinkMcpSyncRequest.Type;
+
+export const PeerLinkMcpSyncResponse = Schema.Struct({
+  applied: Schema.Array(McpServerName),
+  skipped: Schema.Array(McpServerName),
+});
+export type PeerLinkMcpSyncResponse = typeof PeerLinkMcpSyncResponse.Type;
 
 /**
  * The user's answer to an agent asking to link an environment. The pairing

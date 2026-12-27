@@ -128,6 +128,7 @@ import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
+import * as PeerMcpSync from "./peer/PeerMcpSync.ts";
 import * as PeerProviderSync from "./peer/PeerProviderSync.ts";
 import * as PeerShipQueueProxy from "./peer/PeerShipQueueProxy.ts";
 import * as PeerShipQueueReceiver from "./peer/PeerShipQueueReceiver.ts";
@@ -1065,7 +1066,11 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(
         PeerClientPairingHttp.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(PeerClientPairing.layerIssuer, PeerProviderSync.layerReceiver),
+            Layer.mergeAll(
+              PeerClientPairing.layerIssuer,
+              PeerProviderSync.layerReceiver,
+              PeerMcpSync.layerReceiver,
+            ),
           ),
         ),
       ),
@@ -1122,6 +1127,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
   Layer.effectDiscard(PeerProviderSync.PeerProviderSync),
+  Layer.effectDiscard(PeerMcpSync.PeerMcpSync),
   Layer.effectDiscard(PeerShipQueueProxy.PeerShipQueueProxy),
   Layer.effectDiscard(ProviderAuthKeepAlive.ProviderAuthKeepAlive),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
@@ -1166,6 +1172,7 @@ const layerMakeRoutes = Layer.mergeAll(
         PeerThreadRelay.layer,
         PeerClientPairing.layer,
         PeerProviderSync.layer,
+        PeerMcpSync.layer,
         PeerShipQueueProxy.layerProxy,
       ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
     ),
