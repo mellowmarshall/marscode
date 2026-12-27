@@ -8,7 +8,6 @@ import {
 import { redactGuardCommand } from "./commandRedact.ts";
 import type { GuardDeployRequestSpec } from "./deployRequest.ts";
 import { redactArgvCommand } from "./redaction.ts";
-import type { GuardRootProvisionSpec } from "./rootProvisionRequest.ts";
 import type { ActiveTaskGrant, GuardTaskSpec } from "./taskGrant.ts";
 
 export const GUARD_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -128,7 +127,6 @@ export interface PendingGuardRequest {
   readonly osvAdvisories?: ReadonlyArray<string> | undefined;
   readonly jobId?: string | undefined;
   readonly deploy?: GuardDeployRequestSpec | undefined;
-  readonly rootProvision?: GuardRootProvisionSpec | undefined;
   readonly taskUpgradeEligible?: boolean | undefined;
 }
 

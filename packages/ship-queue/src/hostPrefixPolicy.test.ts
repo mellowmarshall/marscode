@@ -29,7 +29,7 @@ import { createPassClaim } from "./passRecord.ts";
 import { evaluateToolDrift, formatToolDriftReport } from "./toolDrift.ts";
 import { reconcileToolDrift } from "./toolDriftReconcile.ts";
 import { readToolDriftReconcileState } from "./toolDriftReconcileState.ts";
-import { buildHostRootGrantPlan, buildRootDriftProvisionContext } from "./toolDriftRootApproval.ts";
+import { buildHostRootGrantPlan, formatRootDriftApprovalReason } from "./toolDriftRootApproval.ts";
 import { buildToolchainShellSetup } from "./toolchainEnv.ts";
 
 const tempDirs: string[] = [];
@@ -509,16 +509,13 @@ describe("hosts check, drift, provision, and reconcile integration", () => {
       },
       rootTools: ["nginx"],
     });
-    const ctx = buildRootDriftProvisionContext({
-      source: "cli-drift-reconcile",
-      manifest: mixedManifest,
-      report: driftWithRoot,
-      hostDrift: driftWithRoot.hosts[0]!,
-      grantPlan: grantPlan!,
-      cooldownMinutes: 60,
-    });
-    expect(ctx.reason).not.toContain("host-prefix-policy");
-    expect(ctx.reason).toContain("demo");
+    const reason = formatRootDriftApprovalReason(
+      driftWithRoot.hosts[0]!.host,
+      grantPlan!.tools,
+      driftWithRoot.hosts[0]!.affectedRepos,
+    );
+    expect(reason).not.toContain("host-prefix-policy");
+    expect(reason).toContain("demo");
 
     // Mixed drift (mode + symlink + missing vp): reconcile repairs mode and vp, refreshes afterReport, does NOT backoff.
     const hostState: Record<string, Record<string, string>> = {

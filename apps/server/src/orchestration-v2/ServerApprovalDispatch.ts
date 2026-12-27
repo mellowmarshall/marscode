@@ -120,13 +120,31 @@ export const dispatchServerApprovalOpen = Effect.fn("ServerApprovalDispatch.open
     return;
   }
 
-  if (thread.snoozedUntil != null) {
+  let currentThread = thread;
+  if (currentThread.snoozedUntil != null) {
+    currentThread = { ...currentThread, snoozedUntil: null, snoozedAt: null, updatedAt: now };
     yield* emitEvent({
       type: "thread.unsnoozed",
       threadId: command.threadId,
-      providerInstanceId: thread.providerInstanceId,
+      providerInstanceId: currentThread.providerInstanceId,
       occurredAt: now,
-      payload: { ...thread, snoozedUntil: null, snoozedAt: null, updatedAt: now },
+      payload: currentThread,
+    });
+  }
+  if (currentThread.settledOverride === "settled" || currentThread.settledAt !== null) {
+    currentThread = {
+      ...currentThread,
+      settledOverride: null,
+      settledAt: null,
+      unsettledAt: now,
+      updatedAt: now,
+    };
+    yield* emitEvent({
+      type: "thread.unsettled",
+      threadId: command.threadId,
+      providerInstanceId: currentThread.providerInstanceId,
+      occurredAt: now,
+      payload: currentThread,
     });
   }
   const nodeId = NodeId.make(`node:${command.requestId}`);

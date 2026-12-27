@@ -1326,8 +1326,8 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     ).toBeUndefined();
   });
 
-  it("populates rootProvision fleet explanation for zero-satisfying repos, optional tools, and peer states", async () => {
-    const tmp = mkTempDir("sq-root-explain-");
+  it("skips root-required tools silently when requestRootApproval is omitted while auto-provisioning user-level tools", async () => {
+    const tmp = mkTempDir("sq-bg-no-root-modal-");
     const queueRoot = NodePath.join(tmp, "queue");
     const repoDir = NodePath.join(tmp, "repo-app");
     NodeFS.mkdirSync(NodePath.join(queueRoot, "hosts"), { recursive: true });
@@ -1338,30 +1338,27 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     });
     NodeFS.writeFileSync(
       NodePath.join(repoDir, ".tree-guard.conf"),
-      "ship_repo=example-app\nship_ci_tool=playwright-chromium\nship_ci_tool=webkit2gtk-4.1\n",
+      "ship_repo=example-app\nship_ci_tool=vp\nship_ci_tool=webkit2gtk-4.1\n",
     );
-    NodeFS.writeFileSync(NodePath.join(queueRoot, "hosts", "worker-off.off"), "by=owner\n");
 
     const manifest: CiHostsManifest = {
       schema: 1,
       hosts: [
-        { name: "hub", ssh: null, role: "ci", priority: 1, data_root: "/data/Dev" },
-        { name: "worker-off", ssh: "worker-off", role: "ci", priority: 2, data_root: "/srv/ci" },
         {
           name: "worker-arm",
           ssh: "worker-arm",
           role: "ci",
-          priority: 3,
+          priority: 1,
           data_root: "/srv/ci",
           sudo: true,
         },
       ],
       toolchain: {
         git: { version: ">=2.40", probe: "git --version", install: null, base: true },
-        "playwright-chromium": {
-          version: "*",
-          probe: "echo 1.66.0",
-          install: "echo install-pw",
+        vp: {
+          version: ">=1.8.0",
+          probe: "vp --version",
+          install: "echo install-vp",
         },
         "webkit2gtk-4.1": {
           version: "*",
@@ -1376,93 +1373,36 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     const manifestPath = NodePath.join(tmp, "ci-hosts.json");
     NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 
-    let nowMs = 1_797_400_000_000;
+    let workerVp = "missing";
+    const remoteCommands: string[] = [];
     const deps: HostExecDeps = {
-      nowMs: () => nowMs,
-      runLocal: async () => ({
-        exitCode: 0,
-        stdout:
-          "__os\tlinux\n__arch\tx86_64\n__home\t/home/ci\ngit\t2.53.0\nplaywright-chromium\tmissing\nwebkit2gtk-4.1\t2.52.6\n",
-        stderr: "",
-      }),
-      runRemote: async () => ({
-        exitCode: 0,
-        stdout:
-          "__os\tlinux\n__arch\taarch64\n__home\t/home/ci\ngit\t2.53.0\nplaywright-chromium\t1.65.2\nwebkit2gtk-4.1\tmissing\n",
-        stderr: "",
-      }),
+      runRemote: async (_ssh, script) => {
+        remoteCommands.push(script);
+        if (script.includes('printf "__os\\t%s\\n"')) {
+          return {
+            exitCode: 0,
+            stdout: `__os\tlinux\n__arch\taarch64\n__home\t/home/ci\ngit\t2.53.0\nvp\t${workerVp}\nwebkit2gtk-4.1\tmissing\n`,
+            stderr: "",
+          };
+        }
+        if (script.includes("install-vp")) {
+          workerVp = "1.8.0";
+          return { exitCode: 0, stdout: "ok\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
     };
 
-    const captured: Array<{
-      readonly reason: string;
-      readonly rootProvision?: {
-        readonly source: string;
-        readonly host: string;
-        readonly os?: string | undefined;
-        readonly arch?: string | undefined;
-        readonly tools: ReadonlyArray<string>;
-        readonly optionalTools?: ReadonlyArray<string> | undefined;
-        readonly affectedRepos: ReadonlyArray<string>;
-        readonly whyNow: string;
-        readonly commands: ReadonlyArray<string>;
-        readonly automatedRoot: boolean;
-        readonly cooldownMinutes?: number | undefined;
-      };
-    }> = [];
-
-    await reconcileToolDrift({
+    const res = await reconcileToolDrift({
       queueRoot,
       manifestPath,
       marscodeRoot: null,
-      source: "tool-drift-scheduler",
       freshProbe: true,
-      maxBackoffMs: 3_600_000,
       deps,
-      requestRootApproval: async (approvalInput) => {
-        captured.push({
-          reason: approvalInput.reason,
-          ...(approvalInput.rootProvision ? { rootProvision: approvalInput.rootProvision } : {}),
-        });
-        nowMs += 300_000;
-        return { approved: false, transient: false, error: "timed out" };
-      },
     });
-
-    expect(captured).toHaveLength(1);
-    expect(captured[0]?.reason).toBe(
-      "Install webkit2gtk-4.1 on worker-arm for example-app (0 satisfying CI hosts)",
-    );
-    expect(captured[0]?.rootProvision).toEqual({
-      source: "tool-drift-scheduler",
-      host: "worker-arm",
-      os: "linux",
-      arch: "aarch64",
-      tools: ["webkit2gtk-4.1"],
-      optionalTools: ["webkit2gtk-4.1"],
-      affectedRepos: ["example-app"],
-      whyNow:
-        "example-app has 0 satisfying CI hosts (worker-off: off; hub: missing playwright-chromium).",
-      commands: [
-        "ssh worker-arm /usr/bin/sudo -n /usr/bin/apt-get install -y libwebkit2gtk-4.1-dev",
-      ],
-      automatedRoot: true,
-      cooldownMinutes: 60,
-    });
-
-    nowMs += 300_000;
-    await reconcileToolDrift({
-      queueRoot,
-      manifestPath,
-      marscodeRoot: null,
-      source: "tool-drift-scheduler",
-      freshProbe: false,
-      maxBackoffMs: 3_600_000,
-      deps,
-      requestRootApproval: async (approvalInput) => {
-        captured.push({ reason: approvalInput.reason });
-        return { approved: false, transient: false, error: "unexpected" };
-      },
-    });
-    expect(captured).toHaveLength(1);
+    expect(res.ok).toBe(true);
+    expect(res.provisioned).toEqual([{ host: "worker-arm", tools: ["vp"] }]);
+    expect(res.skippedRootRequired).toEqual([{ host: "worker-arm", tools: ["webkit2gtk-4.1"] }]);
+    expect(remoteCommands.some((cmd) => cmd.includes("apt-get"))).toBe(false);
   });
 });
