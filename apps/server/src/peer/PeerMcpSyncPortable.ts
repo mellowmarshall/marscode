@@ -41,10 +41,11 @@ function isPortableStdioCommand(command: string): boolean {
     return rest.length > 0 && !hasParentTraversal(rest);
   }
   if (trimmed.startsWith("~")) return false;
+  if (trimmed.startsWith("//")) return false;
   if (trimmed.startsWith("/") || WINDOWS_ABSOLUTE_PATH.test(trimmed)) {
     return !hasParentTraversal(trimmed);
   }
-  return !trimmed.includes("/") && !trimmed.includes("\\");
+  return !trimmed.includes("/") && !trimmed.includes("\\") && !trimmed.includes(":");
 }
 
 export function normalizeHomePrefix(value: string, homeDir: string): string {
@@ -156,10 +157,17 @@ function sanitizePortableOAuth(
 }
 
 function isPlaintextCredentialHeaderSpec(rawHeader: string): boolean {
-  const colonIndex = rawHeader.indexOf(":");
-  if (colonIndex <= 0) return false;
-  const headerValue = rawHeader.slice(colonIndex + 1).trim();
+  const trimmed = rawHeader.trim();
+  if (trimmed === "" || PLAIN_HEADER_REF.test(trimmed)) return false;
+  const colonIndex = trimmed.indexOf(":");
+  if (colonIndex <= 0) return true;
+  const headerValue = trimmed.slice(colonIndex + 1).trim();
   return headerValue !== "" && !PLAIN_HEADER_REF.test(headerValue);
+}
+
+function isHeaderFlag(flag: string): boolean {
+  const lower = flag.toLowerCase();
+  return flag === "H" || lower === "header" || lower === "headers";
 }
 
 function hasPlaintextCredentialArgs(args: ReadonlyArray<string>): boolean {
@@ -174,12 +182,13 @@ function hasPlaintextCredentialArgs(args: ReadonlyArray<string>): boolean {
       if (SENSITIVE_CREDENTIAL_KEY.test(flag) && value !== "" && !PLAIN_HEADER_REF.test(value)) {
         return true;
       }
-      if (
-        (flag === "H" || flag.toLowerCase() === "header") &&
-        isPlaintextCredentialHeaderSpec(value)
-      ) {
+      if (isHeaderFlag(flag) && isPlaintextCredentialHeaderSpec(value)) {
         return true;
       }
+      continue;
+    }
+    if (arg.startsWith("-H") && arg.length > 2) {
+      if (isPlaintextCredentialHeaderSpec(arg.slice(2))) return true;
       continue;
     }
     const flag = arg.replace(/^-+/, "");
@@ -188,10 +197,7 @@ function hasPlaintextCredentialArgs(args: ReadonlyArray<string>): boolean {
     if (SENSITIVE_CREDENTIAL_KEY.test(flag) && next !== "" && !PLAIN_HEADER_REF.test(next)) {
       return true;
     }
-    if (
-      (flag === "H" || flag.toLowerCase() === "header") &&
-      isPlaintextCredentialHeaderSpec(next)
-    ) {
+    if (isHeaderFlag(flag) && isPlaintextCredentialHeaderSpec(next)) {
       return true;
     }
   }

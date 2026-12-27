@@ -6,7 +6,8 @@ export const NON_EMPTY_ENV_FALLBACK_REF = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*:-
 export const SENSITIVE_CREDENTIAL_KEY =
   /(?:^|[_-])(?:key|keys|token|tokens|secret|secrets|password|passwords|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth|authorization|credential|credentials|cookie|cookies|session|dsn|connection[_-]?string|sig|signature|jwt|pat|bearer)(?:$|[_-])|(?:api|access|private|auth)Key|(?:access|refresh|auth|bearer|client)Token|clientSecret/i;
 
-const INLINE_CREDENTIAL_URI = /[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@/i;
+const INLINE_CREDENTIAL_URI = /[a-z][a-z0-9+.-]*:\/\/[^/\s]*@/i;
+const URI_CANDIDATE_PATTERN = /[a-z][a-z0-9+.-]*:\/\/[^\s,'"]+/gi;
 
 function parseIpv4Octets(host: string): readonly [number, number, number, number] | null {
   const parts = host.split(".");
@@ -87,17 +88,17 @@ function hasLiteralUrlParamsOrHash(parsed: URL): boolean {
 
 export function hasPlaintextCredentialUri(raw: string): boolean {
   if (INLINE_CREDENTIAL_URI.test(raw)) return true;
-  const schemeSep = raw.indexOf("://");
-  if (schemeSep <= 0 || (!raw.includes("?") && !raw.includes("#"))) return false;
-  const start = raw.slice(0, schemeSep).search(/[a-z][a-z0-9+.-]*$/i);
-  if (start < 0) return false;
-  try {
-    const parsed = new URL(raw.slice(start));
-    if (parsed.username !== "" || parsed.password !== "") return true;
-    return hasLiteralUrlParamsOrHash(parsed);
-  } catch {
-    return false;
+  if (!raw.includes("://")) return false;
+  for (const match of raw.matchAll(URI_CANDIDATE_PATTERN)) {
+    try {
+      const parsed = new URL(match[0]);
+      if (parsed.username !== "" || parsed.password !== "") return true;
+      if (hasLiteralUrlParamsOrHash(parsed)) return true;
+    } catch {
+      continue;
+    }
   }
+  return false;
 }
 
 export function isSyncableHttpUrl(rawUrl: string): boolean {
@@ -115,7 +116,9 @@ export function isSyncableHttpUrl(rawUrl: string): boolean {
   if (host.length === 0 || host === "localhost" || host.endsWith(".localhost")) return false;
   const ipv4 = parseIpv4Octets(host);
   if (ipv4 !== null) return !isHostLocalIpv4(ipv4);
-  const ipv6 = parseIpv6Hextets(host);
-  if (ipv6 !== null) return !isHostLocalIpv6(ipv6);
+  if (host.includes(":")) {
+    const ipv6 = parseIpv6Hextets(host);
+    return ipv6 !== null && !isHostLocalIpv6(ipv6);
+  }
   return true;
 }

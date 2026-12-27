@@ -144,12 +144,30 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
             env: [],
           },
         },
+        [McpServerName.make("arg-attached-header-auth")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/cli-mcp",
+            args: ["-HAuthorization: Bearer sk-attached-secret"],
+            env: [],
+          },
+        },
         [McpServerName.make("arg-uri-creds")]: {
           enabled: true,
           transport: {
             type: "stdio",
             command: "/home/alice/.local/bin/db-mcp",
             args: ["postgres://admin:hunter2@db.example.com/prod"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-uri-user-only-token")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/git-mcp",
+            args: ["https://ghp_plaintext_token@example.com/repo"],
             env: [],
           },
         },
@@ -478,6 +496,30 @@ it.effect(
             type: "stdio",
             command: "~/.local/bin/tool",
             args: ["https://api.example.com/mcp?access_token=abc"],
+            env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/tool",
+            args: ["https://TOKEN@example.com/repo"],
+            env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/tool",
+            args: ["-HAuthorization: Bearer SECRET"],
             env: [],
           },
           "/Users/bob",
