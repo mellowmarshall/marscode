@@ -10,6 +10,14 @@
       "types": "./src/challengeGate.ts",
       "import": "./src/challengeGate.ts"
     },
+    "./ciDataPaths": {
+      "types": "./src/ciDataPaths.ts",
+      "import": "./src/ciDataPaths.ts"
+    },
+    "./ciEvidence": {
+      "types": "./src/ciEvidence.ts",
+      "import": "./src/ciEvidence.ts"
+    },
     "./ciExceptionsSync": {
       "types": "./src/ciExceptionsSync.ts",
       "import": "./src/ciExceptionsSync.ts"
@@ -33,6 +41,34 @@
     "./ciPathConfinement": {
       "types": "./src/ciPathConfinement.ts",
       "import": "./src/ciPathConfinement.ts"
+    },
+    "./ciPeerDiscovery": {
+      "types": "./src/ciPeerDiscovery.ts",
+      "import": "./src/ciPeerDiscovery.ts"
+    },
+    "./ciPlacement": {
+      "types": "./src/ciPlacement.ts",
+      "import": "./src/ciPlacement.ts"
+    },
+    "./ciRemotePeer": {
+      "types": "./src/ciRemotePeer.ts",
+      "import": "./src/ciRemotePeer.ts"
+    },
+    "./ciRepoClone": {
+      "types": "./src/ciRepoClone.ts",
+      "import": "./src/ciRepoClone.ts"
+    },
+    "./ciServicesPlan": {
+      "types": "./src/ciServicesPlan.ts",
+      "import": "./src/ciServicesPlan.ts"
+    },
+    "./ciServicesRun": {
+      "types": "./src/ciServicesRun.ts",
+      "import": "./src/ciServicesRun.ts"
+    },
+    "./ciSlot": {
+      "types": "./src/ciSlot.ts",
+      "import": "./src/ciSlot.ts"
     },
     "./ciToolVersion": {
       "types": "./src/ciToolVersion.ts",
@@ -82,6 +118,10 @@
       "types": "./src/dopplerBroker.ts",
       "import": "./src/dopplerBroker.ts"
     },
+    "./fsPerm": {
+      "types": "./src/fsPerm.ts",
+      "import": "./src/fsPerm.ts"
+    },
     "./gitQueries": {
       "types": "./src/gitQueries.ts",
       "import": "./src/gitQueries.ts"
@@ -89,6 +129,10 @@
     "./houseGate": {
       "types": "./src/houseGate.ts",
       "import": "./src/houseGate.ts"
+    },
+    "./hostMaintenanceLock": {
+      "types": "./src/hostMaintenanceLock.ts",
+      "import": "./src/hostMaintenanceLock.ts"
     },
     "./hostProbe": {
       "types": "./src/hostProbe.ts",

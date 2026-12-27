@@ -28,11 +28,44 @@ import type { CheckedSubmission } from "@t3tools/ship-queue/submit";
 import type { JobRecord, ShipQueueDeps } from "@t3tools/ship-queue/types";
 
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const SAFE_REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const RESERVED_BRANCHES = new Set(["main", "master", "HEAD"]);
 export const MAX_REPO_SCAN = 64;
 const MAX_OPEN_JOB_SCAN = 256;
 const MAX_SWEEP_ENTRIES = 32;
 const MAX_SWEEP_SCAN = 128;
+
+export function cleanText(raw: string | undefined, maxLen: number): string {
+  if (!raw) return "";
+  return raw
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function isSafeRepoSlug(slug: string): boolean {
+  if (!SAFE_REPO_SLUG_RE.test(slug)) return false;
+  const [owner, name] = slug.split("/");
+  return Boolean(
+    owner &&
+    name &&
+    owner !== "." &&
+    owner !== ".." &&
+    name !== "." &&
+    name !== ".." &&
+    !owner.includes("..") &&
+    !name.includes("..") &&
+    !owner.startsWith("-") &&
+    !name.startsWith("-"),
+  );
+}
+
+export function decodeStrictBase64(raw: string): Buffer | null {
+  if (!raw || raw.length % 4 !== 0 || !BASE64_RE.test(raw)) return null;
+  const buf = Buffer.from(raw, "base64");
+  return buf.byteLength > 0 ? buf : null;
+}
 
 export function canonicalPath(filePath: string): string {
   try {
@@ -40,6 +73,35 @@ export function canonicalPath(filePath: string): string {
   } catch {
     return NodePath.resolve(filePath);
   }
+}
+
+export function isStrictlyInside(candidate: string, rootDir: string): boolean {
+  const rel = NodePath.relative(canonicalPath(rootDir), canonicalPath(candidate));
+  return Boolean(rel) && !rel.startsWith("..") && !NodePath.isAbsolute(rel);
+}
+
+export function parseWorktreeBranches(porcelain: string): ReadonlyArray<{
+  readonly worktree: string;
+  readonly branchRef: string;
+}> {
+  const out: Array<{ worktree: string; branchRef: string }> = [];
+  let worktree = "";
+  let branchRef = "";
+  const flush = () => {
+    if (worktree && branchRef) out.push({ worktree, branchRef });
+    worktree = "";
+    branchRef = "";
+  };
+  for (const rawLine of porcelain.split(/\r?\n/)) {
+    if (!rawLine.trim()) {
+      flush();
+      continue;
+    }
+    if (rawLine.startsWith("worktree ")) worktree = rawLine.slice("worktree ".length).trim();
+    else if (rawLine.startsWith("branch ")) branchRef = rawLine.slice("branch ".length).trim();
+  }
+  flush();
+  return out;
 }
 
 /** Reads at most `maxEntries` subdirectories from `<root>/repos` without scanning the full tree. */

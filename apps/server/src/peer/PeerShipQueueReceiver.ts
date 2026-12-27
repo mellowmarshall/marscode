@@ -1,8 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Controller-side ship-queue execution service for PeerLink-forwarded CLI commands (no SSH).
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
 import { PEER_LINK_SHIP_QUEUE_MAX_STATUS_RESPONSE_BYTES } from "@t3tools/contracts/peerLink";
+import type {
+  ShipQueueCiPeerInfo,
+  ShipQueueCiRunRequest,
+  ShipQueueCiRunStreamEvent,
+} from "@t3tools/guard-protocol/ship-queue-ci-types";
 import { requestChallengeOverride } from "@t3tools/ship-queue/challengeGate";
 import {
   defaultDeps,
@@ -14,15 +18,6 @@ import {
 import { isJobId, readJob } from "@t3tools/ship-queue/jobStore";
 import type { ShipQueueDeps } from "@t3tools/ship-queue/types";
 import { cancelJob } from "@t3tools/ship-queue/worker";
-import {
-  launchDetachedWorker,
-  resolveSystemdScopeRunner,
-  withoutAppImageRuntime,
-  withoutEphemeralTempDir,
-  withoutTestOverrides,
-  withoutUnsafeWorkerEnv,
-} from "@t3tools/ship-queue/workerLauncher";
-import { readCurrentWorkerVersion } from "@t3tools/ship-queue/workerVersion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -43,15 +38,17 @@ import {
 } from "./PeerShipQueueSpokeReceiver.ts";
 import {
   handlePeerDeploy,
-  resolveShipQueueBinary,
   type PeerShipQueueDeployEvent,
   type PeerShipQueueDeployPayload,
 } from "./PeerShipQueueDeploy.ts";
+import { probeLocalCiWorker } from "./PeerShipQueueCiProbe.ts";
+import { PeerCiConcurrencyGate, runPeerCiJob } from "./PeerShipQueueCiRunner.ts";
 import {
   handlePeerSubmit,
   type PeerShipQueueJsonResult,
   type PeerShipQueueSubmitPayload,
 } from "./PeerShipQueueSubmit.ts";
+import { defaultStartControllerWorker } from "./PeerShipQueueWorkerStart.ts";
 
 export type {
   PeerShipQueueApprovalDecideResult,
@@ -78,6 +75,9 @@ export interface PeerShipQueueStatusPayload {
 
 export interface PeerShipQueueReceiverOptions {
   readonly queueRoot?: string | undefined;
+  readonly homeDir?: string | undefined;
+  readonly manifestPath?: string | undefined;
+  readonly cloneUrlOverride?: string | undefined;
   readonly platform?: NodeJS.Platform | undefined;
   readonly broker?: GuardGrantBroker | undefined;
   readonly makeDeps?: ((root: string) => ShipQueueDeps) | undefined;
@@ -139,94 +139,17 @@ export class PeerShipQueueReceiver extends Context.Service<
       readonly jobId: string;
       readonly includeLive?: boolean | undefined;
     }) => Promise<PeerShipQueueLogResult>;
+    readonly ciProbe: (input: {
+      readonly environmentId: string;
+      readonly label: string;
+    }) => Promise<ShipQueueCiPeerInfo>;
+    readonly ciRun: (
+      input: ShipQueueCiRunRequest,
+      write: (event: ShipQueueCiRunStreamEvent) => void,
+      signal: AbortSignal,
+    ) => Promise<void>;
   }
 >()("t3/peer/PeerShipQueueReceiver") {}
-
-export function defaultStartControllerWorker(
-  root: string,
-  platform: NodeJS.Platform,
-  jobId?: string,
-  deps?: {
-    readonly env?: NodeJS.ProcessEnv | undefined;
-    readonly launch?: typeof launchDetachedWorker | undefined;
-    readonly resolveBin?: (() => string | null) | undefined;
-  },
-): string {
-  const baseEnv = deps?.env ?? process.env;
-  const staged = readCurrentWorkerVersion(root);
-  if (staged?.entryPath) {
-    try {
-      const res = (deps?.launch ?? launchDetachedWorker)({
-        root,
-        cliPath: staged.entryPath,
-        env: baseEnv,
-        isAlive: defaultDeps(root).isProcessAlive,
-        platform,
-        ...(jobId ? { jobId } : {}),
-      });
-      return res.kind === "spawned" ? `worker=${res.via}` : `worker=running pid=${res.pid}`;
-    } catch {
-      return "worker=unavailable";
-    }
-  }
-  const bin = (deps?.resolveBin ?? resolveShipQueueBinary)();
-  if (!bin) return "worker=unavailable";
-  try {
-    const env: Record<string, string | undefined> = {
-      ...withoutUnsafeWorkerEnv(
-        withoutEphemeralTempDir(withoutTestOverrides(withoutAppImageRuntime(baseEnv)), platform),
-      ),
-      SHIP_QUEUE_ROOT: root,
-    };
-    const scope = resolveSystemdScopeRunner(platform, env);
-    if (scope) {
-      env.XDG_RUNTIME_DIR = scope.runtimeDir;
-      if (scope.dbusAddress && !env.DBUS_SESSION_BUS_ADDRESS?.trim()) {
-        env.DBUS_SESSION_BUS_ADDRESS = scope.dbusAddress;
-      }
-    }
-    const workerArgv = scope
-      ? [
-          scope.bin,
-          "--user",
-          "--scope",
-          "--quiet",
-          "--collect",
-          "--description=ship-queue-worker:fallback",
-          "-p",
-          "TimeoutStopSec=5s",
-          "--",
-          bin,
-          "work",
-        ]
-      : [bin, "work"];
-    const setsid =
-      platform === "linux"
-        ? ["/usr/bin/setsid", "/bin/setsid"].find((p) => {
-            try {
-              return (
-                NodeFS.statSync(p).isFile() && (NodeFS.accessSync(p, NodeFS.constants.X_OK), true)
-              );
-            } catch {
-              return false;
-            }
-          })
-        : undefined;
-    const [command, args] = setsid
-      ? [setsid, ["--fork", ...workerArgv]]
-      : [workerArgv[0]!, workerArgv.slice(1)];
-    const child = NodeChildProcess.spawn(command, args, {
-      detached: true,
-      stdio: "ignore",
-      env,
-      cwd: root,
-    });
-    child.unref();
-    return scope ? "worker=systemd-scope" : "worker=detached";
-  } catch {
-    return "worker=unavailable";
-  }
-}
 
 export function makePeerShipQueueReceiver(
   options: PeerShipQueueReceiverOptions = {},
@@ -240,6 +163,8 @@ export function makePeerShipQueueReceiver(
   const branchLocks = new Map<string, Promise<unknown>>();
   const repoLocks = new Map<string, Promise<unknown>>();
   const inFlightWorktrees = new Set<string>();
+  const ciConcurrencyGate = new PeerCiConcurrencyGate();
+  let inFlightCiProbe: Promise<ShipQueueCiPeerInfo> | null = null;
 
   const withMapLock = async <T>(
     map: Map<string, Promise<unknown>>,
@@ -283,6 +208,8 @@ export function makePeerShipQueueReceiver(
       ...(options.broker
         ? { bindRemoteJob: (bindInput) => options.broker!.bindRemoteJob(bindInput) }
         : {}),
+      ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+      ...(options.cloneUrlOverride ? { cloneUrlOverride: options.cloneUrlOverride } : {}),
     });
 
   const status: PeerShipQueueReceiver["Service"]["status"] = async (input) => {
@@ -458,6 +385,41 @@ export function makePeerShipQueueReceiver(
       includeLive: input.includeLive,
     });
 
+  const ciProbe: PeerShipQueueReceiver["Service"]["ciProbe"] = async (input) => {
+    if (!inFlightCiProbe) {
+      inFlightCiProbe = probeLocalCiWorker({
+        environmentId: input.environmentId,
+        label: input.label,
+        queueRoot: root,
+        homeDir: options.homeDir,
+        manifestPath: options.manifestPath,
+        run: getDeps().run,
+      }).finally(() => {
+        inFlightCiProbe = null;
+      });
+    }
+    const sampled = await inFlightCiProbe;
+    return {
+      ...sampled,
+      environmentId: input.environmentId,
+      label: input.label,
+    };
+  };
+
+  const ciRun: PeerShipQueueReceiver["Service"]["ciRun"] = (payload, write, signal) =>
+    runPeerCiJob({
+      payload,
+      queueRoot: root,
+      homeDir: options.homeDir,
+      manifestPath: options.manifestPath,
+      cloneUrlOverride: options.cloneUrlOverride,
+      run: getDeps().run,
+      concurrencyGate: ciConcurrencyGate,
+      withRepoLock,
+      write,
+      signal,
+    });
+
   return PeerShipQueueReceiver.of({
     submit,
     status,
@@ -468,6 +430,8 @@ export function makePeerShipQueueReceiver(
     spokeState,
     decideApproval,
     readJobLog,
+    ciProbe,
+    ciRun,
   });
 }
 

@@ -1,11 +1,18 @@
 // oxlint-disable effecttsgo/node-builtin-import -- CI capability/arch routing, room rules, battery skip, settle window, route leases, and host-off parking.
 import * as NodePath from "node:path";
 
-import { normalizeArch, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
+import { isLocalCiHost, normalizeArch, type CiHostEntry, type CiHostsManifest } from "./ciHosts.ts";
 import { readLastAssigned, recordLastAssigned } from "./ciRouteLedger.ts";
 import {
+  buildHostPriorityMap,
   compareRouteTarget,
+  computeHostRoomLimit,
+  countActiveRoutesOnHost,
+  countYoungActiveRoutes,
+  hostPriorityRank,
   resolveCandidateWeight,
+  type ActiveRouteLease,
+  type QualifiedLoadSummary,
   type RankedRouteCandidate,
   type RouteCandidateInput,
 } from "./ciRouteRank.ts";
@@ -16,7 +23,7 @@ import { isHostOff, readProbeFile } from "./hostProbe.ts";
 const isHostUnavailable = (queueRoot: string, hostName: string): boolean =>
   isHostOff(queueRoot, hostName) || isHostUnderMaintenance(queueRoot, hostName);
 
-export type { RouteCandidateInput } from "./ciRouteRank.ts";
+export type { ActiveRouteLease, RouteCandidateInput } from "./ciRouteRank.ts";
 
 export const NODE_MAX_AGE_S = 120;
 export const NODE_SAMPLES = 10;
@@ -68,13 +75,6 @@ export interface SelectedRouteTarget {
   readonly activeJobs: number;
 }
 
-export interface ActiveRouteLease {
-  readonly jobId: string;
-  readonly host: string;
-  readonly routedAtSec: number;
-  readonly ciDone: boolean;
-}
-
 export interface HostQualifyResult {
   readonly qualified: ReadonlyArray<CiHostEntry>;
   readonly localOk: boolean;
@@ -88,31 +88,6 @@ export interface JobParkRecord {
   readonly for: "ci-host-off";
   readonly hosts: ReadonlyArray<string>;
   readonly atSec: number;
-}
-
-/** Room limit for a host: fewer than half its cores busy (minimum 1). */
-export function computeHostRoomLimit(cores: number): number {
-  return Math.max(1, Math.floor(Math.max(1, cores) / 2));
-}
-
-export function buildHostPriorityMap(manifest: CiHostsManifest): ReadonlyMap<string, number> {
-  const map = new Map<string, number>();
-  for (const h of manifest.hosts) {
-    if (typeof h.priority === "number" && Number.isInteger(h.priority) && h.priority >= 1) {
-      map.set(h.name, h.priority);
-    }
-  }
-  return map;
-}
-
-export function hostPriorityRank(host: string, priorities: ReadonlyMap<string, number>): number {
-  const explicit = priorities.get(host);
-  if (explicit !== undefined) return explicit;
-  let maxRank = 3;
-  for (const val of priorities.values()) {
-    if (val > maxRank) maxRank = val;
-  }
-  return priorities.size > 0 ? maxRank + 1 : 4;
 }
 
 /**
@@ -162,7 +137,7 @@ export function readInMemoryNodeLoads(input: {
   const nodes = input.telemetry.getNodesMap();
   const localPower = input.telemetry.getLocalPower?.() ?? null;
   const onParentByHost = new Map<string, string>();
-  const localHostName = input.manifest.hosts.find((h) => h.ssh === null)?.name;
+  const localHostName = input.manifest.hosts.find(isLocalCiHost)?.name;
   for (const h of input.manifest.hosts) {
     if (h.on) onParentByHost.set(h.name, h.on);
   }
@@ -188,31 +163,6 @@ export function readInMemoryNodeLoads(input: {
     if (reading) out.set(name, reading);
   }
   return out;
-}
-
-/** Counts CI runs on `hostName` routed after `cutoffEpochSec` (matching `"local"` when local). */
-export function countYoungActiveRoutes(
-  leases: ReadonlyArray<ActiveRouteLease>,
-  hostName: string,
-  cutoffEpochSec: number,
-  isLocal = false,
-): number {
-  return leases.filter(
-    (l) =>
-      !l.ciDone &&
-      l.routedAtSec > cutoffEpochSec &&
-      (l.host === hostName || (isLocal && l.host === "local")),
-  ).length;
-}
-
-/** Counts all unfinished CI runs currently assigned to `hostName` (matching `"local"` when local). */
-export function countActiveRoutesOnHost(
-  leases: ReadonlyArray<ActiveRouteLease>,
-  hostName: string,
-  isLocal = false,
-): number {
-  return leases.filter((l) => !l.ciDone && (l.host === hostName || (isLocal && l.host === "local")))
-    .length;
 }
 
 /** Selects the optimal CI target host from candidate load snapshots (skipping battery hosts). */
@@ -280,8 +230,9 @@ export function qualifyCiHosts(input: {
   readonly localOnly?: boolean | undefined;
   readonly ignoreOffState?: boolean | undefined;
   readonly excludeHosts?: ReadonlyArray<string> | undefined;
+  readonly maintenanceHosts?: ReadonlySet<string> | undefined;
 }): HostQualifyResult {
-  const localHost = input.manifest.hosts.find((h) => h.ssh === null);
+  const localHost = input.manifest.hosts.find(isLocalCiHost);
   if (input.localOnly && !localHost) {
     return {
       qualified: [],
@@ -315,7 +266,10 @@ export function qualifyCiHosts(input: {
   };
 
   for (const host of candidates) {
-    if (!input.ignoreOffState && isHostUnavailable(input.queueRoot, host.name)) {
+    const unavailable =
+      isHostUnavailable(input.queueRoot, host.name) ||
+      Boolean(input.maintenanceHosts?.has(host.name));
+    if (!input.ignoreOffState && unavailable) {
       offHosts.push(host);
       continue;
     }
@@ -333,7 +287,7 @@ export function qualifyCiHosts(input: {
       continue;
     }
     qualified.push(host);
-    if (host.ssh === null) localOk = true;
+    if (isLocalCiHost(host)) localOk = true;
   }
 
   if (qualified.length > 0) {
@@ -393,9 +347,14 @@ export function routeCiJob(input: {
   readonly localOnly?: boolean | undefined;
   readonly recordSelection?: boolean | undefined;
   readonly excludeHosts?: ReadonlyArray<string> | undefined;
+  readonly maintenanceHosts?: ReadonlySet<string> | undefined;
   readonly hostWeights?: ReadonlyMap<string, number> | undefined;
 }):
-  | { readonly kind: "routed"; readonly target: SelectedRouteTarget }
+  | {
+      readonly kind: "routed";
+      readonly target: SelectedRouteTarget;
+      readonly qualifiedCandidates: ReadonlyArray<QualifiedLoadSummary>;
+    }
   | { readonly kind: "park_off"; readonly hosts: ReadonlyArray<string>; readonly reason: string }
   | {
       readonly kind: "unqualified";
@@ -416,6 +375,7 @@ export function routeCiJob(input: {
     requiredArch: input.requiredArch,
     localOnly: input.localOnly,
     excludeHosts: input.excludeHosts,
+    maintenanceHosts: input.maintenanceHosts,
   });
   if (qual.qualified.length === 0) {
     if (qual.allOff) {
@@ -440,18 +400,31 @@ export function routeCiJob(input: {
   });
 
   const candidates: RouteCandidateInput[] = [];
+  const qualifiedCandidates: QualifiedLoadSummary[] = [];
   for (const host of qual.qualified) {
     const reading = loads.get(host.name);
     if (!reading) continue;
+    qualifiedCandidates.push({
+      name: host.name,
+      cores: reading.cores,
+      onBattery: reading.onBattery,
+      ...(host.ipc_factor !== undefined ? { ipcFactor: host.ipc_factor } : {}),
+    });
     const cutoff = reading.sampledAtSec - settleS;
-    const active = countYoungActiveRoutes(input.activeLeases, host.name, cutoff, host.ssh === null);
+    const active = countYoungActiveRoutes(
+      input.activeLeases,
+      host.name,
+      cutoff,
+      isLocalCiHost(host),
+    );
     candidates.push({
       name: host.name,
-      kind: host.ssh === null ? "local" : "remote",
+      kind: isLocalCiHost(host) ? "local" : "remote",
       busy: reading.busy,
       cores: reading.cores,
       active,
       limit: computeHostRoomLimit(reading.cores),
+      ...(host.ipc_factor !== undefined ? { ipcFactor: host.ipc_factor } : {}),
     });
   }
 
@@ -485,7 +458,7 @@ export function routeCiJob(input: {
     picked.target.host,
     picked.target.kind === "local",
   );
-  return { kind: "routed", target: { ...picked.target, activeJobs } };
+  return { kind: "routed", target: { ...picked.target, activeJobs }, qualifiedCandidates };
 }
 
 /** Whether a job parked for `ci-host-off` can unpark now (at least one parked host is back on or no longer declared). */

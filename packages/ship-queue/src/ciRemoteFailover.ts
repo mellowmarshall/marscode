@@ -2,12 +2,17 @@
 import type { CiHostEntry } from "./ciHosts.ts";
 import type { CiPlacement } from "./ciPlacement.ts";
 import { runRemoteCi, type RemoteStep } from "./ciRemote.ts";
+import { runPeerLinkCi } from "./ciRemotePeer.ts";
 import type { ActiveRouteLease } from "./ciRouter.ts";
-import type { CiServicePlan } from "./ciServicesPlan.ts";
+import { serviceToolSpecs, type CiServicePlan } from "./ciServicesPlan.ts";
 import type { CiWorkerBudget } from "./ciWorkerBudget.ts";
 import { ensureCiDataPaths, prepareRemoteHostBeforeCi } from "./ciStepsPrep.ts";
 import type { ShipDeclaration } from "./declaration.ts";
-import { remotePassProbeScriptFor, type RemotePassProof } from "./remotePassProof.ts";
+import {
+  needsRemotePassProof,
+  remotePassProbeScriptFor,
+  type RemotePassProof,
+} from "./remotePassProof.ts";
 import type { StepJobContext } from "./stepRunner.ts";
 import type { JobRecord, ProcessResult, ShipQueueDeps } from "./types.ts";
 
@@ -64,11 +69,13 @@ async function runSingleRemoteAttempt(input: {
   readonly deps: ShipQueueDeps;
   readonly jobId: string;
   readonly decl: ShipDeclaration;
-  readonly host: CiHostEntry & { readonly ssh: string };
+  readonly effectiveDecl: ShipDeclaration;
+  readonly host: CiHostEntry;
   readonly ctx: StepJobContext;
   readonly steps: ReadonlyArray<RemoteStep>;
   readonly secrets: Readonly<Record<string, string>>;
   readonly services: CiServicePlan | null;
+  readonly serviceNames: ReadonlyArray<string>;
   readonly body: string;
   readonly manifestPath?: string | undefined;
   readonly log: (text: string) => void;
@@ -81,11 +88,42 @@ async function runSingleRemoteAttempt(input: {
   | { readonly kind: "fail"; readonly reason: string }
   | { readonly kind: "infra"; readonly detail: string }
 > {
-  const { deps, decl, host, ctx, steps, log } = input;
+  const { deps, decl, effectiveDecl, host, ctx, steps, log } = input;
   try {
+    if (host.peerEnvironmentId) {
+      const proofNeed = needsRemotePassProof(effectiveDecl, {
+        includeResubmitCi: steps.some((s) => s.name === "ship_ci"),
+      });
+      const peerRes = await runPeerLinkCi({
+        host: { ...host, peerEnvironmentId: host.peerEnvironmentId },
+        decl: effectiveDecl,
+        ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
+        body: input.body,
+        steps,
+        secrets: input.secrets,
+        ciTools: serviceToolSpecs(effectiveDecl.ciTools, input.serviceNames),
+        serviceNames: input.serviceNames,
+        onServiceTiming: input.serviceTiming(host.name),
+        includePassProof: proofNeed.needsPassRecordProof || proofNeed.needsResubmitCiProof,
+        run: deps.run,
+        log,
+        isCancelled: input.cancelled,
+        onStep: (step, res, ms) =>
+          input.record(step.name, host.name, res, ms) && !input.cancelled(),
+      });
+      if (peerRes.kind === "refused") {
+        log(`${input.ciServicesHeader}\n  ${peerRes.detail}; the CI did not run`);
+        return { kind: "fail", reason: `ci_services ${peerRes.detail}` };
+      }
+      return peerRes;
+    }
+    if (!host.ssh) {
+      return { kind: "infra", detail: `host ${host.name} has neither ssh nor peerEnvironmentId` };
+    }
+    const sshHost = { ...host, ssh: host.ssh };
     const pathsMissing = await ensureCiDataPaths({
       decl,
-      host: { name: host.name, entry: host },
+      host: { name: sshHost.name, entry: sshHost },
       localDataRoot: ctx.dataRoot,
       run: deps.run,
       runRemote: deps.runRemote,
@@ -99,7 +137,7 @@ async function runSingleRemoteAttempt(input: {
 
     const prepped = await prepareRemoteHostBeforeCi({
       deps,
-      host,
+      host: sshHost,
       jobId: input.jobId,
       log,
     });
@@ -107,14 +145,14 @@ async function runSingleRemoteAttempt(input: {
     if (prepped.kind === "infra") return prepped;
 
     const remote = await runRemoteCi({
-      host,
+      host: sshHost,
       decl,
       ctx: { ...ctx, ontoSha: ctx.ontoSha ?? ctx.baseSha, tipSha: ctx.tipSha ?? "" },
       body: input.body,
       steps,
       secrets: input.secrets,
       services: input.services,
-      onServiceTiming: input.serviceTiming(host.name),
+      onServiceTiming: input.serviceTiming(sshHost.name),
       passProbeScript: remotePassProbeScriptFor(decl, {
         manifestPath: input.manifestPath,
         env: process.env,
@@ -125,7 +163,8 @@ async function runSingleRemoteAttempt(input: {
       log,
       isCancelled: input.cancelled,
       nowMs: () => Date.now(),
-      onStep: (step, res, ms) => input.record(step.name, host.name, res, ms) && !input.cancelled(),
+      onStep: (step, res, ms) =>
+        input.record(step.name, sshHost.name, res, ms) && !input.cancelled(),
     });
     if (remote.kind === "refused") {
       log(`${input.ciServicesHeader}\n  ${remote.detail}; the CI did not run`);
@@ -173,7 +212,10 @@ export async function runRemoteCiWithFailover(input: {
     log,
     cancelled: input.cancelled,
   };
-  if (!input.initialHost.ssh || input.steps.some((s) => s.hook)) {
+  if (
+    (!input.initialHost.ssh && !input.initialHost.peerEnvironmentId) ||
+    input.steps.some((s) => s.hook)
+  ) {
     return resolveLocalFallback(localFallbackInput);
   }
 
@@ -183,7 +225,9 @@ export async function runRemoteCiWithFailover(input: {
 
   while (triedRemoteHosts.size < MAX_REMOTE_FAILOVER_ATTEMPTS) {
     if (input.cancelled()) return { kind: "cancelled" };
-    if (!currentHost.ssh) return resolveLocalFallback(localFallbackInput);
+    if (!currentHost.ssh && !currentHost.peerEnvironmentId) {
+      return resolveLocalFallback(localFallbackInput);
+    }
     const remoteHost = currentHost.name;
     triedRemoteHosts.add(remoteHost);
     const attempt =
@@ -193,7 +237,8 @@ export async function runRemoteCiWithFailover(input: {
             deps,
             jobId: job.id,
             decl: input.decl,
-            host: { ...currentHost, ssh: currentHost.ssh },
+            effectiveDecl,
+            host: currentHost,
             ctx: {
               ...input.ctx,
               ...(currentBudget
@@ -203,6 +248,7 @@ export async function runRemoteCiWithFailover(input: {
             steps: input.steps,
             secrets: input.secrets,
             services: input.services,
+            serviceNames,
             body: input.body,
             manifestPath: input.manifestPath,
             log,

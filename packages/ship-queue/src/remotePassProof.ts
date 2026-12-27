@@ -14,14 +14,10 @@ export interface RemotePassProof {
   readonly tools: Readonly<Record<string, string>>;
 }
 
-export function remotePassProbeScriptFor(
+export function needsRemotePassProof(
   decl: ShipDeclaration,
-  options: {
-    readonly manifestPath?: string | undefined;
-    readonly env?: Readonly<Record<string, string | undefined>> | undefined;
-    readonly includeResubmitCi?: boolean | undefined;
-  } = {},
-): string | undefined {
+  options: { readonly includeResubmitCi?: boolean | undefined } = {},
+): { readonly needsPassRecordProof: boolean; readonly needsResubmitCiProof: boolean } {
   const needsPassRecordProof = options.includeResubmitCi
     ? decl.passStages.includes("ci")
     : decl.passStages.length > 0;
@@ -30,6 +26,18 @@ export function remotePassProbeScriptFor(
     !decl.passStages.includes("ci") &&
     decl.ci.trim() !== "" &&
     decl.ci.trim() !== "pre-push";
+  return { needsPassRecordProof, needsResubmitCiProof };
+}
+
+export function remotePassProbeScriptFor(
+  decl: ShipDeclaration,
+  options: {
+    readonly manifestPath?: string | undefined;
+    readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+    readonly includeResubmitCi?: boolean | undefined;
+  } = {},
+): string | undefined {
+  const { needsPassRecordProof, needsResubmitCiProof } = needsRemotePassProof(decl, options);
   if (!needsPassRecordProof && !needsResubmitCiProof) return undefined;
   if (needsPassRecordProof) {
     const loaded = loadCiHostsManifest({

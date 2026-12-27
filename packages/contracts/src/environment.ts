@@ -235,6 +235,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   linkHostStateSync: Schema.optionalKey(Schema.Boolean),
   /** Serves ship-queue CLI forwarding (`/api/peer-link/ship-queue/*`) to a full-access peer link. */
   linkShipQueue: Schema.optionalKey(Schema.Boolean),
+  /** Accepts PeerLink-dispatched CI probes and worktree runs (`/api/peer-link/ship-queue/ci-*`). */
+  linkShipQueueCi: Schema.optionalKey(Schema.Boolean),
   /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */
   threadImport: Schema.optionalKey(Schema.Boolean),
   /** `t3_thread_wait` with `untilDelegatedWorkSettled` names the waited run's own answer as

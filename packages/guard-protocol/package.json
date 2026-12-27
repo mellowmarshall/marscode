@@ -58,6 +58,10 @@
       "types": "./src/redaction.ts",
       "import": "./src/redaction.ts"
     },
+    "./ship-queue-ci-types": {
+      "types": "./src/shipQueueCiTypes.ts",
+      "import": "./src/shipQueueCiTypes.ts"
+    },
     "./ship-queue-controller-state": {
       "types": "./src/shipQueueControllerState.ts",
       "import": "./src/shipQueueControllerState.ts"

@@ -38,6 +38,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import { handleCiPeersProxyRequest, handleCiRunProxyRequest } from "./PeerShipQueueCiProxy.ts";
 import {
   attachFirstLineReader,
   endSocketWithEvent,
@@ -165,6 +166,20 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
   });
 
   const handleRequest = async (socket: NodeNet.Socket, req: ShipQueueForwardRequest) => {
+    if (req.op === "ci_peers") {
+      await handleCiPeersProxyRequest(socket, { links, httpClient, runPromise, recordLinkHeaders });
+      return;
+    }
+    if (req.op === "ci_run") {
+      await handleCiRunProxyRequest(socket, req.environmentId, req.payload, {
+        links,
+        httpClient,
+        runPromise,
+        recordLinkHeaders,
+      });
+      return;
+    }
+
     const [currentSettings, selfId] = await runPromise(
       Effect.all([settings.getSettings, environment.getEnvironmentId]),
     );
