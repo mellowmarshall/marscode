@@ -2,6 +2,7 @@ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS,
   type AntigravityAccountLoadSnapshot,
   type RankedAntigravityPoolAccount,
   isAntigravityAccountPoolingEnabled,
@@ -38,6 +39,31 @@ export interface SelectAntigravityPoolAccountInput {
   readonly lowHeadroomPct?: number | undefined;
 }
 
+export interface ResolveStickyAntigravityAccountInput {
+  readonly currentInstanceId: ProviderInstanceId;
+  readonly model?: string | null | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly routingKey?: string | undefined;
+  readonly excludeInstanceIds?: ReadonlySet<string> | undefined;
+  readonly recordAssignment?: boolean | undefined;
+  readonly requireAdvertisedModel?: boolean | undefined;
+  readonly lowHeadroomPct?: number | undefined;
+  readonly hasActiveRun?: boolean | undefined;
+}
+
+function shouldSwitchStickyAntigravityAccount(
+  current: RankedAntigravityPoolAccount,
+  best: RankedAntigravityPoolAccount,
+  equivalenceMs = ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS,
+): boolean {
+  if (best.provider.instanceId === current.provider.instanceId) return false;
+  if (best.healthTier < current.healthTier) return true;
+  if (best.healthTier > current.healthTier) return false;
+  if (!Number.isFinite(best.soonestResetMs)) return false;
+  if (!Number.isFinite(current.soonestResetMs)) return true;
+  return best.soonestResetMs + equivalenceMs < current.soonestResetMs;
+}
+
 export interface AntigravityPoolRouterShape {
   readonly isPoolingEnabled: Effect.Effect<boolean>;
   readonly rankAccounts: (
@@ -46,6 +72,9 @@ export interface AntigravityPoolRouterShape {
   readonly selectAccount: (
     input?: SelectAntigravityPoolAccountInput,
   ) => Effect.Effect<ProviderInstanceId | null>;
+  readonly resolveStickyAccount: (
+    input: ResolveStickyAntigravityAccountInput,
+  ) => Effect.Effect<ProviderInstanceId>;
   readonly routeModelSelection: (input: {
     readonly modelSelection: ModelSelection;
     readonly projectId?: ProjectId | null | undefined;
@@ -258,6 +287,59 @@ const make = Effect.gen(function* () {
     return chosen;
   });
 
+  const resolveStickyAccount: AntigravityPoolRouterShape["resolveStickyAccount"] = Effect.fn(
+    "AntigravityPoolRouter.resolveStickyAccount",
+  )(function* (input) {
+    const { settings, providers, limitSources, now } = yield* loadSnapshot;
+    if (!isAntigravityAccountPoolingEnabled(settings)) return input.currentInstanceId;
+    if (!isAntigravityInstanceId(providers, input.currentInstanceId)) {
+      return input.currentInstanceId;
+    }
+    const knownProviderIds = new Set<string>(providers.map((provider) => provider.instanceId));
+    const loadByInstance = buildLoadSnapshot(now, knownProviderIds);
+    const cooldowns = buildCooldownRecord(now);
+    const ranked = rankAntigravityPoolAccounts({
+      providers,
+      now,
+      model: input.model,
+      ...(settings ? { settings } : {}),
+      projectId: input.projectId,
+      usageLimitSources: limitSources,
+      excludeInstanceIds: input.excludeInstanceIds,
+      cooldownUntilByInstance: cooldowns,
+      loadByInstance,
+      lowHeadroomPct: input.lowHeadroomPct,
+      requireAdvertisedModel: input.requireAdvertisedModel,
+    });
+    if (input.routingKey) {
+      const cached = routingCache.get(input.routingKey);
+      if (
+        cached &&
+        cached.expiresAtMs > now &&
+        ranked.some((candidate) => candidate.provider.instanceId === cached.instanceId)
+      ) {
+        return cached.instanceId;
+      }
+    }
+    const current = ranked.find(
+      (candidate) => candidate.provider.instanceId === input.currentInstanceId,
+    );
+    const best = ranked[0] ?? null;
+    if (best === null) return input.currentInstanceId;
+    const chosen =
+      current === undefined ||
+      (!input.hasActiveRun && shouldSwitchStickyAntigravityAccount(current, best))
+        ? best.provider.instanceId
+        : input.currentInstanceId;
+    if (chosen !== input.currentInstanceId && input.recordAssignment !== false) {
+      noteAssignment(chosen, now);
+    }
+    if (input.routingKey) {
+      rememberRoute(input.routingKey, chosen, now);
+    }
+    return chosen;
+  });
+
   const routeModelSelection: AntigravityPoolRouterShape["routeModelSelection"] = Effect.fn(
     "AntigravityPoolRouter.routeModelSelection",
   )(function* (input) {
@@ -357,6 +439,7 @@ const make = Effect.gen(function* () {
     isPoolingEnabled,
     rankAccounts,
     selectAccount,
+    resolveStickyAccount,
     routeModelSelection,
     recordQuotaFailure,
     nextCooldownExpiryMs,

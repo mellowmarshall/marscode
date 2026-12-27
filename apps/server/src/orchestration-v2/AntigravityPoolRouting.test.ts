@@ -749,4 +749,273 @@ describe("Orchestrator and ThreadManagement Antigravity pooling", () => {
         }).pipe(Effect.provide(layerTest));
       }),
   );
+
+  it.effect(
+    "hands off an idle pooled Antigravity thread to an account with a materially sooner reset timer",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(START_MS);
+        const cwd = yield* checkpointWorkspace("agy-pool-reset-urgency");
+        const projectId = ProjectId.make("project:reset-urgency");
+        const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+        const ag1Adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId: AG1_ID,
+          driver: AGY_DRIVER,
+          model: NEON,
+          cwd,
+          capabilities: AntigravityProviderCapabilities,
+          turns,
+        });
+        const ag2Adapter = McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId: AG2_ID,
+          driver: AGY_DRIVER,
+          model: NEON,
+          cwd,
+          capabilities: AntigravityProviderCapabilities,
+          turns,
+        });
+        let currentProviders: ReadonlyArray<ServerProvider> = [
+          makeAgySnapshot(AG1_ID, {
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session",
+                  label: "Gemini · 5-hour",
+                  usedPercent: 20,
+                  resetsAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 2 * 60 * 60_000)),
+                  windowDurationMins: 300,
+                },
+              ],
+            },
+          }),
+          makeAgySnapshot(AG2_ID, {
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session",
+                  label: "Gemini · 5-hour",
+                  usedPercent: 20,
+                  resetsAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 2.2 * 60 * 60_000)),
+                  windowDurationMins: 300,
+                },
+              ],
+            },
+          }),
+        ];
+        const registryLayer = Layer.effect(
+          ProviderRegistry.ProviderRegistry,
+          Effect.map(ProviderRegistry.ProviderRegistry, (empty) =>
+            ProviderRegistry.ProviderRegistry.of({
+              ...empty,
+              getProviders: Effect.sync(() => currentProviders),
+              refresh: () => Effect.sync(() => currentProviders),
+            }),
+          ),
+        ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+        const poolSettings: Partial<ServerSettings> = {
+          antigravityAccountPoolingEnabled: true,
+          providerInstances: {
+            [AG1_ID]: { driver: AGY_DRIVER, enabled: true, config: {} },
+            [AG2_ID]: { driver: AGY_DRIVER, enabled: true, config: {} },
+          },
+        };
+        const settingsLayer = ServerSettingsService.layerTest(poolSettings);
+        const poolRouterLayer = AntigravityPoolRouter.layer.pipe(
+          Layer.provide(Layer.merge(settingsLayer, registryLayer)),
+        );
+        const layerTest = ProviderReplayHarness.layerWithRegistry(
+          { name: "agy-pool-reset-urgency" },
+          ProviderAdapterRegistry.layerFromAdapters([ag1Adapter, ag2Adapter]),
+          { runEffectWorker: false, settings: poolSettings },
+        ).pipe(Layer.provideMerge(Layer.mergeAll(registryLayer, poolRouterLayer, settingsLayer)));
+
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const threadId = ThreadId.make("thread:reset-urgency-handoff");
+          const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+            eventSink
+              .latestSequence()
+              .pipe(
+                Effect.flatMap((afterSequence) =>
+                  orchestrator
+                    .streamDomainEventsFrom(afterSequence)
+                    .pipe(
+                      Stream.filter(predicate),
+                      Stream.take(1),
+                      Stream.runDrain,
+                      Effect.forkScoped,
+                    ),
+                ),
+              );
+
+          const completeCurrentTurn = Effect.gen(function* () {
+            const proj = yield* orchestrator.getThreadProjection(threadId);
+            const activeTurn = proj.providerTurns.at(-1)!;
+            const scripted = turns
+              .filter((candidate) => candidate.turn.threadId === threadId)
+              .at(-1)!;
+            const completed = yield* watch(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === threadId &&
+                event.payload.status === "completed",
+            );
+            const now = yield* DateTime.now;
+            yield* Effect.forEach(
+              [
+                {
+                  type: "provider_turn.updated",
+                  driver: AGY_DRIVER,
+                  providerTurn: { ...activeTurn, status: "completed", completedAt: now },
+                },
+                {
+                  type: "turn.terminal",
+                  driver: AGY_DRIVER,
+                  providerThreadId: activeTurn.providerThreadId,
+                  providerTurnId: activeTurn.id,
+                  runOrdinal: scripted.turn.runOrdinal,
+                  status: "completed",
+                  failure: null,
+                  threadDisposition: "reusable",
+                },
+              ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+              (event) => Queue.offer(scripted.events, event),
+              { discard: true },
+            );
+            yield* Fiber.join(completed);
+            yield* worker.drain();
+          });
+
+          const firstRunning = yield* watch(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.threadId === threadId &&
+              event.payload.status === "running",
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("cmd-create-reset-urgency"),
+            threadId,
+            projectId,
+            title: "Reset urgency thread",
+            modelSelection: { instanceId: AG1_ID, model: NEON },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-turn-1"),
+            messageId: MessageId.make("msg-turn-1"),
+            threadId,
+            modelSelection: { instanceId: AG1_ID, model: NEON },
+            text: "Start on agy1",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(firstRunning);
+          assert.strictEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.providerInstanceId,
+            AG1_ID,
+          );
+          yield* completeCurrentTurn;
+
+          // Still inside the 30-min equivalence band -> stays pinned on agy1 with no handoff.
+          const secondRunning = yield* watch(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.threadId === threadId &&
+              event.payload.status === "running",
+          );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-turn-2"),
+            messageId: MessageId.make("msg-turn-2"),
+            threadId,
+            text: "Stay on agy1",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(secondRunning);
+          const afterEquivalent = yield* orchestrator.getThreadProjection(threadId);
+          assert.strictEqual(afterEquivalent.thread.providerInstanceId, AG1_ID);
+          assert.strictEqual(afterEquivalent.contextHandoffs.length, 0);
+          yield* completeCurrentTurn;
+
+          // Now agy2 resets in 1h (33% left) while agy1 resets in 120h (77% left).
+          currentProviders = [
+            makeAgySnapshot(AG1_ID, {
+              usageLimits: {
+                checkedAt: CHECKED_AT,
+                windows: [
+                  {
+                    id: "gemini-5h",
+                    kind: "session",
+                    label: "Gemini · 5-hour",
+                    usedPercent: 23,
+                    resetsAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 120 * 60 * 60_000)),
+                    windowDurationMins: 300,
+                  },
+                ],
+              },
+            }),
+            makeAgySnapshot(AG2_ID, {
+              usageLimits: {
+                checkedAt: CHECKED_AT,
+                windows: [
+                  {
+                    id: "gemini-5h",
+                    kind: "session",
+                    label: "Gemini · 5-hour",
+                    usedPercent: 67,
+                    resetsAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 60 * 60_000)),
+                    windowDurationMins: 300,
+                  },
+                ],
+              },
+            }),
+          ];
+
+          const thirdRunning = yield* watch(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.threadId === threadId &&
+              event.payload.status === "running",
+          );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-turn-3"),
+            messageId: MessageId.make("msg-turn-3"),
+            threadId,
+            text: "Follow up after agy2 has earlier reset",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(thirdRunning);
+
+          const afterUrgencySwitch = yield* orchestrator.getThreadProjection(threadId);
+          assert.strictEqual(afterUrgencySwitch.thread.providerInstanceId, AG2_ID);
+          assert.strictEqual(afterUrgencySwitch.runs.at(-1)?.providerInstanceId, AG2_ID);
+          assert.isAbove(afterUrgencySwitch.contextHandoffs.length, 0);
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
 });

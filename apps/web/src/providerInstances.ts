@@ -36,6 +36,7 @@ export interface ProviderInstanceEntry {
   readonly driverKind: ProviderDriverKind;
   readonly displayName: string;
   readonly accentColor?: string | undefined;
+  readonly isPooledAntigravity?: boolean | undefined;
   readonly acpRegistryAgentId?: string | undefined;
   readonly acpRegistryIconUrl?: string | undefined;
   readonly continuationGroupKey?: string | undefined;
@@ -109,14 +110,30 @@ export function deriveProviderEntriesByEnvironment(
     readonly [
       string,
       ReadonlyArray<ServerProvider>,
-      Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">?,
+      (Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> &
+        Partial<Pick<ServerSettings, "antigravityAccountPoolingEnabled">>)?,
     ]
   >,
 ): ReadonlyMap<string, ReadonlyMap<string, ProviderInstanceEntry>> {
   const byEnvironment = new Map<string, ReadonlyMap<string, ProviderInstanceEntry>>();
   for (const [environmentId, providers, settings] of providersByEnvironment) {
     const derived = deriveProviderInstanceEntries(providers);
-    const entries = settings ? brandProviderInstanceEntries(derived, settings) : derived;
+    const branded = settings ? brandProviderInstanceEntries(derived, settings) : derived;
+    const poolSidebarAntigravity =
+      settings?.antigravityAccountPoolingEnabled === true &&
+      branded.filter((entry) => entry.driverKind === "antigravity").length > 1;
+    const entries = poolSidebarAntigravity
+      ? branded.map((entry) =>
+          entry.driverKind === "antigravity"
+            ? {
+                ...entry,
+                displayName: "Antigravity",
+                accentColor: undefined,
+                isPooledAntigravity: true,
+              }
+            : entry,
+        )
+      : branded;
     byEnvironment.set(
       environmentId,
       new Map(entries.map((entry) => [entry.instanceId as string, entry] as const)),

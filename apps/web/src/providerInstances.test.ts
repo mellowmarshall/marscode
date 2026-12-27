@@ -9,6 +9,7 @@ import {
 } from "./modelSelection";
 import {
   applyProviderInstanceSettings,
+  deriveProviderEntriesByEnvironment,
   deriveProviderInstanceEntries,
   getDefaultProviderInstanceModel,
   isProviderInstancePickerReady,
@@ -504,5 +505,59 @@ describe("providerInstanceEntriesFor Antigravity pooling", () => {
         .get(ProviderInstanceId.make("antigravity"))
         ?.map((entry) => entry.slug),
     ).toEqual(["gemini-4-neon", "gemini-4-carbon"]);
+  });
+
+  it("normalizes pooled Antigravity entries in deriveProviderEntriesByEnvironment without dropping instance keys", () => {
+    const providers = [
+      agy("antigravity", {
+        displayName: "agy1",
+        accentColor: "#ff0000",
+        models: [model("gemini-4-neon", false, true)],
+      }),
+      agy("antigravity_2", {
+        displayName: "agy2",
+        accentColor: "#00ff00",
+        models: [model("gemini-4-carbon")],
+      }),
+      provider({ provider: ProviderDriverKind.make("codex"), instanceId: "codex" }),
+    ];
+
+    const pooled = deriveProviderEntriesByEnvironment([
+      [
+        "env-1",
+        providers,
+        {
+          providerInstances: poolInstances,
+          projectSettingsOverrides: {},
+          antigravityAccountPoolingEnabled: true,
+        },
+      ],
+    ]).get("env-1")!;
+    expect(pooled.get("antigravity")?.displayName).toBe("Antigravity");
+    expect(pooled.get("antigravity")?.accentColor).toBeUndefined();
+    expect(pooled.get("antigravity")?.isPooledAntigravity).toBe(true);
+    expect(pooled.get("antigravity")?.models.map((entry) => entry.slug)).toEqual(["gemini-4-neon"]);
+    expect(pooled.get("antigravity_2")?.displayName).toBe("Antigravity");
+    expect(pooled.get("antigravity_2")?.accentColor).toBeUndefined();
+    expect(pooled.get("antigravity_2")?.isPooledAntigravity).toBe(true);
+    expect(pooled.get("antigravity_2")?.models.map((entry) => entry.slug)).toEqual([
+      "gemini-4-carbon",
+    ]);
+    expect(pooled.get("codex")?.isPooledAntigravity).toBeUndefined();
+
+    const unpooled = deriveProviderEntriesByEnvironment([
+      [
+        "env-1",
+        providers,
+        {
+          providerInstances: poolInstances,
+          projectSettingsOverrides: {},
+          antigravityAccountPoolingEnabled: false,
+        },
+      ],
+    ]).get("env-1")!;
+    expect(unpooled.get("antigravity")?.displayName).toBe("agy1");
+    expect(unpooled.get("antigravity")?.isPooledAntigravity).toBeUndefined();
+    expect(unpooled.get("antigravity_2")?.displayName).toBe("agy2");
   });
 });

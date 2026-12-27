@@ -284,11 +284,7 @@ import {
 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import {
-  antigravityPoolMembers,
-  isAntigravityAccountPoolingEnabled,
-  isAntigravityInstanceId,
-} from "@t3tools/shared/antigravityPool";
+import { isAntigravityInstanceId } from "@t3tools/shared/antigravityPool";
 import * as AntigravityPoolRouter from "../provider/AntigravityPoolRouter.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { isAntigravityPoolHandoffCommandId } from "./antigravityPoolHandoff.ts";
@@ -2230,42 +2226,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           recordAssignment: options?.recordAssignment,
         })
       : Effect.succeed(selection);
-  const isUsablePooledAntigravityInstance = Effect.fn(
-    "Orchestrator.isUsablePooledAntigravityInstance",
-  )(function* (
-    instanceId: ProviderInstanceId,
-    projectId: ProjectId | null | undefined,
-    model?: string | null | undefined,
-  ) {
-    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
-    if (!isAntigravityAccountPoolingEnabled(settings)) return false;
-    const providers = Option.isSome(providerRegistryOpt)
-      ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
-      : [];
-    if (!isAntigravityInstanceId(providers, instanceId)) return false;
-    const members = antigravityPoolMembers(providers, settings ?? undefined, projectId);
-    const member = members.find((candidate) => candidate.instanceId === instanceId);
-    if (!member) return false;
-    if (
-      !member.installed ||
-      member.status === "error" ||
-      member.status === "disabled" ||
-      member.auth.status === "unauthenticated" ||
-      member.availability === "unavailable"
-    ) {
-      return false;
-    }
-    if (
-      model &&
-      member.models.length > 0 &&
-      !member.models.some(
-        (entry) => entry.slug === model || Boolean(entry.aliases?.includes(model)),
-      )
-    ) {
-      return false;
-    }
-    return true;
-  });
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -6471,26 +6431,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.type === "thread.model-selection.set" || command.type === "provider.switch") &&
       Option.isSome(antigravityPoolRouterOpt)
     ) {
-      const keepActiveAntigravityInstance =
+      const providers = Option.isSome(providerRegistryOpt)
+        ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+        : [];
+      if (
         thread.activeProviderThreadId !== null &&
-        (yield* isUsablePooledAntigravityInstance(
-          thread.providerInstanceId,
-          thread.projectId,
-          command.modelSelection.model,
-        ));
-      if (keepActiveAntigravityInstance) {
-        const providers = Option.isSome(providerRegistryOpt)
-          ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
-          : [];
-        if (
-          isAntigravityInstanceId(providers, command.modelSelection.instanceId) &&
-          command.modelSelection.instanceId !== thread.providerInstanceId
-        ) {
+        isAntigravityInstanceId(providers, thread.providerInstanceId) &&
+        isAntigravityInstanceId(providers, command.modelSelection.instanceId) &&
+        (yield* antigravityPoolRouterOpt.value.isPoolingEnabled)
+      ) {
+        const hasActiveRun = yield* projectionStore
+          .getThreadRecords(command.threadId, ["runs"], {
+            runStatuses: ["preparing", "starting", "running", "waiting"],
+          })
+          .pipe(
+            Effect.map((records) => records.runs.length > 0),
+            Effect.orElseSucceed(() => false),
+          );
+        const chosen = yield* antigravityPoolRouterOpt.value.resolveStickyAccount({
+          currentInstanceId: thread.providerInstanceId,
+          model: command.modelSelection.model,
+          projectId: thread.projectId,
+          routingKey: command.commandId,
+          recordAssignment: false,
+          hasActiveRun,
+        });
+        if (chosen !== command.modelSelection.instanceId) {
           command = {
             ...command,
             modelSelection: {
               ...command.modelSelection,
-              instanceId: thread.providerInstanceId,
+              instanceId: chosen,
             },
           };
         }
@@ -9547,27 +9518,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const activeProviderThread = projection.providerThreads.find(
           (candidate) => candidate.id === projection.thread.activeProviderThreadId,
         );
-        const keepActiveAntigravitySession =
+        const providers = Option.isSome(providerRegistryOpt)
+          ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
+          : [];
+        if (
           activeProviderThread !== undefined &&
-          (yield* isUsablePooledAntigravityInstance(
-            activeProviderThread.providerInstanceId,
-            projection.thread.projectId,
-            initialSelection.model,
-          ));
-        if (keepActiveAntigravitySession) {
-          const providers = Option.isSome(providerRegistryOpt)
-            ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
-            : [];
-          if (
-            command.modelSelection !== undefined &&
-            isAntigravityInstanceId(providers, command.modelSelection.instanceId) &&
-            command.modelSelection.instanceId !== activeProviderThread.providerInstanceId
-          ) {
+          isAntigravityInstanceId(providers, activeProviderThread.providerInstanceId) &&
+          isAntigravityInstanceId(providers, initialSelection.instanceId) &&
+          (yield* antigravityPoolRouterOpt.value.isPoolingEnabled)
+        ) {
+          const chosen = yield* antigravityPoolRouterOpt.value.resolveStickyAccount({
+            currentInstanceId: activeProviderThread.providerInstanceId,
+            model: initialSelection.model,
+            projectId: projection.thread.projectId,
+            routingKey: command.commandId,
+            hasActiveRun: projection.runs.some(isActiveRun),
+          });
+          if (chosen !== initialSelection.instanceId) {
             command = {
               ...command,
               modelSelection: {
-                ...command.modelSelection,
-                instanceId: activeProviderThread.providerInstanceId,
+                ...initialSelection,
+                instanceId: chosen,
               },
             };
           }

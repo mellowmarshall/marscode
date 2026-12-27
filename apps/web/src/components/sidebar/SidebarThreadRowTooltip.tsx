@@ -56,6 +56,7 @@ export type SidebarProviderEntry = Pick<
   | "enabled"
   | "displayName"
   | "accentColor"
+  | "isPooledAntigravity"
   | "acpRegistryAgentId"
   | "acpRegistryIconUrl"
   | "models"
@@ -152,6 +153,7 @@ export function useSidebarThreadGitAndModel(params: {
   const providerEntry = providerEntryByInstanceId.get(modelInstanceId) ?? null;
   const showInstanceBadge =
     providerEntry !== null &&
+    providerEntry.isPooledAntigravity !== true &&
     shouldShowInstanceBadge(providerEntry, providerEntryByInstanceId.values());
   const selectedModel = providerEntry?.models.find(
     (model) => model.slug === thread.modelSelection.model,
@@ -179,10 +181,9 @@ export function SidebarProviderStack(props: {
   const currentInstanceId = stack[stack.length - 1]!;
   const currentEntry = props.providerEntryByInstanceId.get(currentInstanceId) ?? null;
   if (currentEntry === null) return null;
-  const showInstanceBadge = shouldShowInstanceBadge(
-    currentEntry,
-    props.providerEntryByInstanceId.values(),
-  );
+  const showInstanceBadge =
+    currentEntry.isPooledAntigravity !== true &&
+    shouldShowInstanceBadge(currentEntry, props.providerEntryByInstanceId.values());
   const current = (
     <ProviderInstanceIcon
       driverKind={currentEntry.driverKind}
@@ -195,12 +196,21 @@ export function SidebarProviderStack(props: {
       iconClassName="opacity-60"
     />
   );
-  if (stack.length === 1) {
+  const priorStack =
+    currentEntry.isPooledAntigravity === true
+      ? stack
+          .slice(0, -1)
+          .filter(
+            (instanceId) =>
+              props.providerEntryByInstanceId.get(instanceId)?.driverKind !== "antigravity",
+          )
+      : stack.slice(0, -1);
+  if (priorStack.length === 0) {
     return <span className="inline-flex shrink-0 items-center">{current}</span>;
   }
   return (
     <span className="inline-flex shrink-0 items-center">
-      {stack.slice(0, -1).map((instanceId) => {
+      {priorStack.map((instanceId) => {
         const entry = props.providerEntryByInstanceId.get(instanceId);
         if (entry === undefined) return null;
         return (
@@ -259,7 +269,16 @@ export function SidebarThreadTooltip({
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
   const previousProviderNames = thread.providerInstanceHistory
-    .filter((instanceId) => instanceId !== modelInstanceId)
+    .filter((instanceId) => {
+      if (instanceId === modelInstanceId) return false;
+      if (
+        providerEntry?.isPooledAntigravity === true &&
+        providerEntryByInstanceId.get(instanceId)?.driverKind === "antigravity"
+      ) {
+        return false;
+      }
+      return true;
+    })
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const gt = useGT();
