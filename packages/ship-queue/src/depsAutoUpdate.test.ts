@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { readAutoDepsState, runDueDepAutoUpdates, runRepoDepAutoUpdate } from "./depsAutoUpdate.ts";
 import { runDepsSubcommand } from "./depsCli.ts";
-import { runDepPatchExport } from "./depsExportPatch.ts";
+import { MINIMUM_RELEASE_AGE, runDepPatchExport } from "./depsExportPatch.ts";
+import { runSinglePassRenovate } from "./depsRenovateRunner.ts";
 import { createJob, endJob, failJob, listJobIds, readJob, writeRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { processStartTicks } from "./processIdentity.ts";
@@ -215,6 +216,38 @@ describe("runDepPatchExport release-age and path enforcement", () => {
     expect(NodeFS.existsSync(NodePath.join(matureDir, "changes.patch"))).toBe(true);
     expect(NodeFS.existsSync(NodePath.join(matureDir, "complete.json"))).toBe(true);
     expect(receipt.files["package.json"]).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("passes 7-day minimumReleaseAge to Renovate for both normal updates and vulnerabilityAlerts", async () => {
+    const root = mkTemp("sq-renovate-cfg-");
+    const fakeRenovate = NodePath.join(root, "renovate");
+    NodeFS.writeFileSync(fakeRenovate, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+    let capturedConfig: Record<string, unknown> | undefined;
+
+    const result = await runSinglePassRenovate({
+      queueRoot: NodePath.join(root, "queue"),
+      repoKey: "acme_demo",
+      repoSlug: "acme/demo",
+      baseBranch: "main",
+      paths: ["package.json"],
+      renovateBin: fakeRenovate,
+      shipQueueBin: "ship-queue",
+      run: async (spec) => {
+        if (spec.command === "gh") return { exitCode: 0, stdout: "test-token\n", stderr: "" };
+        if (spec.command === fakeRenovate) {
+          capturedConfig = JSON.parse(spec.env?.RENOVATE_CONFIG ?? "{}") as Record<string, unknown>;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 1, stdout: "", stderr: `unexpected command ${spec.command}` };
+      },
+    });
+
+    expect(result).toEqual({ kind: "clean" });
+    expect(capturedConfig?.minimumReleaseAge).toBe(MINIMUM_RELEASE_AGE);
+    expect(capturedConfig?.vulnerabilityAlerts).toEqual({
+      enabled: true,
+      minimumReleaseAge: MINIMUM_RELEASE_AGE,
+    });
   });
 });
 

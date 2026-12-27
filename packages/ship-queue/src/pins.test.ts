@@ -516,7 +516,7 @@ esac
 
     NodeFS.writeFileSync(
       NodePath.join(stageRoot, "go", "bin", "go"),
-      "#!/usr/bin/env bash\necho 'go version go1.27.5 linux/amd64'\n",
+      '#!/usr/bin/env bash\n[ -z "${GOROOT:-}" ] || { echo "GOROOT leaked: $GOROOT" >&2; exit 2; }\n[ "${GOTOOLCHAIN:-}" = local ] || { echo "GOTOOLCHAIN not local" >&2; exit 3; }\necho \'go version go1.27.5 linux/amd64\'\n',
       { mode: 0o755 },
     );
     NodeFS.writeFileSync(
@@ -573,6 +573,7 @@ esac
         SHIP_QUEUE_DATA_ROOT: dataRoot,
         DEVTOOLS_INSTALL_SANDBOX: "1",
         SHIP_QUEUE_CI_MIRROR: mirror,
+        GOROOT: "/nonexistent/stale-goroot",
       };
       const badRes = await runGoScript(
         [
