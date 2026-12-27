@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for installGuard, treeGuard, portsGuard, releaseGuard, cloudCliGuard, shellScan, hook, shimDepth, and git-shim.sh.
+// oxlint-disable effecttsgo/node-builtin-import -- Real behavioral tests for installGuard, portsGuard, releaseGuard, cloudCliGuard, shellScan, hook, shimDepth, and git-shim.sh.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -11,13 +11,12 @@ import { decideCloudCli } from "./cloudCliGuard.ts";
 import { checkHookCommandLine, runPreToolUseHook } from "./hook.ts";
 import { REFUSED_EXIT_CODE } from "./hookEnforce.ts";
 import { loadHostConfig, type HostGuardsConfig } from "./hostConfig.ts";
-import { decideInstallShellCommand, extractPackageScript } from "./installGuard.ts";
+import { decideInstallShellCommand } from "./installGuard.ts";
 import { computePortsEnvUpdate, decidePortsCheck, runPortsSessionHook } from "./portsGuard.ts";
 import type { ProcFsReader } from "./procFs.ts";
 import { decideReleaseGuard } from "./releaseGuard.ts";
 import { simpleCommands, splitShellSegments } from "./shellScan.ts";
 import { checkShimDepth } from "./shimDepth.ts";
-import { decideTreeGuard } from "./treeGuard.ts";
 
 const PKG_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 
@@ -264,7 +263,7 @@ function makeDrillProcFs(options: {
   };
 }
 
-describe("installGuard, treeGuard, portsGuard, releaseGuard, cloudCliGuard, shellScan, hook, shimDepth, and shims", () => {
+describe("installGuard, portsGuard, releaseGuard, cloudCliGuard, shellScan, hook, shimDepth, and shims", () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
@@ -306,249 +305,59 @@ describe("installGuard, treeGuard, portsGuard, releaseGuard, cloudCliGuard, shel
       decideInstallShellCommand(`git worktree add ${worktreeDir}-2 -b feat-2`, primaryDir, config)
         .verdict,
     ).toBe("allow");
-
-    expect(extractPackageScript("pnpm", ["test:unit"], worktreeDir).script).toBe("test:unit");
-    expect(extractPackageScript("npm", ["run", "verify"], worktreeDir).script).toBe("verify");
   });
 
-  it("enforces treeGuard freshness, dirty gate refusal, dirty unit test pass, and loadavg limit", async () => {
+  it("rejects retired tree-check subcommand, unknown install-check flags, and does not gate test commands in hook", async () => {
     const tmpRoot = NodeFS.existsSync("/tmp") ? "/tmp" : NodeOS.tmpdir();
-    const root = NodeFS.mkdtempSync(NodePath.join(tmpRoot, "hg-tree-"));
+    const root = NodeFS.mkdtempSync(NodePath.join(tmpRoot, "hg-retired-tree-"));
     tempDirs.push(root);
     const { config, primaryDir, worktreeDir } = makeFullFixture(root);
-
-    // Primary checkout under sourceRoot is refused
-    expect(decideTreeGuard({ kind: "gate", cwd: primaryDir }, config).verdict).toBe("deny");
-
-    // Clean rebased worktree passes gate
-    expect(decideTreeGuard({ kind: "gate", cwd: worktreeDir }, config).verdict).toBe("allow");
-
-    // Dirty worktree refuses gate but allows unit test
-    NodeFS.writeFileSync(NodePath.join(worktreeDir, "dirty.txt"), "wip\n");
-    expect(decideTreeGuard({ kind: "gate", cwd: worktreeDir }, config).verdict).toBe("deny");
-    expect(decideTreeGuard({ kind: "test", cwd: worktreeDir }, config).verdict).toBe("allow");
-    NodeFS.unlinkSync(NodePath.join(worktreeDir, "dirty.txt"));
-
-    // High loadavg blocks shared_db_run gate (via programmatic loadavgPath DI)
-    const highLoadFile = NodePath.join(root, "loadavg");
-    NodeFS.writeFileSync(highLoadFile, "12.50 10.00 8.00 2/100 999\n");
-    expect(
-      decideTreeGuard(
-        { kind: "auto", args: ["./ci-local.sh"], cwd: worktreeDir, loadavgPath: highLoadFile },
-        config,
-        {},
-      ).verdict,
-    ).toBe("deny");
-
-    // Advance origin/main so worktree is stale: isolated unit tests in feature worktrees still run,
-    // while full gates and pushes refuse stale worktrees with Tier-1 noOwnerModal.
-    NodeFS.writeFileSync(NodePath.join(primaryDir, "upstream.txt"), "new\n");
-    runGit(primaryDir, ["add", "upstream.txt"]);
-    runGit(primaryDir, ["commit", "-m", "upstream advance"]);
-    runGit(primaryDir, ["push", "origin", "main"]);
-    runGit(worktreeDir, ["fetch", "origin"]);
-    expect(decideTreeGuard({ kind: "test", cwd: worktreeDir }, config).verdict).toBe("allow");
-    const staleGate = decideTreeGuard({ kind: "gate", cwd: worktreeDir }, config);
-    expect(staleGate.verdict).toBe("deny");
-    expect(staleGate.noOwnerModal).toBe(true);
-
-    // Non-interpreter ancestor (`find scripts/drills/run.sh -exec ci-local.sh`) must NOT bypass treeGuard!
-    const findBypassProc = makeDrillProcFs({
-      exe: "/usr/bin/find",
-      argv: ["find", "scripts/drills/run.sh", "-exec", "./ci-local.sh"],
+    const errs: string[] = [];
+    const code = await runHostGuardCli(["tree-check", "--kind", "gate", "--cwd", worktreeDir], {
       cwd: worktreeDir,
+      env: {},
+      configPath: config.configPath,
+      out: () => {},
+      err: (line) => errs.push(line),
     });
-    expect(
-      decideTreeGuard({ kind: "gate", cwd: worktreeDir }, config, {}, findBypassProc).verdict,
-    ).toBe("deny");
+    expect(code).toBe(64);
+    expect(errs.join("\n")).toContain("unknown subcommand 'tree-check'");
 
-    // Verified bash ancestor running committed scripts/drills/run.sh with clean env passes
-    const validDrillProc = makeDrillProcFs({
-      exe: "/usr/bin/bash",
-      argv: ["bash", "scripts/drills/run.sh"],
-      cwd: worktreeDir,
-      env: { PATH: "/usr/bin:/bin" },
-    });
-    expect(
-      decideTreeGuard({ kind: "gate", cwd: worktreeDir }, config, {}, validDrillProc).verdict,
-    ).toBe("allow");
-
-    // --skip-caller (skipCaller: true with runPid=400) prevents a sanctioned caller from approving itself.
-    expect(
-      decideTreeGuard(
-        { kind: "gate", cwd: worktreeDir, skipCaller: true, runPid: 400 },
-        config,
-        {},
-        validDrillProc,
-      ).verdict,
-    ).toBe("deny");
-
-    // Invalid/malformed tree-check flags are rejected with exit 64 instead of silently allowing.
-    for (const badArgs of [
-      ["tree-check", "--kind", "bogus", "--cwd", worktreeDir],
-      ["tree-check", "--cwd", "--kind", "gate"],
-      ["tree-check", "--cwd", "", "--kind", "gate"],
-      ["tree-check", "--script", "--cwd", worktreeDir],
-      ["tree-check", "--kidn", "gate"],
-      ["tree-check", "--cwd", worktreeDir],
-      ["tree-check", "--cwd", NodePath.join(root, "does-not-exist"), "--kind", "gate"],
-    ]) {
-      const errs: string[] = [];
-      const code = await runHostGuardCli(badArgs, {
-        cwd: worktreeDir,
-        env: {},
-        configPath: config.configPath,
-        procFs: validDrillProc,
-        out: () => {},
-        err: (line) => errs.push(line),
-      });
-      expect(code, `expected 64 for ${badArgs.join(" ")}`).toBe(64);
-      expect(errs.length).toBeGreaterThan(0);
-    }
-
-    // runPid (caller PID) is passed as TREE_GUARD_RUN_PID to ship-queue ci-busy, not selfPid.
-    const pidLog = NodePath.join(root, "run-pid.log");
-    const probeBin = NodePath.join(root, "fake-ship-queue");
-    NodeFS.writeFileSync(
-      probeBin,
-      `#!/usr/bin/env bash\nprintf '%s' "$TREE_GUARD_RUN_PID" > '${pidLog}'\nexit 1\n`,
-      { mode: 0o755 },
-    );
-    const primaryConf = NodePath.join(primaryDir, ".tree-guard.conf");
-    NodeFS.writeFileSync(
-      primaryConf,
-      `${NodeFS.readFileSync(primaryConf, "utf8")}shared_db_run=vitest.integration.config.ts\n`,
-    );
-    runGit(primaryDir, ["add", ".tree-guard.conf"]);
-    runGit(primaryDir, ["commit", "-m", "declare shared_db_run"]);
-    runGit(primaryDir, ["push", "origin", "main"]);
-    runGit(worktreeDir, ["fetch", "origin"]);
-    runGit(worktreeDir, ["rebase", "origin/main"]);
-    expect(
-      decideTreeGuard(
-        {
-          kind: "test",
-          cwd: worktreeDir,
-          args: ["vitest.integration.config.ts"],
-          runPid: 4242,
-          shipQueueBin: probeBin,
-          loadavgPath: NodePath.join(root, "nonexistent-loadavg"),
-        },
-        config,
-        {},
-      ).verdict,
-    ).toBe("allow");
-    expect(NodeFS.readFileSync(pidLog, "utf8")).toBe("4242");
-
-    // Orphaned caller (PID 1 or missing runPid) is refused instead of taking a permanent lock.
-    expect(
-      decideTreeGuard(
-        {
-          kind: "test",
-          cwd: worktreeDir,
-          args: ["vitest.integration.config.ts"],
-          runPid: 1,
-          shipQueueBin: probeBin,
-          loadavgPath: NodePath.join(root, "nonexistent-loadavg"),
-        },
-        config,
-        {},
-      ).verdict,
-    ).toBe("deny");
-    expect(
-      decideTreeGuard(
-        {
-          kind: "test",
-          cwd: worktreeDir,
-          args: ["vitest.integration.config.ts"],
-          shipQueueBin: probeBin,
-          loadavgPath: NodePath.join(root, "nonexistent-loadavg"),
-        },
-        config,
-        {},
-      ).verdict,
-    ).toBe("deny");
-
-    // install-check --with-tree forwards caller PID (H2) so orphaned parent PID 1 is refused there too.
-    const orphanProc = {
-      ...validDrillProc,
-      readText: (filePath: string) =>
-        filePath === "/proc/500/stat"
-          ? "500 (node) S 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 111"
-          : validDrillProc.readText(filePath),
-    };
-    const pkgPath = NodePath.join(worktreeDir, "package.json");
-    NodeFS.writeFileSync(
-      pkgPath,
-      JSON.stringify({ scripts: { "test:integration": "vitest run" } }),
-    );
-    const installTreeConf = `${NodeFS.readFileSync(primaryConf, "utf8")}shared_db_run=script:test:integration\n`;
-    NodeFS.writeFileSync(primaryConf, installTreeConf);
-    runGit(primaryDir, ["add", ".tree-guard.conf"]);
-    runGit(primaryDir, ["commit", "-m", "declare shared_db_run script"]);
-    runGit(primaryDir, ["push", "origin", "main"]);
-    runGit(worktreeDir, ["fetch", "origin"]);
-    runGit(worktreeDir, ["rebase", "origin/main"]);
-    const installCode = await runHostGuardCli(
-      [
-        "install-check",
-        "--with-tree",
-        "--cwd",
-        worktreeDir,
-        "--",
-        "pnpm",
-        "run",
-        "test:integration",
-      ],
+    const installFlagErrs: string[] = [];
+    const withTreeCode = await runHostGuardCli(
+      ["install-check", "--with-tree", "--", "pnpm", "install"],
       {
-        cwd: worktreeDir,
+        cwd: primaryDir,
         env: {},
         configPath: config.configPath,
-        procFs: orphanProc,
+        socketPath: "",
         out: () => {},
-        err: () => {},
+        err: (line) => installFlagErrs.push(line),
       },
     );
-    expect(installCode).toBe(REFUSED_EXIT_CODE);
+    expect(withTreeCode).toBe(64);
+    expect(installFlagErrs.join("\n")).toContain("unknown option '--with-tree'");
 
-    // Pre-tool hook passes procFs.selfPid() so clean shared_db_run gates are allowed under low load.
-    NodeFS.rmSync(pkgPath, { force: true });
-    NodeFS.writeFileSync(
-      primaryConf,
-      `${NodeFS.readFileSync(primaryConf, "utf8")}shared_db_run=ci-local.sh\n`,
-    );
-    runGit(primaryDir, ["add", ".tree-guard.conf"]);
-    runGit(primaryDir, ["commit", "-m", "declare shared_db_run ci-local.sh"]);
-    runGit(primaryDir, ["push", "origin", "main"]);
-    runGit(worktreeDir, ["fetch", "origin"]);
-    runGit(worktreeDir, ["rebase", "origin/main"]);
-    const lowLoadProc: ProcFsReader = {
-      ...validDrillProc,
-      readText: (filePath: string) =>
-        filePath === "/proc/loadavg" ? "0.50 0.50 0.50 1/100 999\n" : null,
-      readLink: () => null,
-    };
-    const hookHome = NodePath.join(root, "hook-home");
-    const hookBin = NodePath.join(hookHome, ".local", "bin");
-    NodeFS.mkdirSync(hookBin, { recursive: true });
-    const hookPidLog = NodePath.join(root, "hook-run-pid.log");
-    const hookShipQueue = NodePath.join(hookBin, "ship-queue");
-    NodeFS.writeFileSync(
-      hookShipQueue,
-      `#!/usr/bin/env bash\nprintf '%s' "$TREE_GUARD_RUN_PID" > '${hookPidLog}'\nexit 1\n`,
-      { mode: 0o755 },
-    );
-    const hookGateCode = await checkHookCommandLine("./ci-local.sh", worktreeDir, {
-      config,
+    const directRefuseCode = await runHostGuardCli(["install-check", "--", "pnpm", "install"], {
+      cwd: primaryDir,
       env: {},
-      procFs: lowLoadProc,
+      configPath: config.configPath,
       socketPath: "",
       testMode: true,
-      shipQueueBin: hookShipQueue,
+      out: () => {},
+      err: () => {},
+    });
+    expect(directRefuseCode).toBe(2);
+
+    NodeFS.writeFileSync(NodePath.join(worktreeDir, "dirty.txt"), "wip\n");
+    const hookCode = await checkHookCommandLine("./ci-local.sh", worktreeDir, {
+      config,
+      env: {},
+      socketPath: "",
+      testMode: true,
       writeErr: () => {},
     });
-    expect(hookGateCode).toBe(0);
-    expect(NodeFS.readFileSync(hookPidLog, "utf8")).toBe(String(lowLoadProc.selfPid()));
+    expect(hookCode).toBe(0);
   });
 
   it("enforces portsGuard ledger, docker/server bind checks, and SessionStart hook output", () => {

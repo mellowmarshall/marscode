@@ -30,7 +30,6 @@ import {
   tokenizeSimpleCommand,
   unwrapCommand,
 } from "./shellTokenize.ts";
-import { decideTreeGuard } from "./treeGuard.ts";
 
 const HOOK_BASH_TOOLS = new Set(["Bash", "bash", "Shell", "run_terminal_command"]);
 const COPIER_PROGS = new Set(["cp", "install", "ln"]);
@@ -216,37 +215,7 @@ async function checkLineRecursive(
       if (!ok) return { exitCode: REFUSED_EXIT_CODE, cwd, prevCwd };
     }
 
-    // 5. Tree guard (gates & test runners)
-    const treeVerdict = decideTreeGuard(
-      {
-        kind: "auto",
-        args: words,
-        cwd,
-        runPid: procFs.selfPid(),
-        ...(runtime.shipQueueBin ? { shipQueueBin: runtime.shipQueueBin } : {}),
-      },
-      runtime.config,
-      segEnv,
-      procFs,
-    );
-    if (treeVerdict.verdict === "deny") {
-      const ok = await handleRefusal(
-        {
-          guard: "tree-guard",
-          command: words,
-          cwd,
-          reason: treeVerdict.reason,
-          allowBlocking: false,
-          deferToPathShim: hasShim,
-          noOwnerModal: treeVerdict.noOwnerModal,
-        },
-        segRuntime,
-        state,
-      );
-      if (!ok) return { exitCode: REFUSED_EXIT_CODE, cwd, prevCwd };
-    }
-
-    // 6. Ports guard (docker / explicit port binds)
+    // 5. Ports guard (docker / explicit port binds)
     const portsVerdict = decidePortsCheck(words, cwd, assigned);
     if (portsVerdict.verdict === "deny") {
       const ok = await handleRefusal(
@@ -264,7 +233,7 @@ async function checkLineRecursive(
       if (!ok) return { exitCode: REFUSED_EXIT_CODE, cwd, prevCwd };
     }
 
-    // 7. EAS release guard (unshimmed CLI: never defer to PATH shim)
+    // 6. EAS release guard (unshimmed CLI: never defer to PATH shim)
     if (program === "eas") {
       const relVerdict = decideReleaseGuard(words.slice(1), cwd, runtime.config, procFs);
       if (relVerdict.verdict === "deny") {
@@ -284,7 +253,7 @@ async function checkLineRecursive(
       }
     }
 
-    // 8. Cloud CLI guard (fly/flyctl/doppler), or the §16 text guard for forge CLIs without a shim
+    // 7. Cloud CLI guard (fly/flyctl/doppler), or the §16 text guard for forge CLIs without a shim
     const forge = program === "glab" || program === "tea";
     const cloudVerdict = forge
       ? decideForgeText(program, words.slice(1), cwd, {
@@ -311,7 +280,7 @@ async function checkLineRecursive(
       if (!ok) return { exitCode: REFUSED_EXIT_CODE, cwd, prevCwd };
     }
 
-    // 9. Manual execution of declared merge drills
+    // 8. Manual execution of declared merge drills
     if (isManualMergeDrill(words, cwd, runtime.config)) {
       const reason = formatMergeRefusal(
         `the repo's merge drill (${words.join(" ")}) run by hand`,
