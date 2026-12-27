@@ -3,7 +3,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   antigravityPoolHealthForModel,
   antigravityPoolMembers,
@@ -51,6 +56,8 @@ const makeSweep = Effect.gen(function* () {
   const attemptedPoolHandoffs = new Set<string>();
   const exhaustedPoolBackoffUntil = new Map<string, number>();
   const MAX_ATTEMPTED_POOL_HANDOFFS = 256;
+  const MAX_POOL_HANDOFF_CANDIDATES_PER_SWEEP = 16;
+  const MAX_POOL_HANDOFF_RUN_LOOKBACK = 16;
   const EXHAUSTED_POOL_FALLBACK_BACKOFF_MS = 60_000;
   const rememberAttemptedHandoff = (key: string) => {
     exhaustedPoolBackoffUntil.delete(key);
@@ -114,9 +121,27 @@ const makeSweep = Effect.gen(function* () {
         snooze: preferences.snoozeLimitedThreads,
         activeLimitsOnly: true,
       });
+      const pendingCandidates: Array<{
+        readonly candidate: (typeof activeLimits)[number];
+        readonly latestRunId: NonNullable<(typeof activeLimits)[number]["latestRunId"]>;
+        readonly attemptKey: string;
+        readonly failedAtMs: number;
+      }> = [];
       for (const candidate of activeLimits) {
         if (!candidate.latestRunId) continue;
         if (!isAntigravityInstanceId(providers, candidate.providerInstanceId)) continue;
+        if (
+          candidate.status !== "failed" ||
+          candidate.lastErrorClass !== "usage_limit" ||
+          candidate.archivedAt !== null ||
+          candidate.settledOverride === "settled" ||
+          candidate.pendingRuntimeRequest !== null ||
+          (candidate.limitRecovery?.runId === candidate.latestRunId &&
+            candidate.limitRecovery.autoResume === false) ||
+          (candidate.snoozedUntil != null && DateTime.toEpochMillis(candidate.snoozedUntil) > nowMs)
+        ) {
+          continue;
+        }
         const attemptKey = `${candidate.id}:${candidate.latestRunId}`;
         if (attemptedPoolHandoffs.has(attemptKey)) continue;
         const backoffUntil = exhaustedPoolBackoffUntil.get(attemptKey);
@@ -134,20 +159,40 @@ const makeSweep = Effect.gen(function* () {
           rememberAttemptedHandoff(attemptKey);
           continue;
         }
+        if (pendingCandidates.length >= MAX_POOL_HANDOFF_CANDIDATES_PER_SWEEP) {
+          acted = true;
+          break;
+        }
+        pendingCandidates.push({
+          candidate,
+          latestRunId: candidate.latestRunId,
+          attemptKey,
+          failedAtMs,
+        });
+      }
+      const batchChildIds = pendingCandidates.map((entry) => entry.candidate.id);
+      const parentCache = new Map<
+        ThreadId,
+        {
+          readonly thread: OrchestrationV2AppThread;
+          readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+        } | null
+      >();
+      for (const { candidate, latestRunId, attemptKey, failedAtMs } of pendingCandidates) {
         const records = yield* projections
-          .getThreadRecords(candidate.id, ["runs", "turnItems", "runtimeRequests"], {
+          .getThreadRecords(candidate.id, ["runs", "turnItems"], {
+            latestRunLimit: MAX_POOL_HANDOFF_RUN_LOOKBACK,
             turnItemTypes: ["error"],
             turnItemStatuses: ["failed"],
-            runtimeRequestStatuses: ["pending"],
           })
           .pipe(Effect.option);
         if (Option.isNone(records)) continue;
-        const { thread, runs, turnItems, runtimeRequests } = records.value;
+        const { thread, runs, turnItems } = records.value;
         if (
           !isEligibleAntigravityPoolHandoffCandidate({
             candidate,
             thread,
-            hasPendingRuntimeRequest: runtimeRequests.length > 0,
+            hasPendingRuntimeRequest: candidate.pendingRuntimeRequest !== null,
             providers,
             nowMs,
           })
@@ -155,13 +200,21 @@ const makeSweep = Effect.gen(function* () {
           continue;
         }
         if (thread.lineage.relationshipToParent === "subagent" && thread.lineage.parentThreadId) {
-          const parentRecordsOpt = yield* projections
-            .getThreadRecords(thread.lineage.parentThreadId, ["subagents"], {
-              subagentChildThreadIds: [thread.id],
-            })
-            .pipe(Effect.option);
-          if (Option.isSome(parentRecordsOpt)) {
-            const { thread: parentThread, subagents } = parentRecordsOpt.value;
+          const parentId = thread.lineage.parentThreadId;
+          let parentRecords = parentCache.get(parentId);
+          if (parentRecords === undefined) {
+            const loaded = yield* projections
+              .getThreadRecords(parentId, ["subagents"], {
+                subagentChildThreadIds: batchChildIds,
+              })
+              .pipe(Effect.option);
+            parentRecords = Option.isSome(loaded)
+              ? { thread: loaded.value.thread, subagents: loaded.value.subagents }
+              : null;
+            parentCache.set(parentId, parentRecords);
+          }
+          if (parentRecords !== null) {
+            const { thread: parentThread, subagents } = parentRecords;
             if (
               parentThread.archivedAt !== null ||
               parentThread.deletedAt !== null ||
@@ -251,7 +304,7 @@ const makeSweep = Effect.gen(function* () {
         rememberAttemptedHandoff(attemptKey);
         const handoffCommand = buildAntigravityPoolHandoffCommand({
           thread,
-          failedRunId: candidate.latestRunId,
+          failedRunId: latestRunId,
           targetInstanceId,
         });
         const dispatched = yield* threads.dispatch(handoffCommand).pipe(

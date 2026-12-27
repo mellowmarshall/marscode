@@ -25,6 +25,7 @@ const MAX_ROUTING_CACHE_ENTRIES = 256;
 const DEFAULT_QUOTA_COOLDOWN_MS = 15 * 60_000;
 const MAX_QUOTA_COOLDOWN_MS = 7 * 24 * 60 * 60_000;
 const MAX_COOLDOWN_ENTRIES = 64;
+const MAX_TRACKED_INSTANCES = 64;
 const MAX_ACTIVE_RUN_ENTRIES = 512;
 
 export interface SelectAntigravityPoolAccountInput {
@@ -87,35 +88,50 @@ const make = Effect.gen(function* () {
   const cooldownUntilByInstance = new Map<string, number>();
   const routingCache = new Map<string, CachedRoute>();
 
-  const pruneState = (now: number) => {
+  const pruneState = (now: number, knownProviderIds?: ReadonlySet<string>) => {
     for (const [instanceId, timestamps] of recentAssignmentsByInstance) {
+      if (knownProviderIds && knownProviderIds.size > 0 && !knownProviderIds.has(instanceId)) {
+        recentAssignmentsByInstance.delete(instanceId);
+        continue;
+      }
       const kept = timestamps.filter((at) => now - at <= RECENT_ASSIGNMENT_WINDOW_MS);
       if (kept.length === 0) recentAssignmentsByInstance.delete(instanceId);
       else recentAssignmentsByInstance.set(instanceId, kept);
     }
+    if (knownProviderIds && knownProviderIds.size > 0) {
+      for (const instanceId of lastAssignedAtByInstance.keys()) {
+        if (!knownProviderIds.has(instanceId)) lastAssignedAtByInstance.delete(instanceId);
+      }
+    }
     for (const [instanceId, until] of cooldownUntilByInstance) {
-      if (until <= now) cooldownUntilByInstance.delete(instanceId);
+      if (
+        until <= now ||
+        (knownProviderIds && knownProviderIds.size > 0 && !knownProviderIds.has(instanceId))
+      ) {
+        cooldownUntilByInstance.delete(instanceId);
+      }
     }
     for (const [key, entry] of routingCache) {
       if (entry.expiresAtMs <= now) routingCache.delete(key);
     }
   };
 
-  const buildLoadSnapshot = (now: number): Record<string, AntigravityAccountLoadSnapshot> => {
-    pruneState(now);
-    const ids = new Set<string>([
-      ...activeRunsByInstance.keys(),
-      ...recentAssignmentsByInstance.keys(),
-      ...lastAssignedAtByInstance.keys(),
-    ]);
+  const buildLoadSnapshot = (
+    now: number,
+    knownProviderIds: ReadonlySet<string>,
+  ): Record<string, AntigravityAccountLoadSnapshot> => {
+    pruneState(now, knownProviderIds);
     const out: Record<string, AntigravityAccountLoadSnapshot> = {};
-    for (const id of ids) {
+    for (const id of knownProviderIds) {
       const active = activeRunsByInstance.get(id) ?? 0;
       const recent = recentAssignmentsByInstance.get(id)?.length ?? 0;
-      out[id] = {
-        activeCount: Math.max(active, recent),
-        lastAssignedAtMs: lastAssignedAtByInstance.get(id) ?? 0,
-      };
+      const lastAssignedAtMs = lastAssignedAtByInstance.get(id) ?? 0;
+      if (active > 0 || recent > 0 || lastAssignedAtMs > 0) {
+        out[id] = {
+          activeCount: Math.max(active, recent),
+          lastAssignedAtMs,
+        };
+      }
     }
     return out;
   };
@@ -152,7 +168,8 @@ const make = Effect.gen(function* () {
     "AntigravityPoolRouter.rankAccounts",
   )(function* (input = {}) {
     const { settings, providers, limitSources, now } = yield* loadSnapshot;
-    const loadByInstance = buildLoadSnapshot(now);
+    const knownProviderIds = new Set<string>(providers.map((provider) => provider.instanceId));
+    const loadByInstance = buildLoadSnapshot(now, knownProviderIds);
     const cooldowns = buildCooldownRecord(now);
     return rankAntigravityPoolAccounts({
       providers,
@@ -178,8 +195,20 @@ const make = Effect.gen(function* () {
   };
 
   const noteAssignment = (instanceId: ProviderInstanceId, now: number) => {
+    lastAssignedAtByInstance.delete(instanceId);
+    if (lastAssignedAtByInstance.size >= MAX_TRACKED_INSTANCES) {
+      const oldest = lastAssignedAtByInstance.keys().next().value;
+      if (oldest !== undefined) lastAssignedAtByInstance.delete(oldest);
+    }
     lastAssignedAtByInstance.set(instanceId, now);
     const existing = recentAssignmentsByInstance.get(instanceId) ?? [];
+    if (
+      recentAssignmentsByInstance.size >= MAX_TRACKED_INSTANCES &&
+      !recentAssignmentsByInstance.has(instanceId)
+    ) {
+      const oldest = recentAssignmentsByInstance.keys().next().value;
+      if (oldest !== undefined) recentAssignmentsByInstance.delete(oldest);
+    }
     const next = [...existing.filter((at) => now - at <= RECENT_ASSIGNMENT_WINDOW_MS), now].slice(
       -MAX_RECENT_ASSIGNMENTS_PER_INSTANCE,
     );
@@ -190,7 +219,8 @@ const make = Effect.gen(function* () {
     "AntigravityPoolRouter.selectAccount",
   )(function* (input = {}) {
     const { settings, providers, limitSources, now } = yield* loadSnapshot;
-    const loadByInstance = buildLoadSnapshot(now);
+    const knownProviderIds = new Set<string>(providers.map((provider) => provider.instanceId));
+    const loadByInstance = buildLoadSnapshot(now, knownProviderIds);
     const cooldowns = buildCooldownRecord(now);
     const ranked = rankAntigravityPoolAccounts({
       providers,
