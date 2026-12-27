@@ -2,7 +2,6 @@ import { T3WebSocket } from "app-t3platform";
 import * as Layer from "effect/Layer";
 import * as Socket from "effect/socket/Socket";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
-import { WebSocket as NitroWebSocket } from "nitro-networking";
 import { markStartupPhase, startupTraceIsActive } from "./startupTrace.ts";
 
 import { makeConstructor, type NativeSocket } from "./webSocketConnection.ts";
@@ -31,11 +30,9 @@ function openHeaderSocket(url: string, headers: Readonly<Record<string, string>>
   };
 }
 
-const openSocket = makeConstructor((url, headers) =>
-  headers !== undefined && Object.keys(headers).length > 0
-    ? openHeaderSocket(url, headers)
-    : new NitroWebSocket(url),
-);
+// Route all RPC sockets through T3WebSocket (OkHttp on Android, URLSession on iOS) so OS trust
+// stores and Android network_security_config user CAs apply to headerless ticket URLs too.
+const openSocket = makeConstructor((url, headers) => openHeaderSocket(url, headers ?? {}));
 let tracedSocketCount = 0;
 const shellRequestTag = JSON.stringify(ORCHESTRATION_V2_WS_METHODS.subscribeShell);
 

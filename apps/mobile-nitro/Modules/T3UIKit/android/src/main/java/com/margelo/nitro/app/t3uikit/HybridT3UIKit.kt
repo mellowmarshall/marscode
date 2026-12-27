@@ -30,6 +30,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -50,7 +51,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentManager
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDragHandleView
@@ -118,11 +121,35 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
   override fun onActivityDetached() {
     AndroidHitchMonitor.detach()
   }
+  private fun activeInputWindow(activity: FragmentActivity): Window {
+    val candidates = ArrayList<Window>()
+    activeSheet?.takeIf { it.isShowing }?.window?.let(candidates::add)
+    fun collectFrom(manager: FragmentManager) {
+      val fragments = manager.fragments
+      for (index in fragments.lastIndex downTo 0) {
+        val fragment = fragments[index]
+        if (!fragment.isAdded) continue
+        collectFrom(fragment.childFragmentManager)
+        if (fragment is DialogFragment) {
+          val dialog = fragment.dialog
+          if (dialog != null && dialog.isShowing) {
+            dialog.window?.let(candidates::add)
+          }
+        }
+      }
+    }
+    collectFrom(activity.supportFragmentManager)
+    candidates.add(activity.window)
+    return candidates.firstOrNull { it.decorView.hasWindowFocus() } ?: candidates.first()
+  }
+
   override fun dismiss() {
     mainHandler.post {
       val activity = runCatching { AndroidHost.activity }.getOrNull() ?: return@post
-      val focused = activity.currentFocus
-      val token = focused?.windowToken ?: activity.window.decorView.windowToken
+      if (activity.isDestroyed) return@post
+      val window = activeInputWindow(activity)
+      val focused = window.currentFocus
+      val token = focused?.windowToken ?: window.decorView.windowToken
       val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
       imm?.hideSoftInputFromWindow(token, 0)
       focused?.clearFocus()

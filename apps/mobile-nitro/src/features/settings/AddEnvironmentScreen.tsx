@@ -278,6 +278,7 @@ export function AddEnvironmentScreen() {
               label={m(msg("Address"))}
               placeholder="192.168.1.100:3773"
               defaultValue={host}
+              verbatim
               onChange={onHostChange}
             />
             <View layout={{ height: 1, marginLeft: 18 }} style={{ background: theme.separator }} />
@@ -286,6 +287,7 @@ export function AddEnvironmentScreen() {
               label={m(msg({ context: "pairing code field" })`Code`)}
               placeholder={m(msg("Pairing code"))}
               defaultValue={code}
+              verbatim
               onChange={(value) => {
                 setCode(value);
                 setError(null);

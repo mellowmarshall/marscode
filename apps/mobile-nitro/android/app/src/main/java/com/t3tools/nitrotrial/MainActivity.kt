@@ -1,6 +1,7 @@
 package com.t3tools.nitrotrial
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -85,13 +86,17 @@ class MainActivity : NitroActivity() {
         } else {
           url
         }
+      val parsedUri = Uri.parse(normalizedUrl)
+      val isHostedUniversalLink =
+        parsedUri.scheme.equals("https", ignoreCase = true) &&
+        parsedUri.host.equals("app.t3.codes", ignoreCase = true)
       if (
-        normalizedUrl.startsWith("t3nitro://") ||
-        normalizedUrl.startsWith("t3nitro-dev://") ||
-        normalizedUrl.startsWith("t3code://") ||
-        normalizedUrl.startsWith("t3code-dev://") ||
-        normalizedUrl.startsWith("t3code-preview://") ||
-        normalizedUrl.startsWith("https://app.t3.codes")
+        normalizedUrl.startsWith("t3nitro://", ignoreCase = true) ||
+        normalizedUrl.startsWith("t3nitro-dev://", ignoreCase = true) ||
+        normalizedUrl.startsWith("t3code://", ignoreCase = true) ||
+        normalizedUrl.startsWith("t3code-dev://", ignoreCase = true) ||
+        normalizedUrl.startsWith("t3code-preview://", ignoreCase = true) ||
+        isHostedUniversalLink
       ) {
         HybridT3Platform.handleOpenURL(normalizedUrl)
         consumed = true
