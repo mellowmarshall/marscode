@@ -153,6 +153,30 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
             env: [],
           },
         },
+        [McpServerName.make("arg-url-query-token")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/proxy-mcp",
+            args: ["https://api.example.com/mcp?access_token=secret_arg_tok"],
+            env: [],
+          },
+        },
+        [McpServerName.make("env-url-query-apikey")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/proxy-mcp",
+            args: ["serve"],
+            env: [
+              {
+                name: "MCP_ENDPOINT",
+                value: "https://api.example.com/mcp?apiKey=secret_env_key",
+                sensitive: false,
+              },
+            ],
+          },
+        },
         [McpServerName.make("query-token-http")]: {
           enabled: true,
           transport: {
@@ -420,6 +444,18 @@ it.effect(
       expect(
         sanitizeIncomingMcpTransport(
           { type: "http", url: "https://mcp.example.com/v1?access_token=abc", headers: [] },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/tool",
+            args: ["https://api.example.com/mcp?access_token=abc"],
+            env: [],
+          },
           "/Users/bob",
           pathService,
         ),

@@ -1,0 +1,125 @@
+import { normalizeHostname } from "@t3tools/shared/hostClassification";
+
+export const PLAIN_ENV_REF = /^\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*\}$/;
+export const NON_EMPTY_ENV_FALLBACK_REF = /\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*:-([^}]+)\}/;
+
+export const SENSITIVE_CREDENTIAL_KEY =
+  /(?:^|[_-])(?:token|secret|password|passwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|auth|credential|cookie|session|dsn|connection[_-]?string)(?:$|[_-])|(?:api|access|private|auth)Key|(?:access|refresh|auth|bearer|client)Token|clientSecret/i;
+
+const INLINE_CREDENTIAL_URI = /[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@/i;
+
+function parseIpv4Octets(host: string): readonly [number, number, number, number] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part))) return null;
+  const nums = parts.map(Number);
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+}
+
+function isHostLocalIpv4(octets: readonly [number, number, number, number]): boolean {
+  return octets[0] === 0 || octets[0] === 127 || (octets[0] === 169 && octets[1] === 254);
+}
+
+function parseIpv6Hextets(host: string): readonly number[] | null {
+  if (!host.includes(":")) return null;
+  let normalized = host;
+  const lastColon = normalized.lastIndexOf(":");
+  const tailPart = normalized.slice(lastColon + 1);
+  if (tailPart.includes(".")) {
+    const ipv4 = parseIpv4Octets(tailPart);
+    if (ipv4 === null) return null;
+    const high = ((ipv4[0] << 8) | ipv4[1]).toString(16);
+    const low = ((ipv4[2] << 8) | ipv4[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+  const halves = normalized.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves[1] ? halves[1].split(":") : [];
+  if ([...head, ...tail].some((part) => !/^[\da-f]{1,4}$/.test(part))) return null;
+  const missing = 8 - head.length - tail.length;
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null;
+  return [...head, ...Array.from({ length: missing }, () => "0"), ...tail].map((part) =>
+    Number.parseInt(part, 16),
+  );
+}
+
+function isHostLocalIpv6(hextets: readonly number[]): boolean {
+  const leadingFiveZero = hextets.slice(0, 5).every((part) => part === 0);
+  if (leadingFiveZero && hextets[5] === 0) {
+    if (hextets[6] === 0 && (hextets[7] === 0 || hextets[7] === 1)) return true;
+    const compatIpv4: readonly [number, number, number, number] = [
+      hextets[6]! >>> 8,
+      hextets[6]! & 0xff,
+      hextets[7]! >>> 8,
+      hextets[7]! & 0xff,
+    ];
+    return isHostLocalIpv4(compatIpv4);
+  }
+  if (leadingFiveZero && hextets[5] === 0xffff) {
+    const mappedIpv4: readonly [number, number, number, number] = [
+      hextets[6]! >>> 8,
+      hextets[6]! & 0xff,
+      hextets[7]! >>> 8,
+      hextets[7]! & 0xff,
+    ];
+    return isHostLocalIpv4(mappedIpv4);
+  }
+  return (hextets[0]! & 0xffc0) === 0xfe80;
+}
+
+function hasSensitiveParams(params: URLSearchParams): boolean {
+  for (const [paramName, paramValue] of params) {
+    if (
+      SENSITIVE_CREDENTIAL_KEY.test(paramName.trim()) &&
+      paramValue !== "" &&
+      !PLAIN_ENV_REF.test(paramValue)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSensitiveUrlParamsOrHash(parsed: URL): boolean {
+  if (hasSensitiveParams(parsed.searchParams)) return true;
+  if (parsed.hash.length > 1 && parsed.hash.includes("=")) {
+    return hasSensitiveParams(new URLSearchParams(parsed.hash.slice(1)));
+  }
+  return false;
+}
+
+export function hasPlaintextCredentialUri(raw: string): boolean {
+  if (INLINE_CREDENTIAL_URI.test(raw)) return true;
+  const schemeSep = raw.indexOf("://");
+  if (schemeSep <= 0 || (!raw.includes("?") && !raw.includes("#"))) return false;
+  const start = raw.slice(0, schemeSep).search(/[a-z][a-z0-9+.-]*$/i);
+  if (start < 0) return false;
+  try {
+    const parsed = new URL(raw.slice(start));
+    if (parsed.username !== "" || parsed.password !== "") return true;
+    return hasSensitiveUrlParamsOrHash(parsed);
+  } catch {
+    return false;
+  }
+}
+
+export function isSyncableHttpUrl(rawUrl: string): boolean {
+  if (NON_EMPTY_ENV_FALLBACK_REF.test(rawUrl)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username !== "" || parsed.password !== "") return false;
+  if (hasSensitiveUrlParamsOrHash(parsed)) return false;
+  const host = normalizeHostname(parsed.hostname);
+  if (host.length === 0 || host === "localhost" || host.endsWith(".localhost")) return false;
+  const ipv4 = parseIpv4Octets(host);
+  if (ipv4 !== null) return !isHostLocalIpv4(ipv4);
+  const ipv6 = parseIpv6Hextets(host);
+  if (ipv6 !== null) return !isHostLocalIpv6(ipv6);
+  return true;
+}
