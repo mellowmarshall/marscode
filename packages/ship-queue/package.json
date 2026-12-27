@@ -193,6 +193,10 @@
     "./workerVersion": {
       "types": "./src/workerVersion.ts",
       "import": "./src/workerVersion.ts"
+    },
+    "./worktreeSweep": {
+      "types": "./src/worktreeSweep.ts",
+      "import": "./src/worktreeSweep.ts"
     }
   },
   "scripts": {

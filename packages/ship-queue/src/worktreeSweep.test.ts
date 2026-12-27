@@ -340,4 +340,114 @@ describe("ship-queue sweep", () => {
     expect(mutatingGitCalls).toEqual([]);
     expect(io.out()).toContain(`WOULD_SWEEP repo=${SLUG} branch=s-raced pr=#31`);
   });
+
+  it("avoids core.hooksPath=/dev/null on worktree/update-ref/fetch/config writes while keeping hook-free leased deletes", async () => {
+    const r = declaredRepo();
+    const { sb } = r;
+    const sha = r.lane("s-hooks");
+    sb.git(r.primary, ["config", "branch.s-hooks.remote", "origin"]);
+    sb.git(r.primary, ["config", "branch.s-hooks.merge", "refs/heads/s-hooks"]);
+    sb.git(r.primary, ["config", "branch.s-hooks.sub.remote", "origin"]);
+    sb.pr(SLUG, 32, "MERGED", "s-hooks", sha);
+    const badCalls: string[] = [];
+    const deletePushCalls: string[] = [];
+    const events: string[] = [];
+    const io = sb.io();
+    const code = await runSweepSubcommand(
+      sb.root,
+      [],
+      io,
+      {
+        run: (input) => {
+          if (input.command === "git") {
+            const hasNoHooks = input.args.some((arg) => arg.includes("core.hooksPath=/dev/null"));
+            if (input.args.includes("--remove-section")) {
+              badCalls.push(input.args.join(" "));
+            }
+            if (
+              hasNoHooks &&
+              input.args.some((arg) => ["worktree", "update-ref", "fetch"].includes(arg))
+            ) {
+              badCalls.push(input.args.join(" "));
+            }
+            if (
+              hasNoHooks &&
+              input.args.includes("config") &&
+              input.args.some((arg) => arg === "--unset-all" || arg === "--unset")
+            ) {
+              badCalls.push(input.args.join(" "));
+            }
+            if (input.args.includes("push")) {
+              if (!hasNoHooks) badCalls.push(input.args.join(" "));
+              deletePushCalls.push(input.args.join(" "));
+            }
+          }
+          return sb.run(input);
+        },
+        clock,
+      },
+      {
+        exemptRepos: new Set(),
+        inUseSources: {
+          home: NodePath.join(sb.tmp, "home"),
+          runtimeDir: NodePath.join(sb.tmp, "run"),
+          procRoot: "/proc",
+          nowMs: NOW_S * 1000,
+        },
+        onEntry: (entry) => events.push(`${entry.action}:${entry.branch}`),
+      },
+    );
+    expect(code).toBe(0);
+    expect(badCalls).toEqual([]);
+    expect(deletePushCalls).toHaveLength(1);
+    expect(events).toEqual(["swept:s-hooks"]);
+    expect(io.out()).toContain(`SWEPT repo=${SLUG} branch=s-hooks pr=#32`);
+    expect(() => sb.git(r.primary, ["config", "--get", "branch.s-hooks.remote"])).toThrow();
+    expect(sb.git(r.primary, ["config", "--get", "branch.s-hooks.sub.remote"])).toBe("origin");
+  });
+
+  it("aborts repository sweep without deleting refs when git worktree list fails", async () => {
+    const r = declaredRepo();
+    const { sb } = r;
+    const sha = r.lane("s-list-fail");
+    sb.pr(SLUG, 33, "MERGED", "s-list-fail", sha);
+    const mutations: string[] = [];
+    const events: string[] = [];
+    const io = sb.io();
+    const code = await runSweepSubcommand(
+      sb.root,
+      [],
+      io,
+      {
+        run: (input) => {
+          if (input.command === "git" && input.args[0] === "worktree" && input.args[1] === "list") {
+            return Promise.resolve({ exitCode: 124, stdout: "", stderr: "timed out" });
+          }
+          if (
+            input.command === "git" &&
+            input.args.some((arg) => arg === "update-ref" || arg === "remove")
+          ) {
+            mutations.push(input.args.join(" "));
+          }
+          return sb.run(input);
+        },
+        clock,
+      },
+      {
+        exemptRepos: new Set(),
+        inUseSources: {
+          home: NodePath.join(sb.tmp, "home"),
+          runtimeDir: NodePath.join(sb.tmp, "run"),
+          procRoot: "/proc",
+          nowMs: NOW_S * 1000,
+        },
+        onEntry: (entry) => events.push(`${entry.action}:${entry.reason ?? ""}`),
+      },
+    );
+    expect(code).toBe(0);
+    expect(mutations).toEqual([]);
+    expect(events).toEqual(["kept:worktree_list_failed"]);
+    expect(r.hasBranch("s-list-fail")).toBe(true);
+    expect(io.out()).toContain(`KEPT repo=${SLUG} reason=worktree_list_failed`);
+  });
 });

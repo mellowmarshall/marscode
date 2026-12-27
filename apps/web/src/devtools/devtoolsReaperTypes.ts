@@ -1,5 +1,42 @@
 /** Wire types for Reaper and host storage-scan payloads from `/api/devtools/*`. */
 
+export interface ReaperWorktreeSweepEntry {
+  readonly action: "would_sweep" | "would_archive" | "swept" | "archived" | "kept";
+  readonly repo: string;
+  readonly branch: string;
+  readonly pr: string;
+  readonly state?: string;
+  readonly worktree?: string;
+  readonly reason?: string;
+  readonly why?: string;
+  readonly ref?: string;
+  readonly remote?: string;
+  readonly files?: number;
+  readonly detail?: string;
+}
+
+export interface ReaperWorktreeSweepResult {
+  readonly dry_run: boolean;
+  readonly ok: boolean;
+  readonly error: string | null;
+  readonly swept: number;
+  readonly archived: number;
+  readonly kept: number;
+  readonly truncated: boolean;
+  readonly items: ReadonlyArray<ReaperWorktreeSweepEntry>;
+  readonly ran_at: string;
+}
+
+export interface ReaperWorktreeSweepSummary {
+  readonly last_run: string | null;
+  readonly age_s: number | null;
+  readonly ok: boolean | null;
+  readonly error: string | null;
+  readonly swept: number;
+  readonly archived: number;
+  readonly kept: number;
+}
+
 export interface ReaperStatus {
   readonly protected: {
     readonly sessions: number;
@@ -23,12 +60,14 @@ export interface ReaperStatus {
     readonly last_run: string | null;
     readonly age_s: number | null;
   };
+  readonly worktree_sweep?: ReaperWorktreeSweepSummary;
 }
 
 export interface ReaperRunPayload {
   readonly sweeps_refused?: string | null;
   readonly aborted_reason?: string | null;
   readonly cargo?: { readonly aborted_reason?: string | null } | null;
+  readonly worktree_sweep?: ReaperWorktreeSweepResult | null;
 }
 
 export interface ReaperCargoResult {

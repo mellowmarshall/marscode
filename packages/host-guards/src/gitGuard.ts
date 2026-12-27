@@ -12,6 +12,7 @@ import {
   splitGitGlobals,
   splitSimpleAliasArgs,
 } from "./gitArgParse.ts";
+import { isSafeDeleteOnlyLeasePush } from "./gitDeleteLease.ts";
 import { isCiSlotHookOverrideAllowed, isSafeScratchGitIndexFile } from "./ciSlotGitOps.ts";
 import { checkGitConfigWrite } from "./gitConfigGuard.ts";
 import { safeRealpath, type HostGuardsConfig } from "./hostConfig.ts";
@@ -421,6 +422,11 @@ export function decideGit(
     if (
       requestedHooks !== baselineHooks &&
       !(isReadOnlyNoHook && requestedHooks === "/dev/null") &&
+      !(
+        name === "push" &&
+        requestedHooks === "/dev/null" &&
+        isSafeDeleteOnlyLeasePush(sub, configs, repo, runEnv)
+      ) &&
       !isT3ServerHookOverrideAllowed(hookOverrideCtx) &&
       !isCiSlotHookOverrideAllowed(hookOverrideCtx) &&
       !isDirectShipQueueDeployHookOverrideAllowed(hookOverrideCtx)

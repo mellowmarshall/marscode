@@ -32,6 +32,7 @@ import {
 } from "./ReaperRulesEditor";
 import { ReaperProposalsPanel } from "./ReaperProposalsPanel";
 import { ReaperStatusCards } from "./ReaperStatusCards";
+import { ReaperWorktreeSweepPanel } from "./ReaperWorktreeSweepPanel";
 import {
   patchReaperTabCache,
   readReaperTabCache,
@@ -315,6 +316,7 @@ function FleetReaperTabInner({
         unwrapped.data.aborted_reason,
         unwrapped.data.sweeps_refused,
         unwrapped.data.cargo?.aborted_reason,
+        unwrapped.data.worktree_sweep?.error,
       ].filter((r): r is string => typeof r === "string" && r.trim().length > 0);
       if (reasons.length > 0) {
         onFeedback({
@@ -445,6 +447,16 @@ function FleetReaperTabInner({
         reaper={reaper}
         cargoDry={cargoDry}
         mergedWorktreesCount={mergedWorktreesCount}
+        onFeedback={onFeedback}
+      />
+
+      <ReaperWorktreeSweepPanel
+        environmentId={environmentId}
+        summary={reaper?.worktree_sweep ?? null}
+        readOnly={localActionsDisabled}
+        busy={busy !== null}
+        onBusyChange={setBusy}
+        onSwept={() => setReloadTick((t) => t + 1)}
         onFeedback={onFeedback}
       />
 

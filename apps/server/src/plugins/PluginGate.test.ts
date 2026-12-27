@@ -55,6 +55,8 @@ const ALL_KNOWN_DEVTOOLS_ROUTES = [
   "/reaper/proposals/decide",
   "/reaper/run",
   "/reaper/status",
+  "/reaper/worktree-sweep",
+  "/reaper/worktree-sweep-dry-run",
   "/review-stats",
   "/review-threads/verify",
   "/ship-queue/events",
@@ -98,6 +100,8 @@ describe("PluginGate", () => {
     expect(resolveDevtoolsRouteOwner("/review-stats")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/review-threads/verify")).toBe("playbook");
     expect(resolveDevtoolsRouteOwner("/ship-queue/status")).toBe("shipQueue");
+    expect(resolveDevtoolsRouteOwner("/reaper/worktree-sweep")).toBe("shipQueue");
+    expect(resolveDevtoolsRouteOwner("/reaper/worktree-sweep-dry-run")).toBe("shipQueue");
     expect(resolveDevtoolsRouteOwner("/mrp/runs/run-abc/metrics")).toBe("mrp");
     expect(resolveDevtoolsRouteOwner("/mrp/events")).toBe("mrp");
     expect(resolveDevtoolsRouteOwner("/guards/audit")).toBe("hostGuards");
