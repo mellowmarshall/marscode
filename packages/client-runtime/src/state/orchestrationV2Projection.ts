@@ -103,7 +103,7 @@ function findEntityIndex(items: ReadonlyArray<Identified>, id: unknown): number 
   return -1;
 }
 
-function findLastIdIndex(items: ReadonlyArray<Identified>, id: unknown): number {
+export function findLastIdIndex(items: ReadonlyArray<Identified>, id: unknown): number {
   // Streamed updates land on the newest items, so check those before any index.
   let index = items.length - 1;
   const tailEnd = Math.max(0, items.length - STREAMED_TAIL);

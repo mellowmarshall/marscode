@@ -544,6 +544,21 @@ const migrationEntries = [
   ],
   [190, "FewerEventIndexWrites", () => import("./Migrations/190_FewerEventIndexWrites.ts")],
   [191, "ResumingMessageIndex", () => import("./Migrations/191_ResumingMessageIndex.ts")],
+  [
+    192,
+    "RunningNativeSubagentIndex",
+    () => import("./Migrations/192_RunningNativeSubagentIndex.ts"),
+  ],
+  [
+    193,
+    "RefreshMultilineInlineCodeSearchText",
+    () => import("./Migrations/193_RefreshMultilineInlineCodeSearchText.ts"),
+  ],
+  [
+    194,
+    "SharedSessionSubagentIndexes",
+    () => import("./Migrations/194_SharedSessionSubagentIndexes.ts"),
+  ],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -551,7 +566,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 export const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 136, 139, 140, 144, 154, 158,
-  166, 168, 170, 173, 186, 189, 190, 191,
+  166, 168, 170, 173, 186, 189, 190, 191, 193,
 ]);
 
 export const PREFETCH_MIGRATION_IDS: ReadonlySet<number> = new Set([144, 154, 158, 190]);
