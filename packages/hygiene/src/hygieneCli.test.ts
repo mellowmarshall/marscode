@@ -253,3 +253,77 @@ describe("evidence", () => {
     expect(receipt.checks.map((c: { name: string }) => c.name)).toEqual([...HYGIENE_CLASSES]);
   });
 });
+
+describe("repo .githooks/pre-commit", () => {
+  const repoRoot = NodePath.resolve(import.meta.dirname, "../../..");
+  const hookSource = NodePath.join(repoRoot, ".githooks", "pre-commit");
+  const hygienePkg = NodePath.join(repoRoot, "packages", "hygiene");
+
+  function setupHookFixture(): {
+    readonly hookPath: string;
+    readonly vpLog: string;
+    readonly runHook: (vpExit?: number) => NodeChildProcess.SpawnSyncReturns<string>;
+  } {
+    const hookPath = NodePath.join(repo, ".githooks", "pre-commit");
+    NodeFS.mkdirSync(NodePath.dirname(hookPath), { recursive: true });
+    NodeFS.copyFileSync(hookSource, hookPath);
+    NodeFS.chmodSync(hookPath, 0o755);
+    NodeFS.mkdirSync(NodePath.join(repo, "packages"), { recursive: true });
+    NodeFS.symlinkSync(hygienePkg, NodePath.join(repo, "packages", "hygiene"));
+
+    const fakeBin = NodePath.join(NodePath.dirname(repo), "fake-bin");
+    const vpLog = NodePath.join(NodePath.dirname(repo), "vp.log");
+    NodeFS.mkdirSync(fakeBin, { recursive: true });
+    const fakeVp = NodePath.join(fakeBin, "vp");
+    NodeFS.writeFileSync(
+      fakeVp,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> "${vpLog}"\nexit "\${FAKE_VP_EXIT:-0}"\n`,
+      { mode: 0o755 },
+    );
+
+    const runHook = (vpExit = 0) =>
+      NodeChildProcess.spawnSync(hookPath, [], {
+        cwd: repo,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: NodePath.dirname(repo),
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          FAKE_VP_EXIT: String(vpExit),
+        },
+      });
+    return { hookPath, vpLog, runHook };
+  }
+
+  it("skips vp staged without node_modules/vite-plus while still enforcing hygiene staged", () => {
+    const { vpLog, runHook } = setupHookFixture();
+
+    write("clean.txt", "hello\n");
+    git(["add", "clean.txt"]);
+    const clean = runHook();
+    expect(clean.status).toBe(0);
+    expect(clean.stderr).toContain("skipping vp staged");
+    expect(NodeFS.existsSync(vpLog)).toBe(false);
+
+    write("dirty.txt", "worktree /data/Dev/widget-lab\n");
+    git(["add", "dirty.txt"]);
+    const dirty = runHook();
+    expect(dirty.status).toBe(1);
+    expect(dirty.stdout).toContain("data-layout dirty.txt:1");
+    expect(NodeFS.existsSync(vpLog)).toBe(false);
+  });
+
+  it("runs vp staged when node_modules/vite-plus is present and propagates failures", () => {
+    const { vpLog, runHook } = setupHookFixture();
+    NodeFS.mkdirSync(NodePath.join(repo, "node_modules", "vite-plus"), { recursive: true });
+
+    write("clean.txt", "hello\n");
+    git(["add", "clean.txt"]);
+    const ok = runHook(0);
+    expect(ok.status).toBe(0);
+    expect(NodeFS.readFileSync(vpLog, "utf8").trim()).toBe("staged");
+
+    const fail = runHook(1);
+    expect(fail.status).toBe(1);
+  });
+});
