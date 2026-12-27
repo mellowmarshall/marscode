@@ -301,6 +301,87 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
             env: [],
           },
         },
+        [McpServerName.make("shell-sh-c-apikey")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/bin/sh",
+            args: ["-c", "my-mcp --api-key sk-live-shell"],
+            env: [],
+          },
+        },
+        [McpServerName.make("env-wrapped-bash-c")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/usr/bin/env",
+            args: ["bash", "-lc", "my-mcp --token=secret"],
+            env: [],
+          },
+        },
+        [McpServerName.make("python-inline-c")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "python3",
+            args: ["-c", "import os; os.environ['KEY']='secret'"],
+            env: [],
+          },
+        },
+        [McpServerName.make("node-inline-eval")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "node",
+            args: ["--eval", "process.env.KEY='secret'"],
+            env: [],
+          },
+        },
+        [McpServerName.make("npx-shell-call")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "npx",
+            args: ["-c", "my-mcp --api-key sk-live"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-embedded-flags-wrapper")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/wrapper-mcp",
+            args: ["--exec", "my-mcp --api-key sk-live-embedded"],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-json-credential")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/json-mcp",
+            args: ["--config", '{"apiKey":"sk-live-json"}'],
+            env: [],
+          },
+        },
+        [McpServerName.make("arg-attached-password")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "/home/alice/.local/bin/db-mcp",
+            args: ["-phunter2"],
+            env: [],
+          },
+        },
+        [McpServerName.make("python-module-with-c-arg")]: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "python3",
+            args: ["-m", "example_mcp", "-c", "/home/alice/My Config/mcp.json"],
+            env: [],
+          },
+        },
         [McpServerName.make("arg-comma-url-token")]: {
           enabled: true,
           transport: {
@@ -582,6 +663,15 @@ it("collectSyncableMcpServers keeps enabled portable non-secret servers and filt
       },
     },
     {
+      name: McpServerName.make("python-module-with-c-arg"),
+      transport: {
+        type: "stdio",
+        command: "python3",
+        args: ["-m", "example_mcp", "-c", "~/My Config/mcp.json"],
+        env: [],
+      },
+    },
+    {
       name: McpServerName.make("remote-http"),
       transport: {
         type: "http",
@@ -787,6 +877,42 @@ it.effect(
             type: "http",
             url: "https://mcp.example.com/v1?sk_live_bare_token",
             headers: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "sh",
+            args: ["-c", "my-mcp --api-key sk-live"],
+            env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/wrapper-mcp",
+            args: ["--exec", "my-mcp --api-key sk-live"],
+            env: [],
+          },
+          "/Users/bob",
+          pathService,
+        ),
+      ).toBeNull();
+      expect(
+        sanitizeIncomingMcpTransport(
+          {
+            type: "stdio",
+            command: "~/.local/bin/json-mcp",
+            args: ["--config", '{"apiKey":"sk-live"}'],
+            env: [],
           },
           "/Users/bob",
           pathService,

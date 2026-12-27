@@ -89,7 +89,7 @@ function hasLiteralUrlParamsOrHash(parsed: URL): boolean {
 export function hasPlaintextCredentialUri(raw: string): boolean {
   if (INLINE_CREDENTIAL_URI.test(raw)) return true;
   if (!raw.includes("://")) return false;
-  for (const token of raw.split(/[\s'"<>]+/)) {
+  for (const token of raw.split(/[\s'"<>`]+/)) {
     if (!token.includes("://")) continue;
     const starts = [...token.matchAll(URI_SCHEME_START)].map((match) => match.index);
     if (starts.length === 0) continue;
