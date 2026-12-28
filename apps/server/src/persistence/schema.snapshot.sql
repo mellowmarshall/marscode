@@ -888,6 +888,18 @@ CREATE TABLE provider_auto_update_releases (
     );
 
 -- @statement
+CREATE TABLE launch_notices (
+      notice_key TEXT PRIMARY KEY,
+      caller_thread_id TEXT NOT NULL,
+      environment_id TEXT,
+      thread_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      link TEXT,
+      expires_at TEXT NOT NULL
+    );
+
+-- @statement
 CREATE VIRTUAL TABLE orchestration_v2_message_search USING fts5(
       text,
       content = '',
@@ -1220,6 +1232,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (194, '1970-01-01 00:00:00', 'SharedSessionSubagentIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (195, '1970-01-01 00:00:00', 'LaunchNotices');
 
 -- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (2, '1970-01-01 00:00:00', 'OrchestrationCommandReceipts');

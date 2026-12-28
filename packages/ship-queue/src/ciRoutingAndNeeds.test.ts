@@ -350,6 +350,7 @@ describe("CI capability/arch routing with in-memory telemetry, battery skip, set
     const pinPlacer = manifestCiPlacer({
       queueRoot,
       manifestPath: pinManifestPath,
+      discoverPeerLinkHosts: async () => ({ peers: [] }),
       telemetry: {
         getNodesMap: () => ({
           hub: sample("hub", 8, [5, 5]),
@@ -1112,6 +1113,7 @@ describe("host probe, availability, and MarsCode payload sync", () => {
       queueRoot,
       manifestPath,
       t3StateDir,
+      discoverPeerLinkHosts: async () => ({ peers: [] }),
       telemetry: {
         getNodesMap: () => ({
           "dev-16": mkNode("dev-16", 16, 18.75),
