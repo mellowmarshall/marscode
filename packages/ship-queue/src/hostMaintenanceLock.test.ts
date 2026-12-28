@@ -499,6 +499,7 @@ describe("hostMaintenanceLock", () => {
       const placer = manifestCiPlacer({
         queueRoot,
         manifestPath,
+        discoverPeerLinkHosts: async () => ({ peers: [] }),
         deps: {
           runRemote: async () => {
             liveProbeAttempted = true;

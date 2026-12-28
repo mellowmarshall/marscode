@@ -320,7 +320,11 @@ describe("runlog CLI", () => {
       'package m\n\nimport "testing"\n\nfunc TestGood(t *testing.T) {}\n\n' +
         'func TestBad(t *testing.T) {\n\tt.Log("context")\n\tt.Fatalf("want 2, got %d", 3)\n}\n',
     );
-    const goEnv = { GOFLAGS: "-count=1", GOTOOLCHAIN: "local" };
+    const goEnv = {
+      GOCACHE: NodePath.join(tmp, "gocache"),
+      GOFLAGS: "-count=1",
+      GOTOOLCHAIN: "local",
+    };
     let r = runlog(["--", "go", "test", "-v", "./..."], mod, goEnv);
     let out = r.stdout.split("\n");
     expect(r.status).toBe(1);

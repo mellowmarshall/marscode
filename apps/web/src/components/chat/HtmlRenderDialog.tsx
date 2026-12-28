@@ -10,6 +10,7 @@ import { useGT } from "gt-react";
 import { MinusIcon, PlusIcon, ScanIcon, XIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 
+import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import {
   htmlRenderFitScale,
   shouldFitHtmlRender,
@@ -30,7 +31,9 @@ const isTextEntry = (target: EventTarget | null) =>
 
 export function HtmlRenderDialog(props: {
   readonly onAskInSideChat?: ((text: string) => boolean) | undefined;
-  readonly onCite?: ((text: string) => boolean) | undefined;
+  readonly onCite?:
+    | ((text: string, sourceAnchor?: AssistantCitationSourceAnchor) => boolean)
+    | undefined;
   readonly src: string;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;

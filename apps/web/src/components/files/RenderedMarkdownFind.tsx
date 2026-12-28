@@ -76,6 +76,7 @@ export function RenderedMarkdownFind(props: {
   const loading = props.loading === true;
   const searching = open && hasQuery && !loading;
   const indexes = props.rowText !== undefined;
+  const searchComplete = indexes ? search.indexed !== null : search.measured.size >= rowCount;
   const findBarRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const previousFocus = useRef<Element | null>(null);
@@ -84,7 +85,11 @@ export function RenderedMarkdownFind(props: {
   const controller = useRef<{ sync: () => void; firstInView: () => FindMatch } | null>(null);
   // The list's jump to a row outside the DOM, while it is in progress.
   const jump = useRef<Promise<void> | null>(null);
-  const latest = useEffectEvent(() => ({ active: search.active, showRow: props.showRow }));
+  const latest = useEffectEvent(() => ({
+    active: search.active,
+    complete: searchComplete,
+    showRow: props.showRow,
+  }));
   const readRowText = useEffectEvent((row: number) => props.rowText?.(row) ?? "");
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Paints CSS Highlight ranges for the query over the mounted rows, follows their DOM mutations, and scrolls the list to the active match.
@@ -111,7 +116,7 @@ export function RenderedMarkdownFind(props: {
       rows.delete(row);
     };
     const sync = () => {
-      const { active: match, showRow } = latest();
+      const { active: match, complete, showRow } = latest();
       const row = match
         ? surface.querySelector<HTMLElement>(`[data-markdown-find-row="${match.row}"]`)
         : null;
@@ -126,9 +131,13 @@ export function RenderedMarkdownFind(props: {
           highlights?.active.add(range);
         }
       }
+      if (!match) {
+        if (complete) pendingReveal.current = false;
+        return;
+      }
       // The list finishes one jump before the next reveal, so an old jump cannot move the view
       // after it. When the jump ends, this runs again for the match that is active by then.
-      if (!match || !pendingReveal.current || jump.current) return;
+      if (!pendingReveal.current || jump.current) return;
       if (!row) {
         if (requestedRow === match.row) return;
         requestedRow = match.row;
@@ -155,7 +164,7 @@ export function RenderedMarkdownFind(props: {
         last = rowIndex(row);
         if (row.getBoundingClientRect().bottom <= top) continue;
         const matches = rows.get(row)!;
-        const occurrence = firstMatchBelow(matches, top);
+        const occurrence = firstMatchBelow(row, matches, top);
         if (occurrence < matches.offsets.length) return { row: last, occurrence };
       }
       return { row: last + 1, occurrence: 0 };
@@ -263,8 +272,9 @@ export function RenderedMarkdownFind(props: {
   useEffect(() => {
     controller.current?.sync();
   }, [
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The controller reads the active match itself; these say when it changed or was stepped to again.
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The controller reads the active match itself; these say when it changed, completed, or was stepped to again.
     search.active,
+    searchComplete,
     search.revealId,
   ]);
 
