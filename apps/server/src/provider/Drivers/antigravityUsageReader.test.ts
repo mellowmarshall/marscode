@@ -1180,7 +1180,7 @@ describe("readAntigravityUsage", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const dir = yield* tempDir;
+      const dir = yield* fs.realPath(yield* tempDir);
       const file = path.join(dir, "deleted-session.db");
       const stamp = protoNumber(1, 1780000000);
       const usage = [...protoNumber(2, 100), ...protoNumber(3, 40), ...protoText(11, "response-1")];
@@ -1211,5 +1211,85 @@ describe("readAntigravityUsage", () => {
       assert.deepStrictEqual(records(expired), []);
       assert.strictEqual(cache.size, 0);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retains a deleted database by its latest raw timestamp even after folding duplicates",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.realPath(yield* tempDir);
+        const file = path.join(dir, "deleted-folded.db");
+        yield* seedDatabase(file, (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            // Later row (t=5000ms) has model id 9002 + concrete name; earlier row (t=1000ms) shares key.
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              0,
+              new Uint8Array([
+                ...protoBytes(8, protoNumber(1, 5)),
+                ...protoBytes(24, [...protoNumber(1, 9002), ...protoText(12, "Gemini 3 Pro")]),
+                ...protoBytes(9, [
+                  ...protoNumber(1, 9002),
+                  ...protoNumber(2, 100),
+                  ...protoNumber(3, 40),
+                  ...protoText(11, "shared-a"),
+                ]),
+              ]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              1,
+              new Uint8Array([
+                ...protoBytes(8, protoNumber(1, 1)),
+                ...protoBytes(9, [
+                  ...protoNumber(2, 120),
+                  ...protoNumber(3, 30),
+                  ...protoText(11, "shared-a"),
+                ]),
+              ]),
+            ]);
+          }),
+        );
+
+        const cache = makeAntigravityUsageCache();
+        const before = records(yield* readAntigravityUsage(dir, 0, cache));
+        assert.strictEqual(before.length, 1);
+        assert.strictEqual(before[0]?.timestampMs, 1000);
+        assert.strictEqual(before[0]?.totals.uncachedInputTokens, 120);
+        assert.strictEqual(before[0]?.totals.outputTokens, 40);
+
+        // Folded candidate reports t=1000ms, while latestTimestampMs preserves the raw t=5000ms.
+        const canonical = yield* Effect.promise(() => NodeFSP.realpath(file));
+        assert.strictEqual(cache.get(canonical)?.data?.candidates.length, 1);
+        assert.strictEqual(cache.get(canonical)?.data?.latestTimestampMs, 5000);
+
+        // Delete the database; its later raw time keeps its learned model name alive for a live DB.
+        yield* fs.remove(file);
+        yield* seedDatabase(path.join(dir, "live-session.db"), (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(9, [
+                  ...protoNumber(1, 9002),
+                  ...protoNumber(2, 10),
+                  ...protoText(11, "live"),
+                ]),
+              ),
+            ]);
+          }),
+        );
+        const liveModel = (cutoffMs: number) =>
+          readAntigravityUsage(dir, 0, cache, cutoffMs).pipe(
+            Effect.map(
+              (result) =>
+                records(result).find(({ dedupeKey }) => dedupeKey === "antigravity:11:live")?.model,
+            ),
+          );
+        assert.strictEqual(yield* liveModel(4000), "gemini-3-pro");
+        assert.strictEqual(yield* liveModel(6000), "antigravity-model-9002");
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

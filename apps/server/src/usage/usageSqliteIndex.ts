@@ -1,7 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- intentional boundary outside Effect runtime
 import * as NodePath from "node:path";
 import type * as NodeSqlite from "node:sqlite";
-import * as NodeZlib from "node:zlib";
 
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/server/usage";
@@ -15,6 +14,7 @@ import {
 import {
   decodeAntigravityPayload,
   decodeFilePayload,
+  encodeAntigravityPayload,
   encodeFilePayload,
   makeStateValidators,
 } from "./usageSqliteCodec.ts";
@@ -477,14 +477,12 @@ export class UsageSqliteIndex {
     try {
       for (const key of input.deletes) deleteStmt.run(key);
       for (const [canonicalPath, entry] of input.upserts) {
-        const serialized =
-          entry.data === null
-            ? null
-            : { candidates: entry.data.candidates, models: [...entry.data.models.entries()] };
-        const compressed = NodeZlib.zstdCompressSync(
-          Buffer.from(JSON.stringify(serialized), "utf8"),
+        upsertStmt.run(
+          canonicalPath,
+          entry.fingerprint,
+          encodeAntigravityPayload(entry.data),
+          input.updatedAtMs,
         );
-        upsertStmt.run(canonicalPath, entry.fingerprint, compressed, input.updatedAtMs);
       }
       this.#db.exec("COMMIT");
     } catch (error) {

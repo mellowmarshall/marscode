@@ -164,16 +164,19 @@ const readDatabase = Effect.fn("readDatabase")(function* (
           rememberAntigravityModel(models, entry.modelId, entry.model);
         }
       }
-      const candidates = dedupeSingleDbCandidates(
-        buildAntigravityCandidates(
-          sessionId,
-          generations,
-          steps,
-          trajectoryTimestamp,
-          fallbackTimestamp,
-        ),
+      const rawCandidates = buildAntigravityCandidates(
+        sessionId,
+        generations,
+        steps,
+        trajectoryTimestamp,
+        fallbackTimestamp,
       );
-      return { candidates, models };
+      let latestTimestampMs: number | null = null;
+      for (const candidate of rawCandidates) {
+        latestTimestampMs = Math.max(latestTimestampMs ?? -Infinity, candidate.record.timestampMs);
+      }
+      const candidates = dedupeSingleDbCandidates(rawCandidates);
+      return { candidates, models, latestTimestampMs };
     });
   }).pipe(sql.withTransaction);
 });
@@ -316,9 +319,20 @@ export const readAntigravityUsage = Effect.fn("readAntigravityUsage")(function* 
         ({ root, canonicalRoot }) =>
           isWithin(pathService, canonical, root) || isWithin(pathService, canonical, canonicalRoot),
       );
+      const latestTimestampMs =
+        entry.data === null
+          ? null
+          : entry.data.latestTimestampMs !== undefined
+            ? entry.data.latestTimestampMs
+            : entry.data.candidates.reduce<number | null>(
+                (max, { record }) => Math.max(max ?? -Infinity, record.timestampMs),
+                null,
+              );
       if (
         matched !== undefined &&
-        entry.data?.candidates.some(({ record }) => record.timestampMs >= retentionCutoffMs)
+        entry.data !== null &&
+        latestTimestampMs !== null &&
+        latestTimestampMs >= retentionCutoffMs
       ) {
         retained.push({
           root: matched.root,

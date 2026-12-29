@@ -56,6 +56,7 @@ export interface AntigravityCachedPayload {
       readonly timestampQuality: number;
     }>;
     readonly models: ReadonlyMap<number, string | null>;
+    readonly latestTimestampMs?: number | null;
   } | null;
 }
 

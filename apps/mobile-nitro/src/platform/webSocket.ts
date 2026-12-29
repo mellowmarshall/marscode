@@ -6,7 +6,7 @@ import { markStartupPhase, startupTraceIsActive } from "./startupTrace.ts";
 
 import { makeConstructor, type NativeSocket } from "./webSocketConnection.ts";
 
-function openHeaderSocket(url: string, headers: Readonly<Record<string, string>>): NativeSocket {
+function openPlatformSocket(url: string, headers: Readonly<Record<string, string>>): NativeSocket {
   const socket = new T3WebSocket(url, { ...headers });
   return {
     send: (data) => socket.send(data),
@@ -32,7 +32,7 @@ function openHeaderSocket(url: string, headers: Readonly<Record<string, string>>
 
 // Route all RPC sockets through T3WebSocket (OkHttp on Android, URLSession on iOS) so OS trust
 // stores and Android network_security_config user CAs apply to headerless ticket URLs too.
-const openSocket = makeConstructor((url, headers) => openHeaderSocket(url, headers ?? {}));
+const openSocket = makeConstructor((url, headers) => openPlatformSocket(url, headers ?? {}));
 let tracedSocketCount = 0;
 const shellRequestTag = JSON.stringify(ORCHESTRATION_V2_WS_METHODS.subscribeShell);
 

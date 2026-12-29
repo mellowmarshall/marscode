@@ -12,6 +12,7 @@ import {
   nextTerminalAttachSeedState,
   type TerminalBufferState,
 } from "./terminalSession.ts";
+import { withoutTerminalQueries } from "./terminalOutput.ts";
 
 export interface TerminalMetadataFeed {
   readonly terminals: ReadonlyArray<TerminalSummary>;
@@ -89,7 +90,10 @@ export function createTerminalBufferCache() {
     if (!cached) return undefined;
     cachedBuffers.delete(key);
     cachedBuffers.set(key, cached);
-    return cached;
+    return {
+      ...cached,
+      buffer: { ...cached.buffer, output: withoutTerminalQueries(cached.buffer.output) },
+    };
   };
 
   const write = (key: string, buffer: TerminalBufferState, attachSignature?: string) => {
