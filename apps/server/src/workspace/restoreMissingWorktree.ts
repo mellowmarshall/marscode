@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { linkedAdminDir, REMOVAL_MARK, undoStoppedRemoval } from "../vcs/worktreeRemoval.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -155,6 +156,36 @@ export const makeFindRemovedWorktree = Effect.fn("makeFindRemovedWorktree")(func
   });
 });
 
+/**
+ * Checks a removed worktree out again on what storage cleanup recorded it had, which is not always
+ * the thread's branch. Returns the record, which the caller forgets once it keeps the checkout, or
+ * null when there is none.
+ */
+export const addSavedCheckout = Effect.fn("restoreMissingWorktree.addSavedCheckout")(function* (
+  gitWorkflow: GitWorkflowService.GitWorkflowService["Service"],
+  input: { readonly cwd: string; readonly worktreePath: string; readonly branch: string },
+  createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions,
+) {
+  const { cwd, worktreePath } = input;
+  const saved = yield* gitWorkflow.findSavedWorktreeHead({ cwd, path: worktreePath });
+  if (saved === null) return null;
+  const { refName, savedRef } = saved;
+  // Git detaches HEAD for a ref outside refs/heads.
+  yield* gitWorkflow
+    .createWorktree({ cwd, refName, path: worktreePath }, createWorktreeOptions)
+    .pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorktreeRecreateError({
+            worktreePath,
+            branch: refName === savedRef ? input.branch : refName,
+            cause,
+          }),
+      ),
+    );
+  return saved;
+});
+
 export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree")(function* (
   markSetupPending: (worktreePath: string) => Effect.Effect<void>,
 ) {
@@ -261,8 +292,10 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     leftover: boolean,
   ) {
     const { cwd, worktreePath, branch } = input;
-    const source = yield* findBranchRestoreSource(gitWorkflow, cwd, branch);
-    if (source.kind === "missing") {
+    const hasSaved =
+      (yield* gitWorkflow.findSavedWorktreeHead({ cwd, path: worktreePath })) !== null;
+    const source = hasSaved ? null : yield* findBranchRestoreSource(gitWorkflow, cwd, branch);
+    if (!hasSaved && source?.kind === "missing") {
       yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, branch });
       yield* Effect.logInfo("worktree branch was removed", input);
       return "detached" as const;
@@ -271,37 +304,49 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     if (leftover) yield* clearLeftovers(worktreePath);
     yield* gitWorkflow.pruneWorktrees({ cwd, path: worktreePath, branch });
     let mark: string | null = null;
-    yield* gitWorkflow
-      .createWorktree(
+    const createWorktreeOptions: GitVcsDriver.CreateWorktreeOptions = {
+      progress: {
+        onWorktreeClaimed: (claimedPath) =>
+          recordPendingSubmodules(claimedPath).pipe(
+            Effect.map((pending) => {
+              mark = pending;
+            }),
+            Effect.ignore({ log: true }),
+          ),
+      },
+    };
+    const outcome = yield* Effect.gen(function* () {
+      const saved = yield* addSavedCheckout(gitWorkflow, input, createWorktreeOptions);
+      if (saved !== null) {
+        yield* gitWorkflow.forgetWorktreeHead({ cwd, saved }).pipe(Effect.ignore({ log: true }));
+        return "restored" as const;
+      }
+      const resolved = source ?? (yield* findBranchRestoreSource(gitWorkflow, cwd, branch));
+      if (resolved.kind === "missing") {
+        yield* Effect.logInfo("worktree branch was removed", input);
+        return "detached" as const;
+      }
+      yield* gitWorkflow.createWorktree(
         {
           cwd,
           path: worktreePath,
-          ...(source.kind === "local"
+          ...(resolved.kind === "local"
             ? { refName: branch }
-            : { refName: source.pushedRef, newRefName: branch }),
+            : { refName: resolved.pushedRef, newRefName: branch }),
         },
-        {
-          progress: {
-            onWorktreeClaimed: (worktreePath) =>
-              recordPendingSubmodules(worktreePath).pipe(
-                Effect.map((pending) => {
-                  mark = pending;
-                }),
-                Effect.ignore({ log: true }),
-              ),
-          },
-        },
-      )
-      .pipe(
-        // A failed or stopped post-checkout hook can leave the worktree before the claim callback.
-        Effect.onError(() =>
-          mark !== null
-            ? Effect.void
-            : recordPendingSubmodules(input.worktreePath).pipe(Effect.ignore({ log: true })),
-        ),
+        createWorktreeOptions,
       );
+      return "restored" as const;
+    }).pipe(
+      // A failed or stopped post-checkout hook can leave the worktree before the claim callback.
+      Effect.onError(() =>
+        mark !== null
+          ? Effect.void
+          : recordPendingSubmodules(input.worktreePath).pipe(Effect.ignore({ log: true })),
+      ),
+    );
     if (mark !== null) yield* fileSystem.remove(mark, { force: true });
-    return "restored" as const;
+    return outcome;
   });
 
   return Effect.fn("restoreMissingWorktree")(function* (
@@ -338,6 +383,15 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
                   },
                   leftover,
                 ),
+              ),
+              Effect.mapError((cause) =>
+                cause._tag === "WorktreeRecreateError"
+                  ? cause
+                  : new WorktreeRecreateError({
+                      worktreePath: checkout.worktreePath,
+                      branch,
+                      cause,
+                    }),
               ),
               Effect.asVoid,
             ),
@@ -402,7 +456,11 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         leftover,
       ).pipe(
         Effect.tapError(() => markRetainedCheckout(worktreePath)),
-        Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
+        Effect.mapError((cause) =>
+          cause._tag === "WorktreeRecreateError"
+            ? cause
+            : new WorktreeRecreateError({ worktreePath, branch, cause }),
+        ),
       );
       if (outcome === "detached") {
         return { outcome, fallbackCwd: project.workspaceRoot };
@@ -596,11 +654,17 @@ export const makePrepareTerminalLaunch = Effect.fn(
         Effect.orElseSucceed(() => undefined),
       );
       if (project !== undefined) {
-        const source = yield* findBranchRestoreSource(
-          gitWorkflow,
-          project.workspaceRoot,
-          thread.branch,
-        ).pipe(Effect.orElseSucceed(() => null));
+        const saved = yield* gitWorkflow
+          .findSavedWorktreeHead({ cwd: project.workspaceRoot, path: worktreePath })
+          .pipe(Effect.orElseSucceed(() => null));
+        const source =
+          saved !== null
+            ? null
+            : yield* findBranchRestoreSource(
+                gitWorkflow,
+                project.workspaceRoot,
+                thread.branch,
+              ).pipe(Effect.orElseSucceed(() => null));
         if (source?.kind === "missing") {
           if (onDetached) {
             yield* onDetached(thread).pipe(Effect.ignoreCause);

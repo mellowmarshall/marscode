@@ -277,6 +277,21 @@ function isValidAntigravityCandidate(
   );
 }
 
+/** Encodes an Antigravity DB cache payload as zstd-compressed JSON. */
+export function encodeAntigravityPayload(data: AntigravityCachedPayload["data"]): Buffer {
+  const serialized =
+    data === null
+      ? null
+      : {
+          candidates: data.candidates,
+          models: [...data.models.entries()],
+          ...(data.latestTimestampMs !== undefined
+            ? { latestTimestampMs: data.latestTimestampMs }
+            : {}),
+        };
+  return NodeZlib.zstdCompressSync(Buffer.from(JSON.stringify(serialized), "utf8"));
+}
+
 /** Decodes and validates a zstd-compressed Antigravity DB payload; returns undefined if malformed. */
 export function decodeAntigravityPayload(
   blob: Uint8Array,
@@ -290,8 +305,15 @@ export function decodeAntigravityPayload(
   }
   if (parsed === null) return null;
   if (typeof parsed !== "object") return undefined;
-  const obj = parsed as { candidates?: unknown; models?: unknown };
+  const obj = parsed as { candidates?: unknown; models?: unknown; latestTimestampMs?: unknown };
   if (!Array.isArray(obj.candidates) || !Array.isArray(obj.models)) return undefined;
+  if (
+    obj.latestTimestampMs !== undefined &&
+    obj.latestTimestampMs !== null &&
+    !isFiniteNum(obj.latestTimestampMs)
+  ) {
+    return undefined;
+  }
   if (!obj.candidates.every(isValidAntigravityCandidate)) return undefined;
   const models = new Map<number, string | null>();
   for (const entry of obj.models) {
@@ -305,5 +327,9 @@ export function decodeAntigravityPayload(
     }
     models.set(entry[0], entry[1]);
   }
-  return { candidates: obj.candidates, models };
+  return {
+    candidates: obj.candidates,
+    models,
+    ...(obj.latestTimestampMs !== undefined ? { latestTimestampMs: obj.latestTimestampMs } : {}),
+  };
 }

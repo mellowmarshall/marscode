@@ -16,7 +16,6 @@ export class BridgeTeardownGrace {
   private readonly onTeardown: () => void;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pendingConnects = 0;
-  private bridgesActive = false;
 
   constructor(options: BridgeTeardownGraceOptions) {
     this.graceMs = options.graceMs;
@@ -26,12 +25,10 @@ export class BridgeTeardownGrace {
 
   markBridgesActive(): void {
     this.cancel();
-    this.bridgesActive = true;
   }
 
   markBridgesStopped(): void {
     this.cancel();
-    this.bridgesActive = false;
   }
 
   beginConnect(): void {
@@ -49,7 +46,6 @@ export class BridgeTeardownGrace {
     this.timer = setTimeout(() => {
       this.timer = null;
       if (this.hasActiveSubscribers() || this.pendingConnects > 0) return;
-      this.bridgesActive = false;
       this.onTeardown();
     }, this.graceMs);
     this.timer.unref();
