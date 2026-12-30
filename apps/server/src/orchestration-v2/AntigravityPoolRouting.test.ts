@@ -1,5 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -1003,6 +1011,105 @@ describe("Orchestrator and ThreadManagement Antigravity pooling", () => {
             (yield* orchestrator.getThreadProjection(threadId)).thread.providerInstanceId,
             AG1_ID,
           );
+
+          // Answering a non-scheduled async user_input question stays on the asking account.
+          const beforeQuestion = yield* orchestrator.getThreadProjection(threadId);
+          const lastRun = beforeQuestion.runs.at(-1)!;
+          const askingThreadId = beforeQuestion.thread.activeProviderThreadId!;
+          const requestId = RuntimeRequestId.make("request:async-question-reset-urgency");
+          const questionNow = yield* DateTime.now;
+          yield* eventSink.write({
+            commandId: CommandId.make("cmd-record-async-question"),
+            events: [
+              {
+                id: EventId.make("event:async-question-req"),
+                type: "runtime-request.updated",
+                threadId,
+                runId: lastRun.id,
+                occurredAt: questionNow,
+                payload: {
+                  id: requestId,
+                  nodeId: lastRun.rootNodeId!,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                  createdAt: questionNow,
+                  resolvedAt: null,
+                },
+              },
+              {
+                id: EventId.make("event:async-question-item"),
+                type: "turn-item.updated",
+                threadId,
+                runId: lastRun.id,
+                occurredAt: questionNow,
+                payload: {
+                  id: TurnItemId.make("item:async-question-req"),
+                  threadId,
+                  runId: lastRun.id,
+                  nodeId: lastRun.rootNodeId!,
+                  providerThreadId: askingThreadId,
+                  providerTurnId: null,
+                  parentItemId: null,
+                  nativeItemRef: null,
+                  ordinal: 999,
+                  type: "user_input_request",
+                  status: "pending",
+                  title: null,
+                  startedAt: questionNow,
+                  completedAt: null,
+                  updatedAt: questionNow,
+                  requestId,
+                  questions: [{ id: "q1", header: "Proceed", question: "Continue?", options: [] }],
+                },
+              },
+            ],
+          });
+          const answerRunning = yield* watch(
+            (event) =>
+              event.type === "provider-turn.updated" &&
+              event.threadId === threadId &&
+              event.payload.status === "running",
+          );
+          yield* orchestrator.dispatch({
+            type: "runtime-request.respond",
+            commandId: CommandId.make("cmd-answer-async-question"),
+            threadId,
+            requestId,
+            answers: { q1: "Yes" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(answerRunning);
+          const afterAnswer = yield* orchestrator.getThreadProjection(threadId);
+          assert.strictEqual(afterAnswer.thread.providerInstanceId, AG1_ID);
+          assert.strictEqual(afterAnswer.runs.at(-1)?.providerInstanceId, AG1_ID);
+          assert.strictEqual(afterAnswer.contextHandoffs.length, 0);
+          yield* completeCurrentTurn;
+
+          // Manual /compact stays on the active account without triggering a reset-urgency handoff.
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd-manual-compact"),
+            messageId: MessageId.make("msg-manual-compact"),
+            threadId,
+            text: "/compact",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          const afterCompact = yield* orchestrator.getThreadProjection(threadId);
+          assert.strictEqual(afterCompact.thread.providerInstanceId, AG1_ID);
+          assert.strictEqual(afterCompact.runs.at(-1)?.providerInstanceId, AG1_ID);
+          assert.strictEqual(afterCompact.contextHandoffs.length, 0);
+          if (afterCompact.providerTurns.some((turn) => turn.status === "running")) {
+            yield* completeCurrentTurn;
+          }
 
           const thirdRunning = yield* watch(
             (event) =>

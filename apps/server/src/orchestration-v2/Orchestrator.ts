@@ -9688,9 +9688,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command = { ...command, modelSelection: routed };
         }
       } else {
-        const activeProviderThread = projection.providerThreads.find(
-          (candidate) => candidate.id === projection.thread.activeProviderThreadId,
-        );
+        const activeProviderThread =
+          askingSession ??
+          projection.providerThreads.find(
+            (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+          );
         const providers = Option.isSome(providerRegistryOpt)
           ? yield* providerRegistryOpt.value.getProviders.pipe(Effect.orElseSucceed(() => []))
           : [];
@@ -9703,7 +9705,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const skipResetUrgencySwitch =
             projection.runs.some(isActiveRun) ||
             askingSession !== undefined ||
+            askedOn !== undefined ||
+            options?.answeredRunId !== undefined ||
             isBufferedProviderNotification(command) ||
+            isNativeMaintenanceCommand(command) ||
             command.manualContinuationOfRunId !== undefined ||
             command.usageLimitContinuationOfRunId !== undefined ||
             command.restartContinuationOfRunId !== undefined ||
