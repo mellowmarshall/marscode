@@ -2,6 +2,7 @@ import {
   createIssueEnvironmentAtoms,
   createMergedIssueCandidatesAtoms,
   createMergedIssueListAtoms,
+  linkedIssueSummaryTrackers,
   type IssueCandidatesTarget,
   type IssueListTarget,
   type MergedIssueList,
@@ -22,13 +23,11 @@ export type { IssueListTarget };
 export const issueEnvironment = createIssueEnvironmentAtoms(connectionAtomRuntime);
 
 const MAX_SIDEBAR_LIVE_ISSUE_LINKS = 5;
-function useLinkedIssueReadMode(environmentId: EnvironmentId, enabled: boolean) {
-  return useAtomValue(environmentPresentations.serverConfigsAtom, (configs) => {
-    if (!enabled) return null;
-    const capabilities = configs.get(environmentId)?.environment.capabilities;
-    if (capabilities?.issues !== true) return null;
-    return capabilities.gitLabIssueSummaries === true ? "summary" : "detail";
-  });
+function useLinkedIssueSummaryTrackers(environmentId: EnvironmentId, enabled: boolean) {
+  const capabilities = useAtomValue(environmentPresentations.serverConfigsAtom, (configs) =>
+    enabled ? configs.get(environmentId)?.environment.capabilities : undefined,
+  );
+  return capabilities?.issues === true ? linkedIssueSummaryTrackers(capabilities) : null;
 }
 
 export function useLinkedIssueDetail(
@@ -36,9 +35,9 @@ export function useLinkedIssueDetail(
   link: ThreadIssueLink | undefined,
   mountScope?: "sidebar" | "thread-details" | "linked-items" | "sidebar-tooltip",
 ) {
-  const mode = useLinkedIssueReadMode(environmentId, link !== undefined);
+  const trackers = useLinkedIssueSummaryTrackers(environmentId, link !== undefined);
   return useEnvironmentQueryData(
-    link && mode ? issueEnvironment.linked(environmentId, link, mode, mountScope) : null,
+    link && trackers ? issueEnvironment.linked(environmentId, link, trackers, mountScope) : null,
   );
 }
 
@@ -50,10 +49,10 @@ export function useSidebarLinkedIssueState(
 ) {
   const eligible =
     links !== undefined && links.length > 0 && links.length <= MAX_SIDEBAR_LIVE_ISSUE_LINKS;
-  const mode = useLinkedIssueReadMode(environmentId, eligible);
+  const trackers = useLinkedIssueSummaryTrackers(environmentId, eligible);
   const aggregate =
-    eligible && mode
-      ? issueEnvironment.sidebarState(environmentId, links, mode)
+    eligible && trackers
+      ? issueEnvironment.sidebarState(environmentId, links, trackers)
       : emptySidebarIssueState;
   return useAtomValue(aggregate);
 }

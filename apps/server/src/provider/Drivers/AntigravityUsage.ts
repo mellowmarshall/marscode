@@ -24,7 +24,7 @@ import {
   acquireUsageSqliteIndex,
   type SharedUsageSqliteHandle,
 } from "../../usage/usageSqlitePool.ts";
-import { antigravityRateModel } from "./antigravityProtobuf.ts";
+import { antigravityRateModel } from "./antigravityModelCatalog.ts";
 import { makeAntigravityUsageCache, readAntigravityUsage } from "./antigravityUsageReader.ts";
 
 export class AntigravityUsage extends Context.Service<

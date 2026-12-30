@@ -1,4 +1,10 @@
+import type { UsageTokenTotals } from "@t3tools/contracts/usage";
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
+
+import {
+  isConcreteAntigravityModel,
+  normalizeAntigravityModelName,
+} from "./antigravityModelCatalog.ts";
 
 type FieldValue = number | bigint | Uint8Array;
 type ProtoFields = Map<number, FieldValue[]>;
@@ -73,131 +79,6 @@ export const protoTimestamp = (value: ProtoFields) => {
   return seconds > 0 ? seconds * 1000 + Math.floor(protoNumberAt(value, 2) / 1_000_000) : null;
 };
 
-// Offline fallback for records without names. New names are learned from the scanned metadata.
-export const ANTIGRAVITY_MODEL_IDS: Record<number, string> = {
-  246: "gemini-2.5-pro",
-  312: "gemini-2.5-flash",
-  313: "gemini-2.5-flash-thinking",
-  329: "gemini-2.5-flash-thinking",
-  330: "gemini-2.5-flash-lite",
-  281: "claude-sonnet-4",
-  282: "claude-sonnet-4",
-  290: "claude-opus-4",
-  291: "claude-opus-4",
-  333: "claude-sonnet-4-5",
-  334: "claude-sonnet-4-5",
-  340: "claude-haiku-4-5",
-  341: "claude-haiku-4-5",
-  342: "gpt-oss-120b-medium",
-  1026: "claude-opus-4-6",
-  1035: "claude-sonnet-4-6",
-  1016: "gemini-3.1-pro",
-  1036: "gemini-3.1-pro",
-  1037: "gemini-3.1-pro",
-  1018: "gemini-3-flash-preview",
-  1084: "gemini-3-flash-preview",
-  1047: "gemini-3-flash-preview",
-  1020: "gemini-3.5-flash-medium",
-  1021: "gemini-3.1-flash-image",
-  1050: "gemini-3.1-flash-lite",
-  1071: "gemini-3.6-flash-high",
-  1072: "gemini-3.6-flash-medium",
-  1073: "gemini-3.6-flash-low",
-  1132: "gemini-3.5-flash-high",
-  1133: "gemini-3.5-flash-high",
-  1187: "gemini-3.5-flash-extra-low",
-  1196: "gemini-3.6-flash",
-  1266: "gemini-3.6-flash",
-  1298: "gemini-3.7-flash-high",
-  1299: "gemini-3.7-flash-medium",
-  1300: "gemini-3.7-flash-low",
-  1301: "gemini-3.7-flash-tiered",
-  1318: "gemini-3.8-flash-high",
-  1319: "gemini-3.8-flash-medium",
-  1320: "gemini-3.8-flash-low",
-  1322: "gemini-3.8-flash-tiered",
-  1402: "claude-opus-5-5",
-  1417: "gemini-4-argon",
-  1418: "gemini-4-argon",
-  1419: "gemini-4-argon",
-  1427: "gemini-4-carbon",
-  1437: "gemini-4-carbon",
-  1525: "gemini-4-hydrogen",
-  1526: "gemini-4-hydrogen",
-  1527: "gemini-4-hydrogen",
-  1532: "gemini-4-neon",
-  1533: "gemini-4-neon",
-  1537: "gemini-pro-orchestrator-neon",
-  1667: "gemini-pro-orchestrator",
-  1669: "gemini-4-hydrogen-orchestrator",
-  1681: "gemini-pro-orchestrator-argon",
-};
-
-export const antigravityRateModel = (model: string) => {
-  const base =
-    model.startsWith("gemini-") && /-[bh]$/.test(model)
-      ? model.slice(0, -2)
-      : model.replace(
-          /-(?:extra-low|low|medium|high|tiered|control|thinking|agent|orchestrator|trial|n|r)$/,
-          "",
-        );
-  return /^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)
-    ? "gemini-3.5-flash"
-    : model === "gemini-3.7-flash-safety-le"
-      ? "gemini-3.7-flash"
-      : model === "gemini-pro-orchestrator-neon"
-        ? "gemini-4-neon"
-        : model === "gemini-pro-orchestrator-argon" || model === "gemini-pro-orchestrator-g1-pro"
-          ? "gemini-4-argon"
-          : model === "gemini-pro-orchestrator"
-            ? "gemini-4-carbon"
-            : base === "gemini-3-flash"
-              ? "gemini-3-flash-preview"
-              : base;
-};
-
-export function withAntigravityRateModel(record: UsageRecord): UsageRecord {
-  const rateModel = antigravityRateModel(record.model);
-  return rateModel === record.model ? record : { ...record, rateModel };
-}
-
-function modelName(name: string): string {
-  if (!name) return "";
-  const normalized = name
-    .toLowerCase()
-    .replace(/\s*\(([^)]*)\)\s*$/, "-$1")
-    .replace(/\s+/g, "-");
-  if (normalized.startsWith("claude-")) {
-    return normalized
-      .replace(/^claude-(\d+(?:\.\d+)?)-(sonnet|opus|haiku)/, "claude-$2-$1")
-      .replaceAll(".", "-");
-  }
-  return normalized;
-}
-
-export function isConcreteAntigravityModel(model: string): boolean {
-  return (
-    /^(?:gemini-\d|claude-(?:sonnet|opus|haiku)-\d|gpt-)/.test(model) &&
-    !/^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)
-  );
-}
-
-export function rememberAntigravityModel(
-  models: Map<number, string | null>,
-  id: number,
-  model: string | null,
-) {
-  const previous = models.get(id);
-  if (previous === undefined) models.set(id, model);
-  else if (
-    previous !== model &&
-    (previous === null ||
-      model === null ||
-      antigravityRateModel(previous) !== antigravityRateModel(model))
-  )
-    models.set(id, null);
-}
-
 export interface AntigravityMetadata {
   model: string;
   modelId: number;
@@ -205,13 +86,9 @@ export interface AntigravityMetadata {
   usages: ProtoFields[];
 }
 
-export function decodeAntigravityMetadata(bytes: Uint8Array, step: boolean): AntigravityMetadata {
-  const root = decodeProtoFields(bytes);
-  if (!step && protoBytesAt(root, 1) === undefined) {
-    throw new Error("Missing Antigravity generation metadata");
-  }
-  const data = step ? root : protoNested(root, 1);
-  const model = step ? protoNested(data, 24) : data;
+const ANTIGRAVITY_KEY_FIELDS = [11, 12, 7] as const;
+
+function extractUsages(data: ProtoFields, step: boolean) {
   const usage = protoBytesAt(data, step ? 9 : 4);
   // Copy usage bytes so subarrays do not retain the full row blob.
   const primaryUsage = usage === undefined ? undefined : decodeProtoFields(usage.slice());
@@ -221,8 +98,110 @@ export function decodeAntigravityMetadata(bytes: Uint8Array, step: boolean): Ant
     const retryUsage = protoBytesAt(decodeProtoFields(retry), 2);
     if (retryUsage !== undefined) usages.push(decodeProtoFields(retryUsage.slice()));
   }
+  return { primaryUsage, usages };
+}
+
+function maxUsageTotals(x: UsageTokenTotals, y: UsageTokenTotals): UsageTokenTotals {
+  return {
+    uncachedInputTokens: Math.max(x.uncachedInputTokens, y.uncachedInputTokens),
+    cachedInputTokens: Math.max(x.cachedInputTokens, y.cachedInputTokens),
+    cacheCreationTokens: Math.max(x.cacheCreationTokens, y.cacheCreationTokens),
+    outputTokens: Math.max(x.outputTokens, y.outputTokens),
+    reasoningTokens: Math.max(x.reasoningTokens, y.reasoningTokens),
+  };
+}
+
+export interface AntigravityStepUsageEntry {
+  readonly totals: UsageTokenTotals;
+  readonly keys: readonly string[];
+}
+
+function parseUsageEntry(usage: ProtoFields): AntigravityStepUsageEntry | undefined {
+  const outputTokens = Math.max(
+    protoNumberAt(usage, 3),
+    protoNumberAt(usage, 9) + protoNumberAt(usage, 10),
+  );
+  const totals: UsageTokenTotals = {
+    uncachedInputTokens: protoNumberAt(usage, 2),
+    cachedInputTokens: protoNumberAt(usage, 5),
+    cacheCreationTokens: protoNumberAt(usage, 4),
+    outputTokens,
+    reasoningTokens: Math.min(outputTokens, protoNumberAt(usage, 9)),
+  };
+  if (
+    totals.uncachedInputTokens +
+      totals.cachedInputTokens +
+      totals.cacheCreationTokens +
+      outputTokens ===
+    0
+  ) {
+    return undefined;
+  }
+  const keys = ANTIGRAVITY_KEY_FIELDS.flatMap((key) => {
+    const id = protoTextAt(usage, key);
+    return id ? [`antigravity:${key}:${id}`] : [];
+  });
+  return { totals, keys };
+}
+
+/** Decodes non-zero model usage entries (primary field 9 + field 28 retries) from a `steps.metadata` blob. */
+export function decodeAntigravityStepMetadataUsage(
+  bytes: Uint8Array,
+): readonly AntigravityStepUsageEntry[] {
+  const { usages } = extractUsages(decodeProtoFields(bytes), true);
+  const entries: AntigravityStepUsageEntry[] = [];
+  for (const usage of usages) {
+    const parsed = parseUsageEntry(usage);
+    if (parsed !== undefined) entries.push(parsed);
+  }
+  return entries;
+}
+
+/** Sums usage entries, counting entries that share a request key once with per-counter max. */
+export function sumAntigravityUsageEntries(
+  entries: readonly AntigravityStepUsageEntry[],
+): UsageTokenTotals | undefined {
+  const requests = new Set<AntigravityStepUsageEntry>();
+  const requestByKey = new Map<string, AntigravityStepUsageEntry>();
+  for (const entry of entries) {
+    let request = entry;
+    for (const key of entry.keys) {
+      const known = requestByKey.get(key);
+      if (known === undefined || !requests.delete(known)) continue;
+      request = {
+        totals: maxUsageTotals(known.totals, request.totals),
+        keys: [...known.keys, ...request.keys],
+      };
+    }
+    requests.add(request);
+    for (const key of request.keys) requestByKey.set(key, request);
+  }
+  let sum: UsageTokenTotals | undefined;
+  for (const { totals } of requests) {
+    sum =
+      sum === undefined
+        ? totals
+        : {
+            uncachedInputTokens: sum.uncachedInputTokens + totals.uncachedInputTokens,
+            cachedInputTokens: sum.cachedInputTokens + totals.cachedInputTokens,
+            cacheCreationTokens: sum.cacheCreationTokens + totals.cacheCreationTokens,
+            outputTokens: sum.outputTokens + totals.outputTokens,
+            reasoningTokens: sum.reasoningTokens + totals.reasoningTokens,
+          };
+  }
+  return sum;
+}
+
+export function decodeAntigravityMetadata(bytes: Uint8Array, step: boolean): AntigravityMetadata {
+  const root = decodeProtoFields(bytes);
+  if (!step && protoBytesAt(root, 1) === undefined) {
+    throw new Error("Missing Antigravity generation metadata");
+  }
+  const data = step ? root : protoNested(root, 1);
+  const model = step ? protoNested(data, 24) : data;
+  const { primaryUsage, usages } = extractUsages(data, step);
   const names = [protoTextAt(model, step ? 12 : 19), protoTextAt(model, step ? 8 : 21)].map(
-    modelName,
+    normalizeAntigravityModelName,
   );
   return {
     model:
@@ -272,30 +251,9 @@ export function buildAntigravityCandidates(
             : generation && matches(generation)
               ? generation.model
               : "";
-        const outputTokens = Math.max(
-          protoNumberAt(usage, 3),
-          protoNumberAt(usage, 9) + protoNumberAt(usage, 10),
-        );
-        const totals = {
-          uncachedInputTokens: protoNumberAt(usage, 2),
-          cachedInputTokens: protoNumberAt(usage, 5),
-          cacheCreationTokens: protoNumberAt(usage, 4),
-          outputTokens,
-          reasoningTokens: Math.min(outputTokens, protoNumberAt(usage, 9)),
-        };
-        if (
-          totals.uncachedInputTokens +
-            totals.cachedInputTokens +
-            totals.cacheCreationTokens +
-            outputTokens ===
-          0
-        ) {
-          continue;
-        }
-        const keys = ([11, 12, 7] as const).flatMap((key) => {
-          const id = protoTextAt(usage, key);
-          return id ? [`antigravity:${key}:${id}`] : [];
-        });
+        const parsed = parseUsageEntry(usage);
+        if (parsed === undefined) continue;
+        const { totals, keys } = parsed;
         const record: UsageRecord = {
           provider: "antigravity",
           sessionId,
@@ -401,20 +359,12 @@ export function dedupeSingleDbCandidates(
           next.record.timestampMs < merged.record.timestampMs)
           ? next
           : merged;
-      const x = merged.record.totals;
-      const y = next.record.totals;
       merged = {
         record: {
           ...merged.record,
           model: bestModel.record.model,
           timestampMs: bestTime.record.timestampMs,
-          totals: {
-            uncachedInputTokens: Math.max(x.uncachedInputTokens, y.uncachedInputTokens),
-            cachedInputTokens: Math.max(x.cachedInputTokens, y.cachedInputTokens),
-            cacheCreationTokens: Math.max(x.cacheCreationTokens, y.cacheCreationTokens),
-            outputTokens: Math.max(x.outputTokens, y.outputTokens),
-            reasoningTokens: Math.max(x.reasoningTokens, y.reasoningTokens),
-          },
+          totals: maxUsageTotals(merged.record.totals, next.record.totals),
         },
         modelId: bestModel.modelId,
         modelQuality: bestModel.modelQuality,

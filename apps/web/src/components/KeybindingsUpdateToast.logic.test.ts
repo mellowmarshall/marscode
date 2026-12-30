@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 import type { ServerConfigStreamEvent } from "@t3tools/contracts/server";
 
 import { createKeybindingsUpdateToastController } from "./KeybindingsUpdateToast.logic";
@@ -18,67 +18,20 @@ function keybindingsUpdated(issueMessages: ReadonlyArray<string>): ServerConfigS
   };
 }
 
-describe("keybindings update toast", () => {
-  it("shows one warning when a save and the file watcher report the same issue", () => {
-    let currentTime = 0;
-    const controller = createKeybindingsUpdateToastController({ now: () => currentTime });
-    const invalid = { _tag: "InvalidConfiguration", message: "unknown command" };
+it("warns about new problems only, not while the user removes them one by one", () => {
+  const controller = createKeybindingsUpdateToastController();
+  const tag = (messages: ReadonlyArray<string>) =>
+    controller.handle(keybindingsUpdated(messages))?._tag ?? null;
 
-    expect(controller.handle(keybindingsUpdated(["unknown command"]))).toEqual(invalid);
-    currentTime = 100;
-    expect(controller.handle(keybindingsUpdated(["unknown command"]))).toBeNull();
-
-    currentTime = 200;
-    expect(controller.handle(keybindingsUpdated(["bad shortcut"]))).toEqual({
-      _tag: "InvalidConfiguration",
-      message: "bad shortcut",
-    });
-
-    currentTime = 5_000;
-    expect(controller.handle(keybindingsUpdated(["bad shortcut"]))).toEqual({
-      _tag: "InvalidConfiguration",
-      message: "bad shortcut",
-    });
-    currentTime = 5_100;
-    expect(controller.handle(keybindingsUpdated([]))).toEqual({ _tag: "Success" });
-    currentTime = 5_200;
-    expect(controller.handle(keybindingsUpdated([]))).toBeNull();
-  });
-
-  it("warns once per distinct invalid file reported in connection snapshots", () => {
-    // Steps are minutes apart, so the save/watcher cooldown never hides a toast here.
-    let currentTime = 0;
-    const controller = createKeybindingsUpdateToastController({
-      now: () => (currentTime += 60_000),
-    });
-    const snapshot = (issueMessages: ReadonlyArray<string>): ServerConfigStreamEvent =>
-      ({
-        version: 1,
-        type: "snapshot",
-        config: {
-          issues: issueMessages.map((message, index) => ({
-            kind: "keybindings.invalid-entry",
-            message,
-            index,
-          })),
-        },
-      }) as never;
-
-    expect(controller.handle(snapshot(["unknown command"]))).toEqual({
-      _tag: "InvalidConfiguration",
-      message: "unknown command",
-    });
-    // A reconnect re-sends the same snapshot.
-    expect(controller.handle(snapshot(["unknown command"]))).toBeNull();
-    expect(controller.handle(keybindingsUpdated(["bad shortcut"]))).toEqual({
-      _tag: "InvalidConfiguration",
-      message: "bad shortcut",
-    });
-    expect(controller.handle(snapshot(["bad shortcut"]))).toBeNull();
-    expect(controller.handle(snapshot([]))).toBeNull();
-    expect(controller.handle(snapshot(["bad shortcut"]))).toEqual({
-      _tag: "InvalidConfiguration",
-      message: "bad shortcut",
-    });
-  });
+  expect(tag(["unknown command", "bad shortcut"])).toBe("Warn");
+  // A save and the file watcher report the same file twice.
+  expect(tag(["unknown command", "bad shortcut"])).toBeNull();
+  expect(tag(["bad shortcut"])).toBe("Close");
+  expect(tag(["bad shortcut", "bad condition"])).toBe("Warn");
+  expect(tag([])).toBe("Close");
+  expect(tag([])).toBeNull();
+  expect(tag(["bad shortcut"])).toBe("Warn");
+  // Two entries can share a message.
+  expect(tag(["bad shortcut", "bad shortcut"])).toBe("Warn");
+  expect(tag(["bad shortcut"])).toBe("Close");
 });

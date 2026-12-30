@@ -1,11 +1,13 @@
 import { useMessages } from "gt-react";
 import { isAnyPluginEnabled } from "@t3tools/client-runtime/state/plugins";
+import { hiddenSettingsVisible } from "@t3tools/client-runtime/hidden-settings";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts/auth";
 
 import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "~/env";
+import { useClientSettings } from "~/hooks/useSettings";
 import { isLocalEnvironmentDisabled } from "~/localEnvironment";
 import { desktopWslStateAtom } from "~/state/desktopWslState";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
@@ -70,6 +72,7 @@ export function useAvailableSettingsSearchItems() {
   const shipQueueEnabled = isAnyPluginEnabled(environments, "shipQueue") === true;
   const hostGuardsEnabled = isAnyPluginEnabled(environments, "hostGuards") === true;
   const mrpEnabled = isAnyPluginEnabled(environments, "mrp") === true;
+  const showsHiddenSettings = useClientSettings(hiddenSettingsVisible);
   const hasThreadAutoSettlement =
     getThreadAutoSettlementSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -102,6 +105,7 @@ export function useAvailableSettingsSearchItems() {
     hasPeerLinkHost,
     hasFastWorktreeCheckoutEnvironment,
     hasDeleteOldToolCallsEnvironment,
+    hiddenSettingsVisible: showsHiddenSettings,
     hasAgentFeedbackEnvironment,
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,

@@ -1,5 +1,5 @@
 import { findThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
-import { findMatchRect } from "~/components/chat/threadFindHighlights";
+import { findMatchRect, splitMathRange } from "~/components/chat/threadFindHighlights";
 import { collectFindRuns, type FindRun, findRunRange } from "~/components/chat/threadFindRuns";
 
 export const ROW_SELECTOR = "[data-markdown-find-row]";
@@ -21,8 +21,10 @@ export interface RowMatches {
   readonly lengths: Int32Array;
   /** The index of each run's first match, then the row's match count. */
   readonly runStarts: Int32Array;
-  /** The registered ranges of the row's matches; none when there are too many. */
+  /** The registered text ranges of the row's matches; none when there are too many. */
   readonly painted: readonly Range[];
+  /** Typeset formula elements touched by the row's painted matches. */
+  readonly paintedMath: ReadonlySet<HTMLElement>;
 }
 
 export function matchRange(
@@ -43,7 +45,7 @@ export function matchRange(
 }
 
 export function indexRowMatches(row: Element, query: string): RowMatches {
-  const runs = collectFindRuns(row, true);
+  const runs = collectFindRuns(row, true, true);
   const foundLengths = runs.map((): number[] => []);
   const found = runs.map((run, index) =>
     findThreadSearchOccurrences(run.text, query, foundLengths[index]),
@@ -59,13 +61,17 @@ export function indexRowMatches(row: Element, query: string): RowMatches {
     lengths.set(foundLengths[index]!, runStarts[index]!);
   }
   const painted: Range[] = [];
+  const paintedMath = new Set<HTMLElement>();
   if (offsets.length <= MAX_PAINTED_PER_ROW) {
     for (let index = 0; index < offsets.length; index++) {
       const range = matchRange({ runs, offsets, lengths, runStarts }, index);
-      if (range) painted.push(range);
+      if (!range) continue;
+      const parts = splitMathRange(range);
+      painted.push(...parts.text);
+      for (const element of parts.math) paintedMath.add(element);
     }
   }
-  return { runs, offsets, lengths, runStarts, painted };
+  return { runs, offsets, lengths, runStarts, painted, paintedMath };
 }
 
 /** The first match whose bottom is below `top`, or the match count when there is none. */
@@ -108,7 +114,10 @@ export function fileFindHighlights(doc: Document) {
 /** Scrolls every scroller around a match, such as the list and a wide code block, to show it. */
 export function scrollRangeIntoView(range: Range, surface: HTMLElement) {
   for (
-    let element = range.startContainer.parentElement;
+    let element =
+      range.startContainer instanceof Element
+        ? range.startContainer
+        : range.startContainer.parentElement;
     element && element !== surface;
     element = element.parentElement
   ) {

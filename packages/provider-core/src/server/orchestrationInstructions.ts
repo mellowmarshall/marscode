@@ -45,7 +45,7 @@ Ordinary coding tasks need no T3 tools.
 - Given a thread id, \`t3_thread_read\` it before you answer about it (pass \`query\` for targeted lookups before paging). To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it. To settle a thread, this one too: \`t3_thread_organize\`.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools. Continuing this thread there: \`t3_thread_handoff\`, not a delegate.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
-- In replies, mention a thread by its \`link\`, verbatim, never a title or bare id.
+- Link threads with \`[title](link)\` for bare URIs. Copy formatted links verbatim.
 - Secrets, sudo and owner approvals use T3's modals: never ask in chat or give the user a terminal command.
   - User-only login, token, PIN, pairing code or sudo password: \`request_secret\`. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\` yourself; stdin holds the password, give other input as a file argument.
   - "Request owner approval" refusal: re-run the exact command yourself as \`HOST_GUARD_OVERRIDE="<why, in words>" <command>\` (multi-step ops/undeclared deploys: \`marscode-guard task-grant\`; or batch once with \`HOST_GUARD_OVERRIDE_PLAN=<plan.json>\` or \`marscode-guard override --plan\`). Only for owner decisions, not failures you can fix. Denied or no modal: stop, say override needed.

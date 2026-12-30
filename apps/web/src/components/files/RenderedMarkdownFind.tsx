@@ -13,9 +13,10 @@ import {
 
 import { MarkdownFindContext } from "~/components/chat/markdownFindContext";
 import { formatThreadFindCount } from "~/components/chat/threadFind";
-import { revealFolded } from "~/components/chat/threadFindHighlights";
+import { revealFolded, splitMathRange } from "~/components/chat/threadFindHighlights";
 import { Button } from "~/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
+import { findBarStepFromKey } from "~/keybindings";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { cn } from "~/lib/utils";
@@ -102,18 +103,28 @@ export function RenderedMarkdownFind(props: {
       readonly row: HTMLElement;
       readonly index: number;
       readonly range: Range;
+      readonly text: readonly Range[];
+      readonly math: readonly HTMLElement[];
     } | null = null;
     let requestedRow: number | null = null;
     let frame: number | null = null;
     const rowIndex = (row: HTMLElement) => Number(row.dataset.markdownFindRow);
     const clearActive = () => {
-      if (active) highlights?.active.delete(active.range);
+      if (!active) return;
+      for (const part of active.text) highlights?.active.delete(part);
+      const rowMath = rows.get(active.row)?.paintedMath;
+      for (const element of active.math) {
+        if (rowMath?.has(element)) element.dataset.fileFindMatch = "match";
+        else delete element.dataset.fileFindMatch;
+      }
       active = null;
     };
     const drop = (row: HTMLElement) => {
-      for (const range of rows.get(row)?.painted ?? []) highlights?.all.delete(range);
-      if (active?.row === row) clearActive();
+      const existing = rows.get(row);
+      for (const range of existing?.painted ?? []) highlights?.all.delete(range);
+      for (const element of existing?.paintedMath ?? []) delete element.dataset.fileFindMatch;
       rows.delete(row);
+      if (active?.row === row) clearActive();
     };
     const sync = () => {
       const { active: match, complete, showRow } = latest();
@@ -127,8 +138,10 @@ export function RenderedMarkdownFind(props: {
         clearActive();
         const range = matchRange(matches, index);
         if (range) {
-          active = { row, index, range };
-          highlights?.active.add(range);
+          const parts = splitMathRange(range);
+          active = { row, index, range, text: parts.text, math: parts.math };
+          for (const part of parts.text) highlights?.active.add(part);
+          for (const element of parts.math) element.dataset.fileFindMatch = "active";
         }
       }
       if (!match) {
@@ -179,6 +192,7 @@ export function RenderedMarkdownFind(props: {
         if (!matches) {
           rows.set(row, (matches = indexRowMatches(row, query)));
           for (const range of matches.painted) highlights?.all.add(range);
+          for (const element of matches.paintedMath) element.dataset.fileFindMatch = "match";
         }
         const count = matches.offsets.length;
         const index = rowIndex(row);
@@ -216,7 +230,7 @@ export function RenderedMarkdownFind(props: {
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["hidden", "data-wrap"],
+      attributeFilter: ["hidden", "data-wrap", "data-thread-find-math"],
     });
     controller.current = { sync, firstInView };
     repaint();
@@ -224,6 +238,7 @@ export function RenderedMarkdownFind(props: {
       observer.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
       for (const row of rows.keys()) drop(row);
+      clearActive();
       controller.current = null;
     };
   }, [
@@ -377,11 +392,23 @@ export function RenderedMarkdownFind(props: {
   const cannotStep = counting || total === 0;
   const label = gt`Find in file`;
 
+  const handleFindBarKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const direction = findBarStepFromKey(event.nativeEvent, inputRef.current);
+    if (direction === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!cannotStep) step(direction);
+  };
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" onKeyDown={handleKeyDown}>
       {open ? (
         // In the layout, not over it: a narrow panel's bar would cover matches in the first lines.
-        <div ref={findBarRef} className="flex shrink-0 justify-end px-3 pt-2">
+        <div
+          ref={findBarRef}
+          className="flex shrink-0 justify-end px-3 pt-2"
+          onKeyDown={handleFindBarKeyDown}
+        >
           <InputGroup
             variant="popover"
             size="lg"
@@ -405,18 +432,6 @@ export function RenderedMarkdownFind(props: {
                 pendingReveal.current = next.trim().length > 0;
                 setFind((current) => ({ ...current, query: next }));
                 setSearch(EMPTY_FIND_SEARCH);
-              }}
-              onKeyDown={(event) => {
-                if (
-                  event.key !== "Enter" ||
-                  event.nativeEvent.isComposing ||
-                  event.keyCode === 229
-                ) {
-                  return;
-                }
-                event.preventDefault();
-                event.stopPropagation();
-                if (!cannotStep) step(event.shiftKey ? -1 : 1);
               }}
             />
             <InputGroupAddon align="inline-end" inset="pill">

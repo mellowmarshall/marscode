@@ -1,27 +1,44 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { newerRelease, releasesFromFeed } from "./environmentUpdate.logic.ts";
+import { findEnvironmentFeedUpdate } from "./environmentUpdate.logic.ts";
 
-describe("releasesFromFeed", () => {
-  it("reads release tags from GitHub's Atom feed in order", () => {
-    const feed = [
-      "<entry><id>tag:github.com,2008:Repository/123/v0.0.30-nightly.20261126.1</id></entry>",
-      "<entry><id>tag:github.com,2008:Repository/123/v0.0.29</id></entry>",
-    ].join("");
-    expect(releasesFromFeed(feed)).toEqual([
-      { tag_name: "v0.0.30-nightly.20261126.1" },
-      { tag_name: "v0.0.29" },
-    ]);
+describe("findEnvironmentFeedUpdate", () => {
+  const server = (serverVersion: string, releaseFeedLookup = true) => ({
+    serverVersion,
+    capabilities: releaseFeedLookup ? { releaseFeedLookup } : {},
   });
-});
 
-describe("newerRelease", () => {
-  it.each([
-    ["offers a newer release on the same channel", "0.0.28", [{ tag_name: "v0.0.29" }], "0.0.29"],
-    ["is null when already on the newest release", "0.0.29", [{ tag_name: "v0.0.29" }], null],
-    ["skips other channels", "0.0.28", [{ tag_name: "v0.0.30-nightly.20261126.1" }], undefined],
-    ["skips drafts", "0.0.28", [{ tag_name: "v0.0.29", draft: true }], undefined],
-  ])("%s", (_name, current, releases, expected) => {
-    expect(newerRelease(current, releases)).toBe(expected);
+  it("asks the server for the newest release on its track", async () => {
+    const specs: Array<string> = [];
+    const readFeedRelease = async (spec: "latest" | "nightly") => {
+      specs.push(spec);
+      return spec === "nightly" ? { version: "1.0.0-nightly.20260924.2" } : { version: "1.0.0" };
+    };
+    expect(
+      await findEnvironmentFeedUpdate(server("1.0.0-nightly.20260923.1"), readFeedRelease),
+    ).toEqual({ _tag: "Found", version: "1.0.0-nightly.20260924.2" });
+    expect(
+      await findEnvironmentFeedUpdate(server("1.0.0-nightly.20260924.2"), readFeedRelease),
+    ).toEqual({ _tag: "Found", version: null });
+    expect(await findEnvironmentFeedUpdate(server("0.9.0"), readFeedRelease)).toEqual({
+      _tag: "Found",
+      version: "1.0.0",
+    });
+    expect(specs).toEqual(["nightly", "nightly", "latest"]);
+  });
+
+  it("fails closed when the feed has no release or the server lacks feed lookup", async () => {
+    const readFeedRelease = vi.fn(async () => null);
+    expect(await findEnvironmentFeedUpdate(server("1.0.0"), readFeedRelease)).toEqual({
+      _tag: "ReleaseNotFound",
+      channel: "stable",
+    });
+    expect(
+      await findEnvironmentFeedUpdate(server("1.0.0-preview.20260923.1"), readFeedRelease),
+    ).toEqual({ _tag: "ReleaseNotFound", channel: "preview" });
+    expect(
+      await findEnvironmentFeedUpdate(server("1.0.0-nightly.20260923.1", false), readFeedRelease),
+    ).toEqual({ _tag: "UnsupportedFeedLookup" });
+    expect(readFeedRelease).toHaveBeenCalledTimes(1);
   });
 });

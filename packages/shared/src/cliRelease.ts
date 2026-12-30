@@ -4,7 +4,6 @@ import * as Schema from "effect/Schema";
 import { compareSemverVersions } from "./semver.ts";
 
 const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
-export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
 
@@ -88,6 +87,12 @@ export const CLI_RELEASE_CHANNELS: ReadonlyArray<CliReleaseChannel> = [
 export function cliReleaseChannelOf(version: string): CliReleaseChannel {
   const channel = /^[^-+]+-(nightly|preview)\.\d{8}\.\d+$/.exec(version)?.[1];
   return channel === "nightly" || channel === "preview" ? channel : "stable";
+}
+
+/** A version for a short line: "0.1.19 nightly" rather than its date and build number. */
+export function shortReleaseVersion(version: string): string {
+  const channel = cliReleaseChannelOf(version);
+  return channel === "stable" ? version : `${version.slice(0, version.indexOf("-"))} ${channel}`;
 }
 
 /** Whether updating between these versions crosses Stable and Nightly. Preview builds cross nothing.

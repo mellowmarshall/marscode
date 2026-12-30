@@ -156,6 +156,7 @@ export function ServerApprovalCoordinator() {
         ensureSheetHost(),
         mNow(msg("Server approval")),
         "",
+        true,
         () => {},
         () => {
           if (activeSessionRef.current !== session) return;

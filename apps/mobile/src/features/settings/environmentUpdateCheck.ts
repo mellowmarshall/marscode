@@ -90,6 +90,30 @@ export const readConnectedFeedRelease =
       ),
     );
 
+export const findConnectedEnvironmentUpdate = (
+  environmentId: EnvironmentId,
+  server: {
+    readonly serverVersion: string;
+    readonly capabilities: Pick<ExecutionEnvironmentCapabilities, "releaseFeedLookup">;
+  },
+) =>
+  Effect.runPromise(
+    Effect.tryPromise({
+      try: () => findEnvironmentUpdate(server, readConnectedFeedRelease(environmentId)),
+      catch: asError,
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: "20 seconds",
+        orElse: () =>
+          Effect.fail(
+            new EnvironmentUpdateCheckError({
+              ...translatableMessage(msg("Checking for updates timed out. Try again.")),
+            }),
+          ),
+      }),
+    ),
+  );
+
 export function releaseCheckValue(
   result: AsyncResult.AsyncResult<EnvironmentReleaseCheck, Error>,
 ): EnvironmentReleaseCheck | null {

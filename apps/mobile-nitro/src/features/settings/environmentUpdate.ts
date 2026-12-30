@@ -1,69 +1,113 @@
-import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
+import { MarkedText, messageFromError, translatableMessage } from "@t3tools/client-runtime/errors";
 import {
-  CLI_RELEASES_PAGE_URL,
-  cliReleaseChannelOf,
-  cliReleaseIndexPageUrl,
-} from "@t3tools/shared/cliRelease";
+  createRuntimeCommand,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type { ServerNpmReleaseInput } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
 
 import { connectionAtomRuntime } from "../../connection/runtime.ts";
-import { m } from "../../i18n/messages.ts";
-import { newerRelease, Release, releasesFromFeed } from "./environmentUpdate.logic.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
+import { checkOutdatedServerRelease, serverEnvironment } from "../../state/server.ts";
+import { findEnvironmentFeedUpdate } from "./environmentUpdate.logic.ts";
 
-export class ReleaseNotFoundError extends Schema.TaggedError<ReleaseNotFoundError>()(
-  "ReleaseNotFoundError",
-  { channel: Schema.String },
-) {
-  override get message() {
-    return m(msg`No ${{ channel: this.channel }} release was found.`);
-  }
+class EnvironmentUpdateCheckError extends Schema.TaggedError<EnvironmentUpdateCheckError>()(
+  "EnvironmentUpdateCheckError",
+  {
+    message: Schema.String,
+    i18nMessage: Schema.optionalKey(MarkedText),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
+const asError = (cause: unknown) =>
+  new EnvironmentUpdateCheckError({
+    ...(cause instanceof Error
+      ? messageFromError(cause)
+      : translatableMessage(msg("Could not check for updates."))),
+    cause,
+  });
+
+export interface EnvironmentUpdateCheckInput {
+  readonly environmentId: EnvironmentId;
+  readonly server: {
+    readonly serverVersion: string;
+    readonly capabilities: Pick<ExecutionEnvironmentCapabilities, "releaseFeedLookup">;
+  };
+  readonly outdated: boolean;
 }
 
-const get = (url: string, accept: string) =>
-  HttpClient.get(url, { headers: { Accept: accept } }).pipe(
-    Effect.flatMap(HttpClientResponse.filterStatusOk),
-  );
-
-/**
- * The RN app's release lookup: public release pages first, which avoid the anonymous API quota
- * shared by devices on one network, then the API index when the feed holds no release on the channel.
- */
-const findEnvironmentUpdate = Effect.fn("NitroSettings.findEnvironmentUpdate")(function* (
-  currentVersion: string,
-) {
-  const stable = cliReleaseChannelOf(currentVersion) === "stable";
-  const first = stable
-    ? [
-        yield* get(`${CLI_RELEASES_PAGE_URL}/latest`, "application/json").pipe(
-          Effect.flatMap(HttpClientResponse.schemaBodyJson(Release)),
-        ),
-      ]
-    : releasesFromFeed(
-        yield* get(`${CLI_RELEASES_PAGE_URL}.atom`, "application/atom+xml").pipe(
-          Effect.flatMap((response) => response.text),
-        ),
-      );
-  let result = newerRelease(currentVersion, first);
-  for (let page = 1; result === undefined; page++) {
-    const releases = yield* get(cliReleaseIndexPageUrl(page), "application/vnd.github+json").pipe(
-      Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(Release))),
+const readConnectedFeedRelease =
+  (environmentId: EnvironmentId) => (spec: ServerNpmReleaseInput["spec"]) =>
+    Effect.runPromise(
+      AtomRegistry.getResult(
+        appAtomRegistry,
+        serverEnvironment.npmRelease({ environmentId, input: { spec } }),
+        { suspendOnWaiting: true },
+      ),
     );
-    result = newerRelease(currentVersion, releases);
-    if (releases.length < 100) break;
+
+const readOutdatedFeedRelease =
+  (environmentId: EnvironmentId) => async (spec: ServerNpmReleaseInput["spec"]) => {
+    const release = await runAtomCommand(
+      appAtomRegistry,
+      checkOutdatedServerRelease,
+      { environmentId, input: { spec } },
+      { reportFailure: false },
+    );
+    if (release._tag === "Success") return release.value;
+    throw squashAtomCommandFailure(release);
+  };
+
+const findEnvironmentUpdate = Effect.fn("NitroSettings.findEnvironmentUpdate")(function* (
+  input: EnvironmentUpdateCheckInput,
+) {
+  const readFeedRelease = input.outdated
+    ? readOutdatedFeedRelease(input.environmentId)
+    : readConnectedFeedRelease(input.environmentId);
+  const result = yield* Effect.tryPromise({
+    try: () => findEnvironmentFeedUpdate(input.server, readFeedRelease),
+    catch: asError,
+  });
+  switch (result._tag) {
+    case "Found":
+      return result.version;
+    case "UnsupportedFeedLookup":
+      return yield* new EnvironmentUpdateCheckError({
+        ...translatableMessage(
+          msg("This server cannot check its update feed. Update T3 Code on that machine."),
+        ),
+      });
+    case "ReleaseNotFound":
+      return yield* new EnvironmentUpdateCheckError({
+        ...translatableMessage(msg`No ${{ channel: result.channel }} release was found.`),
+      });
   }
-  if (result === undefined) {
-    return yield* new ReleaseNotFoundError({ channel: cliReleaseChannelOf(currentVersion) });
-  }
-  return result;
 });
 
 export const checkEnvironmentUpdate = createRuntimeCommand(connectionAtomRuntime, {
   label: "nitro:settings:check-environment-update",
-  concurrency: { mode: "singleFlight", key: (version: string) => version },
-  execute: (currentVersion: string) =>
-    findEnvironmentUpdate(currentVersion).pipe(Effect.timeout("20 seconds")),
+  concurrency: {
+    mode: "singleFlight",
+    key: ({ environmentId, server, outdated }: EnvironmentUpdateCheckInput) =>
+      `${environmentId}:${server.serverVersion}:${outdated ? "outdated" : "connected"}`,
+  },
+  execute: (input: EnvironmentUpdateCheckInput) =>
+    findEnvironmentUpdate(input).pipe(
+      Effect.timeoutOrElse({
+        duration: "20 seconds",
+        orElse: () =>
+          Effect.fail(
+            new EnvironmentUpdateCheckError({
+              ...translatableMessage(msg("Checking for updates timed out. Try again.")),
+            }),
+          ),
+      }),
+    ),
 });

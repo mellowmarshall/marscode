@@ -64,6 +64,12 @@ const extraSources = [
     filePath: "../../native/apple-speech/AppleSpeechEngine.swift",
     reasons: ["appleSpeech"],
   },
+  // Read by withAndroidBaselineProfile at prebuild, so Expo doesn't see it as a plugin source.
+  {
+    type: "file",
+    filePath: "plugins/android-baseline-prof.txt",
+    reasons: ["androidBaselineProfile"],
+  },
 ];
 
 const codeSigningCertPath = repoEnv.T3CODE_MOBILE_CODE_SIGNING_CERTIFICATE?.trim();
