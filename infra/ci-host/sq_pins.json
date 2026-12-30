@@ -693,6 +693,66 @@
         "tools": ["versitygw"]
       },
       "major": true
+    },
+    {
+      "name": "syft",
+      "file": "infra/ci-host/ci-hosts.json",
+      "lines": ["syft"],
+      "datasource": "github-releases",
+      "depName": "anchore/syft",
+      "extractVersion": "^v(?<version>.+)$",
+      "match": "\"syft\": \\{[^\\n]*?\"install\": \"v=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+);",
+      "assets": {
+        "linux-x64": "https://github.com/anchore/syft/releases/download/v{v}/syft_{v}_linux_amd64.tar.gz",
+        "linux-arm64": "https://github.com/anchore/syft/releases/download/v{v}/syft_{v}_linux_arm64.tar.gz",
+        "darwin-arm64": "https://github.com/anchore/syft/releases/download/v{v}/syft_{v}_darwin_arm64.tar.gz"
+      },
+      "sums": {
+        "kind": "list",
+        "url": "https://github.com/anchore/syft/releases/download/v{v}/syft_{v}_checksums.txt"
+      },
+      "writer": {
+        "kind": "case",
+        "labels": {
+          "linux-x64": "'Linux x86_64')",
+          "linux-arm64": "'Linux aarch64')",
+          "darwin-arm64": "'Darwin arm64')"
+        }
+      },
+      "floor": {
+        "tools": ["syft"]
+      },
+      "major": true
+    },
+    {
+      "name": "grype",
+      "file": "infra/ci-host/ci-hosts.json",
+      "lines": ["grype"],
+      "datasource": "github-releases",
+      "depName": "anchore/grype",
+      "extractVersion": "^v(?<version>.+)$",
+      "match": "\"grype\": \\{[^\\n]*?\"install\": \"v=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+);",
+      "assets": {
+        "linux-x64": "https://github.com/anchore/grype/releases/download/v{v}/grype_{v}_linux_amd64.tar.gz",
+        "linux-arm64": "https://github.com/anchore/grype/releases/download/v{v}/grype_{v}_linux_arm64.tar.gz",
+        "darwin-arm64": "https://github.com/anchore/grype/releases/download/v{v}/grype_{v}_darwin_arm64.tar.gz"
+      },
+      "sums": {
+        "kind": "list",
+        "url": "https://github.com/anchore/grype/releases/download/v{v}/grype_{v}_checksums.txt"
+      },
+      "writer": {
+        "kind": "case",
+        "labels": {
+          "linux-x64": "'Linux x86_64')",
+          "linux-arm64": "'Linux aarch64')",
+          "darwin-arm64": "'Darwin arm64')"
+        }
+      },
+      "floor": {
+        "tools": ["grype"]
+      },
+      "major": true
     }
   ],
   "unmanaged": [
@@ -757,6 +817,8 @@
     "fly": "flyctl's release publishes checksums and no signature",
     "vp": "the release publishes vp-checksums.txt and no GPG signature of it",
     "versitygw": "the release publishes checksums.txt and no signature of it",
-    "go": "dl.google.com/go publishes per-archive .sha256 sidecars and no GPG signature"
+    "go": "dl.google.com/go publishes per-archive .sha256 sidecars and no GPG signature",
+    "syft": "anchore publishes checksums.txt and cosign/sigstore attestations, no GPG signature",
+    "grype": "anchore publishes checksums.txt and cosign/sigstore attestations, no GPG signature"
   }
 }
