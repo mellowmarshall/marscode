@@ -57,6 +57,86 @@ function pathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+interface ProtectedCiToolRoot {
+  readonly name: string;
+  readonly target: string;
+}
+
+function isBroadProtectedTarget(target: string, ciRoot: string, canonicalHome: string): boolean {
+  if (target === "/" || pathsOverlap(ciRoot, target)) return true;
+  const broadRoots = [
+    canonicalHome,
+    NodePath.join(canonicalHome, "Dev"),
+    "/data",
+    "/data/Dev",
+    "/tmp",
+    "/var/tmp",
+    "/usr",
+    "/usr/bin",
+    "/usr/local",
+    "/usr/local/bin",
+    "/bin",
+    "/opt",
+  ].map((p) => resolveCanonicalPath(p, canonicalHome));
+  return broadRoots.includes(target);
+}
+
+function collectProtectedCiToolRoots(canonicalHome: string): {
+  readonly ciRoot: string;
+  readonly linkedTargets: ReadonlyArray<ProtectedCiToolRoot>;
+} {
+  const ciRoot = resolveCanonicalPath(
+    NodePath.join(canonicalHome, ".local", "share", "ship-queue-ci"),
+    canonicalHome,
+  );
+  const linkedTargets: ProtectedCiToolRoot[] = [];
+  const seen = new Set<string>();
+  for (const scanDir of [ciRoot, NodePath.join(ciRoot, "bin")]) {
+    let entries: ReadonlyArray<NodeFS.Dirent>;
+    try {
+      entries = NodeFS.readdirSync(scanDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isSymbolicLink()) continue;
+      const linkPath = NodePath.join(scanDir, entry.name);
+      let target: string;
+      try {
+        const rawTarget = NodeFS.readlinkSync(linkPath);
+        const resolved = NodePath.isAbsolute(rawTarget)
+          ? rawTarget
+          : NodePath.resolve(scanDir, rawTarget);
+        target = resolveCanonicalPath(resolved, canonicalHome);
+      } catch {
+        continue;
+      }
+      if (seen.has(target) || isBroadProtectedTarget(target, ciRoot, canonicalHome)) continue;
+      seen.add(target);
+      linkedTargets.push({ name: entry.name, target });
+    }
+  }
+  return { ciRoot, linkedTargets };
+}
+
+function ciToolRuntimeRefusal(
+  canonicalPath: string,
+  protectedCi: {
+    readonly ciRoot: string;
+    readonly linkedTargets: ReadonlyArray<ProtectedCiToolRoot>;
+  },
+): string | null {
+  if (pathsOverlap(canonicalPath, protectedCi.ciRoot)) {
+    return `Refusing cleanup rule overlapping installed CI tool runtime directory ${protectedCi.ciRoot}: ${canonicalPath}`;
+  }
+  for (const { name, target } of protectedCi.linkedTargets) {
+    if (pathsOverlap(canonicalPath, target)) {
+      return `Refusing cleanup rule overlapping installed CI tool runtime ${name} (${target}): ${canonicalPath}`;
+    }
+  }
+  return null;
+}
+
 function isRelativeSubpath(root: string, candidate: string, minDepth: number): boolean {
   const rel = NodePath.relative(root, candidate);
   if (!rel || rel.startsWith("..") || NodePath.isAbsolute(rel)) return false;
@@ -107,7 +187,10 @@ async function checkAllowedReaperPath(
   canonicalPath: string,
   canonicalHome: string,
   tracksFiles: GitTracksFiles,
+  protectedCi = collectProtectedCiToolRoots(canonicalHome),
 ): Promise<string | null> {
+  const ciToolRefusal = ciToolRuntimeRefusal(canonicalPath, protectedCi);
+  if (ciToolRefusal) return ciToolRefusal;
   const allowedHomeCache =
     isRelativeSubpath(canonicalHome, canonicalPath, 1) &&
     isAllowedHomeCache(canonicalPath, canonicalHome);
@@ -185,6 +268,7 @@ export async function validateReaperPolicyRules(
   | { readonly ok: false; readonly error: string }
 > {
   const canonicalHome = resolveCanonicalPath(homeDir, homeDir);
+  const protectedCi = collectProtectedCiToolRoots(canonicalHome);
   const dataRoot = resolveCanonicalPath("/data", canonicalHome);
   const canonicalProtected = protectedHistoryRoots.map((root) => ({
     raw: root,
@@ -215,7 +299,7 @@ export async function validateReaperPolicyRules(
     }
     const canonical = resolveCanonicalPath(trimmed, homeDir);
     const disallowedReason =
-      (await checkAllowedReaperPath(canonical, canonicalHome, tracksFiles)) ??
+      (await checkAllowedReaperPath(canonical, canonicalHome, tracksFiles, protectedCi)) ??
       (options.agentProposal ? dataProposalRefusal(canonical, { canonicalHome, dataRoot }) : null);
     if (disallowedReason) {
       return { ok: false, error: disallowedReason };

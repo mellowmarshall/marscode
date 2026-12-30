@@ -290,3 +290,72 @@ it("skips a saved rule at sweep time once its parent has become a repo", async (
   expect(NodeFS.existsSync(old)).toBe(true);
   expect(logs.at(-1)).toContain("Skipped approved rule");
 });
+
+it("refuses and skips cleanup rules overlapping ~/.local/share/ship-queue-ci or its symlinked tool runtimes", async () => {
+  const ciHome = NodePath.join(root, "ci-home");
+  const ciDir = NodePath.join(ciHome, ".local", "share", "ship-queue-ci");
+  const ciBinDir = NodePath.join(ciDir, "bin");
+  const runtimeDir = NodePath.join(ciHome, "Dev", "devtools", "renovate-pilot-runtime");
+  const runtimeNodeModules = NodePath.join(runtimeDir, "node_modules");
+  const runtimePkg = NodePath.join(runtimeNodeModules, "renovate");
+  const ktlintDir = NodePath.join(ciHome, "Dev", "ship-queue-ci", "ktlint-1.8.0");
+  const ktlintBin = NodePath.join(ktlintDir, "ktlint");
+  const unrelatedNodeModules = NodePath.join(ciHome, "Dev", "other", "node_modules");
+  NodeFS.mkdirSync(ciBinDir, { recursive: true });
+  NodeFS.mkdirSync(runtimePkg, { recursive: true });
+  NodeFS.mkdirSync(ktlintDir, { recursive: true });
+  NodeFS.writeFileSync(ktlintBin, "#!/bin/sh\n");
+  NodeFS.mkdirSync(unrelatedNodeModules, { recursive: true });
+  NodeFS.symlinkSync(runtimeDir, NodePath.join(ciDir, "renovate"));
+  NodeFS.symlinkSync(ktlintBin, NodePath.join(ciBinDir, "ktlint"));
+  // Broad/misconfigured symlinks must not over-block unrelated cleanup rules.
+  NodeFS.symlinkSync(ciHome, NodePath.join(ciDir, "bad-home"));
+  NodeFS.symlinkSync("..", NodePath.join(ciDir, "bad-parent"));
+  NodeFS.symlinkSync(NodePath.join(ciHome, "Dev"), NodePath.join(ciDir, "bad-dev"));
+  NodeFS.symlinkSync("/data/Dev", NodePath.join(ciDir, "bad-data-dev"));
+  NodeFS.symlinkSync("/", NodePath.join(ciDir, "bad-root"));
+
+  const pkgFile = NodePath.join(runtimePkg, "index.js");
+  NodeFS.writeFileSync(pkgFile, "module.exports = {};\n");
+  const nowMs = 1_767_225_600_000;
+  const longAgo = (nowMs - 90 * 86_400_000) / 1000;
+  NodeFS.utimesSync(pkgFile, longAgo, longAgo);
+  NodeFS.utimesSync(runtimePkg, longAgo, longAgo);
+
+  const checkCi = async (path: string, agentProposal = true) => {
+    const res = await validateReaperPolicyRules(
+      [{ path, maxAgeDays: 14, keepLatest: 0, enabled: true }],
+      [],
+      ciHome,
+      tracksFiles,
+      { agentProposal },
+    );
+    return res.ok ? null : res.error;
+  };
+
+  expect(await checkCi(NodePath.join(ciDir, "node-cache"))).toContain(
+    "installed CI tool runtime directory",
+  );
+  expect(await checkCi(runtimeNodeModules, true)).toContain("installed CI tool runtime renovate");
+  expect(await checkCi(runtimeNodeModules, false)).toContain("installed CI tool runtime renovate");
+  expect(await checkCi(ktlintDir, false)).toContain("installed CI tool runtime ktlint");
+  expect(await checkCi(unrelatedNodeModules, true)).toBeNull();
+
+  const logs: string[] = [];
+  const sweep = await sweepApprovedPolicy(
+    [{ path: runtimeNodeModules, maxAgeDays: 14, keepLatest: 0, enabled: true }],
+    {
+      uid: process.getuid?.() ?? -1,
+      nowMs,
+      guard: new PathGuard([]),
+      dryRun: false,
+      log: (line: string) => void logs.push(line),
+      homeDir: ciHome,
+      historyRoots: [],
+    },
+    tracksFiles,
+  );
+  expect(sweep.removed).toBe(0);
+  expect(NodeFS.existsSync(pkgFile)).toBe(true);
+  expect(logs.at(-1)).toContain("Skipped approved rule");
+});
