@@ -88,14 +88,14 @@ it("keeps the search query and results after opening a result", async () => {
 
 it("finds threads by the project group's name their rows show", async () => {
   const repositoryIdentity = {
-    canonicalKey: "github.com/acme/render",
+    canonicalKey: "github.com/acme/render-repo",
     locator: {
       source: "git-remote" as const,
       remoteName: "origin",
-      remoteUrl: "https://github.com/acme/render.git",
+      remoteUrl: "https://github.com/acme/render-repo.git",
     },
-    name: "render",
-    displayName: "acme/render",
+    name: "render-repo",
+    displayName: "acme/render-repo",
   };
   // A group takes the repository's name only once it holds a second copy.
   const { app, search, results } = await openSearchApp([], {
@@ -105,7 +105,7 @@ it("finds threads by the project group's name their rows show", async () => {
     ],
   });
   await using _app = app;
-  await userEvent.fill(search, "acme");
+  await userEvent.fill(search, "render-repo");
   await expect.element(results.getByRole("option")).toHaveLength(2);
 });
 
