@@ -57,6 +57,40 @@ function pathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+function ciToolRuntimeRefusal(canonicalPath: string, canonicalHome: string): string | null {
+  const ciRoot = resolveCanonicalPath(
+    NodePath.join(canonicalHome, ".local", "share", "ship-queue-ci"),
+    canonicalHome,
+  );
+  if (pathsOverlap(canonicalPath, ciRoot)) {
+    return `Refusing cleanup rule overlapping installed CI tool runtime directory ${ciRoot}: ${canonicalPath}`;
+  }
+  let entries: ReadonlyArray<NodeFS.Dirent>;
+  try {
+    entries = NodeFS.readdirSync(ciRoot, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) continue;
+    const linkPath = NodePath.join(ciRoot, entry.name);
+    let target: string;
+    try {
+      const rawTarget = NodeFS.readlinkSync(linkPath);
+      const resolved = NodePath.isAbsolute(rawTarget)
+        ? rawTarget
+        : NodePath.resolve(ciRoot, rawTarget);
+      target = resolveCanonicalPath(resolved, canonicalHome);
+    } catch {
+      continue;
+    }
+    if (pathsOverlap(canonicalPath, target)) {
+      return `Refusing cleanup rule overlapping installed CI tool runtime ${entry.name} (${target}): ${canonicalPath}`;
+    }
+  }
+  return null;
+}
+
 function isRelativeSubpath(root: string, candidate: string, minDepth: number): boolean {
   const rel = NodePath.relative(root, candidate);
   if (!rel || rel.startsWith("..") || NodePath.isAbsolute(rel)) return false;
@@ -108,6 +142,8 @@ async function checkAllowedReaperPath(
   canonicalHome: string,
   tracksFiles: GitTracksFiles,
 ): Promise<string | null> {
+  const ciToolRefusal = ciToolRuntimeRefusal(canonicalPath, canonicalHome);
+  if (ciToolRefusal) return ciToolRefusal;
   const allowedHomeCache =
     isRelativeSubpath(canonicalHome, canonicalPath, 1) &&
     isAllowedHomeCache(canonicalPath, canonicalHome);

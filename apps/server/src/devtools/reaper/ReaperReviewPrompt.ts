@@ -166,7 +166,7 @@ export function buildStorageCleanupReviewPrompt(input: {
     "   - **Ownership**: which tool or project writes it (a cache dir name, a lockfile, a `target/` next to `Cargo.toml`). Unknown owner means `check`.",
     "   - **Age**: when entries were last written (`find <dir> -maxdepth 1 -mtime +N`). Recent writes mean something still uses it.",
     "   - **Regenerability**: build caches, package caches, temp files, and leftovers of merged worktrees come back by themselves. Data, models you trained, and anything without a source do not.",
-    "   - **Protection**: never propose a repo or worktree root (a directory with `.git`), version-control history, T3 Code or agent history, a live database, credentials, backups, or the user's own documents and data.",
+    "   - **Protection**: never propose a repo or worktree root (a directory with `.git`), version-control history, T3 Code or agent history, installed CLI/CI tool runtimes (`~/.local/share/ship-queue-ci` and anything linked from it, e.g. Renovate/Node/Go/UV/Chrome runtimes), a live database, credentials, backups, or the user's own documents and data.",
     "   - **Inside a checkout or under `/data`**: target build output (`target`, `cargo-target`, `*-target`, `target-*`, scoped subpaths like `cargo-target/debug`, `node_modules`, `dist`, `build`, `.next`, `.turbo`, `.cache`, `.lake`, `out`, `coverage`, `__pycache__`, `.venv`), tmp/cache directories (`cache/*`, `caches/*`, `*-cache`, `*_cache`, `/data/cache`), or tool cache dirs under `$HOME/.local/share/<tool>/.../*cache*`.",
     "3. Classify every notable consumer into exactly one bucket:",
     "   - **`garbage`**: dead caches, stale temp or build output, leftovers of merged worktrees.",
