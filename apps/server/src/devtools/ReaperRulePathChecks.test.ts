@@ -294,14 +294,26 @@ it("skips a saved rule at sweep time once its parent has become a repo", async (
 it("refuses and skips cleanup rules overlapping ~/.local/share/ship-queue-ci or its symlinked tool runtimes", async () => {
   const ciHome = NodePath.join(root, "ci-home");
   const ciDir = NodePath.join(ciHome, ".local", "share", "ship-queue-ci");
+  const ciBinDir = NodePath.join(ciDir, "bin");
   const runtimeDir = NodePath.join(ciHome, "Dev", "devtools", "renovate-pilot-runtime");
   const runtimeNodeModules = NodePath.join(runtimeDir, "node_modules");
   const runtimePkg = NodePath.join(runtimeNodeModules, "renovate");
+  const ktlintDir = NodePath.join(ciHome, "Dev", "ship-queue-ci", "ktlint-1.8.0");
+  const ktlintBin = NodePath.join(ktlintDir, "ktlint");
   const unrelatedNodeModules = NodePath.join(ciHome, "Dev", "other", "node_modules");
-  NodeFS.mkdirSync(ciDir, { recursive: true });
+  NodeFS.mkdirSync(ciBinDir, { recursive: true });
   NodeFS.mkdirSync(runtimePkg, { recursive: true });
+  NodeFS.mkdirSync(ktlintDir, { recursive: true });
+  NodeFS.writeFileSync(ktlintBin, "#!/bin/sh\n");
   NodeFS.mkdirSync(unrelatedNodeModules, { recursive: true });
   NodeFS.symlinkSync(runtimeDir, NodePath.join(ciDir, "renovate"));
+  NodeFS.symlinkSync(ktlintBin, NodePath.join(ciBinDir, "ktlint"));
+  // Broad/misconfigured symlinks must not over-block unrelated cleanup rules.
+  NodeFS.symlinkSync(ciHome, NodePath.join(ciDir, "bad-home"));
+  NodeFS.symlinkSync("..", NodePath.join(ciDir, "bad-parent"));
+  NodeFS.symlinkSync(NodePath.join(ciHome, "Dev"), NodePath.join(ciDir, "bad-dev"));
+  NodeFS.symlinkSync("/data/Dev", NodePath.join(ciDir, "bad-data-dev"));
+  NodeFS.symlinkSync("/", NodePath.join(ciDir, "bad-root"));
 
   const pkgFile = NodePath.join(runtimePkg, "index.js");
   NodeFS.writeFileSync(pkgFile, "module.exports = {};\n");
@@ -326,6 +338,7 @@ it("refuses and skips cleanup rules overlapping ~/.local/share/ship-queue-ci or 
   );
   expect(await checkCi(runtimeNodeModules, true)).toContain("installed CI tool runtime renovate");
   expect(await checkCi(runtimeNodeModules, false)).toContain("installed CI tool runtime renovate");
+  expect(await checkCi(ktlintDir, false)).toContain("installed CI tool runtime ktlint");
   expect(await checkCi(unrelatedNodeModules, true)).toBeNull();
 
   const logs: string[] = [];
