@@ -39,13 +39,55 @@ vi.mock("react-native", () => ({
       return { remove: () => appState.listeners.delete(listener) };
     },
   },
+  StyleSheet: { hairlineWidth: 1 },
   View: ({ children }: { children?: ReactNode }) => children,
+}));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: ({ ListFooterComponent }: { ListFooterComponent?: ReactNode }) =>
+    ListFooterComponent ?? null,
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => children,
 }));
-vi.mock("../settings/components/SettingsSection", () => ({
-  SettingsSection: ({ children }: { children?: ReactNode }) => children,
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: vi.fn(),
+  confirm: vi.fn(),
+}));
+vi.mock("../../components/ui/ListActionRow", () => ({
+  ListActionRow: () => null,
+}));
+vi.mock("../../components/ui/ListRow", () => ({
+  ListRow: () => null,
+}));
+vi.mock("../../components/ui/ListSection", () => ({
+  LIST_SECTION_RADIUS: 12,
+}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({
+  useScreenScrollBottomInset: () => 0,
+}));
+vi.mock("../../native/NativeScrollViewMarker", () => ({
+  NativeScrollView: ({ children }: { children?: ReactNode }) => children,
+}));
+vi.mock("../settings/components/ProblemRow", () => ({
+  ProblemRow: () => null,
+}));
+vi.mock("../threads/LinkRequestCard", () => ({
+  accessLabel: () => "",
+  LINK_SYMBOL: "link",
+}));
+vi.mock("../../connection/catalog", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentCatalog: {
+      catalogValueAtom: Atom.make({ entries: new Map() }),
+    },
+  };
+});
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => vi.fn(),
 }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => ({
@@ -57,6 +99,7 @@ vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 vi.mock("../../state/peerLinks", async () => {
   const { Atom } = await import("effect/reactivity");
   const EffectModule = await import("effect/Effect");
+  const permission = Atom.make(false);
   // Waits for the gate, as a list waits on its slowest linked machine.
   const list = Atom.make(
     EffectModule.gen(function* () {
@@ -71,10 +114,16 @@ vi.mock("../../state/peerLinks", async () => {
       ),
     ),
   );
-  return { peerLinkEnvironment: { list: () => list } };
+  return {
+    peerLinkEnvironment: {
+      list: () => list,
+      link: { permissionAtom: () => permission },
+      unlink: { permissionAtom: () => permission },
+    },
+  };
 });
 
-import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
+import { LinkedEnvironmentsList } from "./LinkedEnvironmentsList";
 
 function createNavigation() {
   const listeners = { focus: new Set<() => void>(), blur: new Set<() => void>() };
@@ -110,9 +159,10 @@ function setup() {
     root.render(
       <RegistryContext.Provider value={registry}>
         <NavigationContext.Provider value={navigation.value}>
-          <LinkedEnvironmentsSection
+          <LinkedEnvironmentsList
             environmentId={EnvironmentId.make("mac")}
             environmentLabel="Mac"
+            onLink={() => {}}
           />
         </NavigationContext.Provider>
       </RegistryContext.Provider>,

@@ -988,7 +988,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
 function ExpandedWorkEntryBody({ text }: { readonly text: string }) {
   const [outputHighlightingMode] = useOutputHighlightingMode();
   return (
-    <pre className={toolCallExpandedBodyClassName}>
+    <pre aria-keyshortcuts="Space Shift+Space" className={toolCallExpandedBodyClassName}>
       <TerminalOutputText text={text} mode={outputHighlightingMode} />
     </pre>
   );

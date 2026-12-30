@@ -2,7 +2,6 @@ import { CSS } from "@dnd-kit/utilities";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
-import type { ProjectIconColor } from "@t3tools/contracts/project";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg } from "gt-react";
 import type { MouseEvent as ReactMouseEvent } from "react";
@@ -14,7 +13,6 @@ import type { resolveSidebarRowStatus, SidebarDropVerb, SidebarSection } from ".
 import type { SnoozePreset } from "../Sidebar.snooze";
 import {
   draftSurfaceClassName,
-  groupedDraftSurfaceClassName,
   SIDEBAR_GROUP_DRAG_OFFSET,
   type SidebarSweepAction,
   type SidebarTopStatus,
@@ -46,8 +44,6 @@ export type SidebarThreadRowProps = {
   dragInGroup?: boolean | null | undefined;
   /** Outline rows: the open thread is in this group. */
   activeGroup?: boolean | undefined;
-  /** Outline rows: the group's color, drawn behind the row. */
-  groupTint?: ProjectIconColor | undefined;
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
@@ -244,7 +240,6 @@ export function buildSidebarRowSurfaceClassName(params: {
   isSelected: boolean;
   sweepAction: SidebarSweepAction | null;
   hasUnsentDraft: boolean;
-  groupTint?: ProjectIconColor | undefined;
   shouldRecede: boolean;
   status: SidebarRowStatus;
   isFileDragOver: boolean;
@@ -260,10 +255,7 @@ export function buildSidebarRowSurfaceClassName(params: {
       : params.isSelected || params.sweepAction !== null
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
         : params.hasUnsentDraft
-          ? cn(
-              params.groupTint ? groupedDraftSurfaceClassName : draftSurfaceClassName,
-              "text-sidebar-foreground",
-            )
+          ? cn(draftSurfaceClassName, "text-sidebar-foreground")
           : params.shouldRecede
             ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             : "bg-transparent text-sidebar-foreground hover:bg-sidebar-row-hover",

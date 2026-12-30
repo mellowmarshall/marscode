@@ -54,7 +54,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { dismissSharedSheet, presentSharedSheet } from "../../ui/sharedSheet.ts";
 import { useTheme } from "../../ui/theme.ts";
-import { reconnectEnvironment } from "../settings/EnvironmentRows.tsx";
+import { reconnectEnvironment } from "../settings/environmentActions.ts";
 import {
   Card,
   RequestError,
@@ -97,7 +97,7 @@ export const LINK_ACCESS_CHOICES: ReadonlyArray<{
   },
 ];
 
-const accessLabel = (access: AuthMcpClientAccess, resolve: MessageResolver) => {
+export const accessLabel = (access: AuthMcpClientAccess, resolve: MessageResolver) => {
   const label = LINK_ACCESS_CHOICES.find((choice) => choice.access === access)?.label;
   return label === undefined ? access : resolve(label);
 };
@@ -250,6 +250,7 @@ function openLinkRequestSheet(target: SheetTarget) {
     sheet,
     title,
     "",
+    true,
     () => {},
     () => {
       if (appAtomRegistry.get(sheetTargetAtom)?.session === session) {

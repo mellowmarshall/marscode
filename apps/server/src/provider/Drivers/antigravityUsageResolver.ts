@@ -3,10 +3,10 @@ import * as Effect from "effect/Effect";
 
 import {
   ANTIGRAVITY_MODEL_IDS,
-  type AntigravityUsageCandidate,
   rememberAntigravityModel,
   withAntigravityRateModel,
-} from "./antigravityProtobuf.ts";
+} from "./antigravityModelCatalog.ts";
+import type { AntigravityUsageCandidate } from "./antigravityProtobuf.ts";
 
 interface AntigravityDatabaseData {
   readonly candidates: readonly AntigravityUsageCandidate[];

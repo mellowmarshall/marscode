@@ -352,7 +352,7 @@ function matchesInZone(
 }
 
 // Formulas take a wrapper tint instead of ::highlight, which paints over SVG glyphs.
-function splitMathRange(range: Range) {
+export function splitMathRange(range: Range) {
   const math = mathByRange.get(range);
   if (!math) return { text: [range], math: [] as readonly HTMLElement[] };
   if (range.startContainer === range.endContainer && range.endOffset - range.startOffset === 1) {

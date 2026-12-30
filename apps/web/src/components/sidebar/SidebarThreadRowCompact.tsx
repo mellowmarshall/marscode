@@ -1,7 +1,6 @@
 import { AlarmClockIcon, AlarmClockOffIcon, CheckIcon, Undo2Icon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { cn } from "~/lib/utils";
-import { projectIconTintClassName } from "../../projectIconColors";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -76,12 +75,6 @@ export function SidebarThreadRowCompact({
         // A dragged row sits at the depth the drop gives it.
         (props.dragInGroup ?? outline) && "ps-5",
         outline && "relative",
-        state.groupTint &&
-          cn(
-            "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
-            props.lastInGroup && "before:rounded-b-md",
-            projectIconTintClassName(state.groupTint),
-          ),
       )}
     >
       {outline && props.dragInGroup !== false ? (

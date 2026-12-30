@@ -470,13 +470,18 @@ export const make = Effect.gen(function* () {
           return answer.value;
         case "SecondaryRateLimited":
         case "RateLimited": {
-          const retryAt = GitHubRateLimit.retryAtFrom(
-            answer.headers,
-            yield* Clock.currentTimeMillis,
-          );
+          const deadline = GitHubRateLimit.retryAtFrom(answer, yield* Clock.currentTimeMillis);
           // Only a confirmed primary limit is fully enforced by quota.admit.
           const primary = answer._tag === "RateLimited" && exhausted === input.resource;
-          if (!primary) yield* limits.recordRateLimit({ ...key, lease, retryAt });
+          const retryAt = primary
+            ? deadline
+            : yield* limits.recordRateLimit({
+                ...key,
+                lease,
+                retryAt: deadline,
+                initialCooldown:
+                  answer._tag === "SecondaryRateLimited" ? Duration.minutes(1) : undefined,
+              });
           yield* Effect.annotateCurrentSpan({
             "github.rate_limited": true,
             ...(retryAt === undefined ? {} : { "github.retry_at": retryAt }),

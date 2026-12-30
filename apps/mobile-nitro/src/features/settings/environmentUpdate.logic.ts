@@ -1,27 +1,42 @@
-import { cliReleaseChannelOf, newestCliReleaseVersion } from "@t3tools/shared/cliRelease";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
+import type { ServerNpmRelease, ServerNpmReleaseInput } from "@t3tools/contracts/server";
+import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
-import * as Schema from "effect/Schema";
 
-export const Release = Schema.Struct({
-  tag_name: Schema.String,
-  draft: Schema.optionalKey(Schema.Boolean),
-});
-type Release = typeof Release.Type;
+export type EnvironmentFeedReleaseLookup = (
+  spec: ServerNpmReleaseInput["spec"],
+) => Promise<ServerNpmRelease | null>;
 
-/** Tags in GitHub's releases Atom feed, newest first. */
-export function releasesFromFeed(feed: string): ReadonlyArray<Release> {
-  return Array.from(
-    feed.matchAll(/<id>tag:github\.com,2008:Repository\/\d+\/([^<]+)<\/id>/g),
-    ([, tag_name = ""]) => ({ tag_name }),
-  );
-}
+export type EnvironmentFeedUpdateResult =
+  | { readonly _tag: "Found"; readonly version: string | null }
+  | { readonly _tag: "UnsupportedFeedLookup" }
+  | { readonly _tag: "ReleaseNotFound"; readonly channel: string };
 
-/** The newest release on `currentVersion`'s channel when newer; null when current; undefined when none is listed. */
-export function newerRelease(
-  currentVersion: string,
-  releases: ReadonlyArray<Release>,
-): string | null | undefined {
-  const version = newestCliReleaseVersion(releases, cliReleaseChannelOf(currentVersion));
-  if (version === undefined) return undefined;
-  return compareSemverVersions(version, currentVersion) > 0 ? version : null;
+/**
+ * Asks the server for the newest release its update feed offers on the server's track.
+ * Never queries upstream GitHub releases directly so fork servers stay on their own feed.
+ */
+export async function findEnvironmentFeedUpdate(
+  server: {
+    readonly serverVersion: string;
+    readonly capabilities: Pick<ExecutionEnvironmentCapabilities, "releaseFeedLookup">;
+  },
+  readFeedRelease: EnvironmentFeedReleaseLookup,
+): Promise<EnvironmentFeedUpdateResult> {
+  if (server.capabilities.releaseFeedLookup !== true) {
+    return { _tag: "UnsupportedFeedLookup" };
+  }
+  const channel = cliReleaseChannelOf(server.serverVersion);
+  const release =
+    channel === "preview"
+      ? null
+      : await readFeedRelease(channel === "nightly" ? "nightly" : "latest");
+  if (release === null) {
+    return { _tag: "ReleaseNotFound", channel };
+  }
+  return {
+    _tag: "Found",
+    version:
+      compareSemverVersions(release.version, server.serverVersion) > 0 ? release.version : null,
+  };
 }

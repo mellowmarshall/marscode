@@ -1237,6 +1237,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (195, '1970-01-01 00:00:00', 'LaunchNotices');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (196, '1970-01-01 00:00:00', 'SubagentThreadIndex');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (2, '1970-01-01 00:00:00', 'OrchestrationCommandReceipts');
 
 -- @statement
@@ -2504,6 +2507,10 @@ CREATE INDEX orchestration_v2_projection_provider_threads_session_idx
 -- @statement
 CREATE INDEX orchestration_v2_projection_subagents_provider_thread_idx
     ON orchestration_v2_projection_subagents(provider_thread_id, thread_id);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_subagents_id_thread_idx
+    ON orchestration_v2_projection_subagents(subagent_id, thread_id);
 
 -- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert

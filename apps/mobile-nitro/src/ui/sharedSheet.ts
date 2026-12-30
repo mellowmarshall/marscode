@@ -23,6 +23,7 @@ export function presentSharedSheet(
   content: ViewController,
   title: string,
   searchPlaceholder: string,
+  fitsContent: boolean,
   onSearchTextChanged: (text: string) => void,
   onDismiss: () => void,
   onConfirm?: () => void,
@@ -33,6 +34,7 @@ export function presentSharedSheet(
     content,
     title,
     searchPlaceholder,
+    fitsContent,
     onSearchTextChanged,
     () => {
       runSharedSheetDismiss(

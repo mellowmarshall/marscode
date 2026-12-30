@@ -19,11 +19,19 @@ export function rateLimitAttributes(
 }
 
 export function retryAtFrom(
-  headers: Readonly<Record<string, string | undefined>>,
+  answer: {
+    readonly _tag: string;
+    readonly headers: Readonly<Record<string, string | undefined>>;
+  },
   now: number,
 ): number | undefined {
+  const { headers } = answer;
   const fromRetryAfter = SourceControlRateLimit.retryAtFromHeader(headers["retry-after"], now);
   if (fromRetryAfter !== undefined) return fromRetryAfter;
+  // The reset belongs to the primary quota; it says nothing about a secondary limit.
+  if (answer._tag === "SecondaryRateLimited" && headers["x-ratelimit-remaining"] !== "0") {
+    return undefined;
+  }
   const reset = Number(headers["x-ratelimit-reset"]) * 1_000;
   return Number.isFinite(reset) && reset > now ? reset : undefined;
 }

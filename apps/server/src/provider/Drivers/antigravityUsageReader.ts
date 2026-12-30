@@ -8,16 +8,15 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { isConcreteAntigravityModel, rememberAntigravityModel } from "./antigravityModelCatalog.ts";
 import {
   type AntigravityMetadata,
   buildAntigravityCandidates,
   decodeAntigravityMetadata,
   decodeProtoFields,
   dedupeSingleDbCandidates,
-  isConcreteAntigravityModel,
   protoNested,
   protoTimestamp,
-  rememberAntigravityModel,
 } from "./antigravityProtobuf.ts";
 import { type AntigravityActiveFile, resolveAntigravityFiles } from "./antigravityUsageResolver.ts";
 
