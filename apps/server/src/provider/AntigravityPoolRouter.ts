@@ -2,8 +2,10 @@ import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS,
   type AntigravityAccountLoadSnapshot,
   type RankedAntigravityPoolAccount,
+  antigravityPoolMembers,
   isAntigravityAccountPoolingEnabled,
   isAntigravityInstanceId,
   rankAntigravityPoolAccounts,
@@ -38,6 +40,31 @@ export interface SelectAntigravityPoolAccountInput {
   readonly lowHeadroomPct?: number | undefined;
 }
 
+export interface ResolveStickyAntigravityAccountInput {
+  readonly currentInstanceId: ProviderInstanceId;
+  readonly model?: string | null | undefined;
+  readonly projectId?: ProjectId | null | undefined;
+  readonly routingKey?: string | undefined;
+  readonly excludeInstanceIds?: ReadonlySet<string> | undefined;
+  readonly recordAssignment?: boolean | undefined;
+  readonly requireAdvertisedModel?: boolean | undefined;
+  readonly lowHeadroomPct?: number | undefined;
+  readonly hasActiveRun?: boolean | undefined;
+}
+
+function shouldSwitchStickyAntigravityAccount(
+  current: RankedAntigravityPoolAccount,
+  best: RankedAntigravityPoolAccount,
+  equivalenceMs = ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS,
+): boolean {
+  if (best.provider.instanceId === current.provider.instanceId) return false;
+  if (best.healthTier < current.healthTier) return true;
+  if (best.healthTier > current.healthTier) return false;
+  if (!Number.isFinite(best.soonestResetMs)) return false;
+  if (!Number.isFinite(current.soonestResetMs)) return true;
+  return best.soonestResetMs + equivalenceMs < current.soonestResetMs;
+}
+
 export interface AntigravityPoolRouterShape {
   readonly isPoolingEnabled: Effect.Effect<boolean>;
   readonly rankAccounts: (
@@ -46,6 +73,14 @@ export interface AntigravityPoolRouterShape {
   readonly selectAccount: (
     input?: SelectAntigravityPoolAccountInput,
   ) => Effect.Effect<ProviderInstanceId | null>;
+  readonly resolveStickyAccount: (
+    input: ResolveStickyAntigravityAccountInput,
+  ) => Effect.Effect<ProviderInstanceId>;
+  readonly isInstanceUsableForModel: (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly model?: string | null | undefined;
+    readonly projectId?: ProjectId | null | undefined;
+  }) => Effect.Effect<boolean>;
   readonly routeModelSelection: (input: {
     readonly modelSelection: ModelSelection;
     readonly projectId?: ProjectId | null | undefined;
@@ -158,6 +193,33 @@ const make = Effect.gen(function* () {
     return { settings, providers, limitSources, now };
   });
 
+  const rankFromSnapshot = (
+    snapshot: {
+      readonly settings: Parameters<typeof rankAntigravityPoolAccounts>[0]["settings"];
+      readonly providers: Parameters<typeof rankAntigravityPoolAccounts>[0]["providers"];
+      readonly limitSources: Parameters<typeof rankAntigravityPoolAccounts>[0]["usageLimitSources"];
+      readonly now: number;
+    },
+    input: Omit<SelectAntigravityPoolAccountInput, "routingKey" | "recordAssignment">,
+  ) => {
+    const knownProviderIds = new Set<string>(
+      snapshot.providers.map((provider) => provider.instanceId),
+    );
+    return rankAntigravityPoolAccounts({
+      providers: snapshot.providers,
+      now: snapshot.now,
+      model: input.model,
+      ...(snapshot.settings ? { settings: snapshot.settings } : {}),
+      projectId: input.projectId,
+      usageLimitSources: snapshot.limitSources,
+      excludeInstanceIds: input.excludeInstanceIds,
+      cooldownUntilByInstance: buildCooldownRecord(snapshot.now),
+      loadByInstance: buildLoadSnapshot(snapshot.now, knownProviderIds),
+      lowHeadroomPct: input.lowHeadroomPct,
+      requireAdvertisedModel: input.requireAdvertisedModel,
+    });
+  };
+
   const isPoolingEnabled: AntigravityPoolRouterShape["isPoolingEnabled"] = Effect.gen(function* () {
     if (Option.isNone(settingsOpt)) return false;
     const settings = yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
@@ -167,23 +229,7 @@ const make = Effect.gen(function* () {
   const rankAccounts: AntigravityPoolRouterShape["rankAccounts"] = Effect.fn(
     "AntigravityPoolRouter.rankAccounts",
   )(function* (input = {}) {
-    const { settings, providers, limitSources, now } = yield* loadSnapshot;
-    const knownProviderIds = new Set<string>(providers.map((provider) => provider.instanceId));
-    const loadByInstance = buildLoadSnapshot(now, knownProviderIds);
-    const cooldowns = buildCooldownRecord(now);
-    return rankAntigravityPoolAccounts({
-      providers,
-      now,
-      model: input.model,
-      ...(settings ? { settings } : {}),
-      projectId: input.projectId,
-      usageLimitSources: limitSources,
-      excludeInstanceIds: input.excludeInstanceIds,
-      cooldownUntilByInstance: cooldowns,
-      loadByInstance,
-      lowHeadroomPct: input.lowHeadroomPct,
-      requireAdvertisedModel: input.requireAdvertisedModel,
-    });
+    return rankFromSnapshot(yield* loadSnapshot, input);
   });
 
   const rememberRoute = (routingKey: string, instanceId: ProviderInstanceId, now: number) => {
@@ -218,23 +264,9 @@ const make = Effect.gen(function* () {
   const selectAccount: AntigravityPoolRouterShape["selectAccount"] = Effect.fn(
     "AntigravityPoolRouter.selectAccount",
   )(function* (input = {}) {
-    const { settings, providers, limitSources, now } = yield* loadSnapshot;
-    const knownProviderIds = new Set<string>(providers.map((provider) => provider.instanceId));
-    const loadByInstance = buildLoadSnapshot(now, knownProviderIds);
-    const cooldowns = buildCooldownRecord(now);
-    const ranked = rankAntigravityPoolAccounts({
-      providers,
-      now,
-      model: input.model,
-      ...(settings ? { settings } : {}),
-      projectId: input.projectId,
-      usageLimitSources: limitSources,
-      excludeInstanceIds: input.excludeInstanceIds,
-      cooldownUntilByInstance: cooldowns,
-      loadByInstance,
-      lowHeadroomPct: input.lowHeadroomPct,
-      requireAdvertisedModel: input.requireAdvertisedModel,
-    });
+    const snapshot = yield* loadSnapshot;
+    const { now } = snapshot;
+    const ranked = rankFromSnapshot(snapshot, input);
 
     if (input.routingKey) {
       const cached = routingCache.get(input.routingKey);
@@ -250,6 +282,90 @@ const make = Effect.gen(function* () {
     const chosen = ranked[0]?.provider.instanceId ?? null;
     if (chosen === null) return null;
     if (input.recordAssignment !== false) {
+      noteAssignment(chosen, now);
+    }
+    if (input.routingKey) {
+      rememberRoute(input.routingKey, chosen, now);
+    }
+    return chosen;
+  });
+
+  const isInstanceUsableForModel: AntigravityPoolRouterShape["isInstanceUsableForModel"] =
+    Effect.fn("AntigravityPoolRouter.isInstanceUsableForModel")(function* (input) {
+      const { settings, providers } = yield* loadSnapshot;
+      if (!isAntigravityAccountPoolingEnabled(settings)) return false;
+      if (!isAntigravityInstanceId(providers, input.instanceId)) return false;
+      const member = antigravityPoolMembers(providers, settings, input.projectId).find(
+        (candidate) => candidate.instanceId === input.instanceId,
+      );
+      if (!member) return false;
+      if (
+        !member.installed ||
+        member.status === "error" ||
+        member.status === "disabled" ||
+        member.auth.status === "unauthenticated" ||
+        member.availability === "unavailable"
+      ) {
+        return false;
+      }
+      const requestedModel = input.model;
+      if (
+        requestedModel &&
+        member.models.length > 0 &&
+        !member.models.some(
+          (entry) =>
+            entry.slug === requestedModel || Boolean(entry.aliases?.includes(requestedModel)),
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+  const resolveStickyAccount: AntigravityPoolRouterShape["resolveStickyAccount"] = Effect.fn(
+    "AntigravityPoolRouter.resolveStickyAccount",
+  )(function* (input) {
+    const snapshot = yield* loadSnapshot;
+    const { settings, providers, now } = snapshot;
+    if (!isAntigravityAccountPoolingEnabled(settings)) return input.currentInstanceId;
+    if (!isAntigravityInstanceId(providers, input.currentInstanceId)) {
+      return input.currentInstanceId;
+    }
+    if (input.hasActiveRun === true) return input.currentInstanceId;
+    const ranked = rankFromSnapshot(snapshot, input);
+    if (input.routingKey) {
+      const cached = routingCache.get(input.routingKey);
+      if (
+        cached &&
+        cached.expiresAtMs > now &&
+        ranked.some((candidate) => candidate.provider.instanceId === cached.instanceId)
+      ) {
+        return cached.instanceId;
+      }
+    }
+    const current = ranked.find(
+      (candidate) => candidate.provider.instanceId === input.currentInstanceId,
+    );
+    const best = ranked[0] ?? null;
+    if (best === null) return input.currentInstanceId;
+    let chosen: ProviderInstanceId = input.currentInstanceId;
+    if (current === undefined || best.healthTier < current.healthTier) {
+      chosen = best.provider.instanceId;
+    } else if (best.healthTier === current.healthTier) {
+      if (shouldSwitchStickyAntigravityAccount(current, best)) {
+        chosen = best.provider.instanceId;
+      } else {
+        const urgentCandidate = ranked.find(
+          (candidate) =>
+            candidate.healthTier === current.healthTier &&
+            shouldSwitchStickyAntigravityAccount(current, candidate),
+        );
+        if (urgentCandidate !== undefined) {
+          chosen = urgentCandidate.provider.instanceId;
+        }
+      }
+    }
+    if (chosen !== input.currentInstanceId && input.recordAssignment !== false) {
       noteAssignment(chosen, now);
     }
     if (input.routingKey) {
@@ -357,6 +473,8 @@ const make = Effect.gen(function* () {
     isPoolingEnabled,
     rankAccounts,
     selectAccount,
+    resolveStickyAccount,
+    isInstanceUsableForModel,
     routeModelSelection,
     recordQuotaFailure,
     nextCooldownExpiryMs,

@@ -9,6 +9,8 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { isAntigravityInstanceId } from "@t3tools/shared/antigravityPool";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import {
   ArrowRightLeftIcon,
@@ -56,6 +58,7 @@ export type SidebarProviderEntry = Pick<
   | "enabled"
   | "displayName"
   | "accentColor"
+  | "isPooledAntigravity"
   | "acpRegistryAgentId"
   | "acpRegistryIconUrl"
   | "models"
@@ -152,6 +155,7 @@ export function useSidebarThreadGitAndModel(params: {
   const providerEntry = providerEntryByInstanceId.get(modelInstanceId) ?? null;
   const showInstanceBadge =
     providerEntry !== null &&
+    providerEntry.isPooledAntigravity !== true &&
     shouldShowInstanceBadge(providerEntry, providerEntryByInstanceId.values());
   const selectedModel = providerEntry?.models.find(
     (model) => model.slug === thread.modelSelection.model,
@@ -171,6 +175,63 @@ export function useSidebarThreadGitAndModel(params: {
   };
 }
 
+const THREAD_PROVIDER_STACK_PRIOR_LIMIT = 2;
+
+function hasPooledAntigravity(
+  providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>,
+): boolean {
+  for (const entry of providerEntryByInstanceId.values()) {
+    if (entry.isPooledAntigravity === true) return true;
+  }
+  return false;
+}
+
+function isPooledAntigravityInstanceId(
+  instanceId: string,
+  providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>,
+  poolingActive: boolean,
+): boolean {
+  if (!poolingActive) return false;
+  const entry = providerEntryByInstanceId.get(instanceId);
+  if (entry !== undefined) {
+    return entry.isPooledAntigravity === true || entry.driverKind === "antigravity";
+  }
+  return isAntigravityInstanceId([], instanceId);
+}
+
+function resolveCollapsedPriorHistory(
+  history: ReadonlyArray<string>,
+  currentInstanceId: string,
+  providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>,
+): ReadonlyArray<string> {
+  const poolingActive = hasPooledAntigravity(providerEntryByInstanceId);
+  if (!poolingActive) {
+    return history.filter((instanceId) => instanceId !== currentInstanceId);
+  }
+  const currentIsAgy = isPooledAntigravityInstanceId(
+    currentInstanceId,
+    providerEntryByInstanceId,
+    true,
+  );
+  const collapsed: string[] = [];
+  let seenAgyIndex = -1;
+  for (const instanceId of history) {
+    if (instanceId === currentInstanceId) continue;
+    if (isPooledAntigravityInstanceId(instanceId, providerEntryByInstanceId, true)) {
+      if (currentIsAgy) continue;
+      if (seenAgyIndex >= 0) {
+        collapsed[seenAgyIndex] = instanceId;
+      } else {
+        seenAgyIndex = collapsed.length;
+        collapsed.push(instanceId);
+      }
+      continue;
+    }
+    collapsed.push(instanceId);
+  }
+  return collapsed;
+}
+
 export function SidebarProviderStack(props: {
   thread: SidebarThreadSummary;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
@@ -179,10 +240,10 @@ export function SidebarProviderStack(props: {
   const currentInstanceId = stack[stack.length - 1]!;
   const currentEntry = props.providerEntryByInstanceId.get(currentInstanceId) ?? null;
   if (currentEntry === null) return null;
-  const showInstanceBadge = shouldShowInstanceBadge(
-    currentEntry,
-    props.providerEntryByInstanceId.values(),
-  );
+  const poolingActive = hasPooledAntigravity(props.providerEntryByInstanceId);
+  const showInstanceBadge =
+    currentEntry.isPooledAntigravity !== true &&
+    shouldShowInstanceBadge(currentEntry, props.providerEntryByInstanceId.values());
   const current = (
     <ProviderInstanceIcon
       driverKind={currentEntry.driverKind}
@@ -195,13 +256,32 @@ export function SidebarProviderStack(props: {
       iconClassName="opacity-60"
     />
   );
-  if (stack.length === 1) {
+  const priorStack = resolveCollapsedPriorHistory(
+    props.thread.providerInstanceHistory,
+    currentInstanceId,
+    props.providerEntryByInstanceId,
+  ).slice(-THREAD_PROVIDER_STACK_PRIOR_LIMIT);
+  if (priorStack.length === 0) {
     return <span className="inline-flex shrink-0 items-center">{current}</span>;
   }
   return (
     <span className="inline-flex shrink-0 items-center">
-      {stack.slice(0, -1).map((instanceId) => {
+      {priorStack.map((instanceId) => {
         const entry = props.providerEntryByInstanceId.get(instanceId);
+        if (
+          entry === undefined &&
+          isPooledAntigravityInstanceId(instanceId, props.providerEntryByInstanceId, poolingActive)
+        ) {
+          return (
+            <ProviderInstanceIcon
+              key={instanceId}
+              className="-mr-1.5 [mask-image:radial-gradient(circle_at_0.78125rem_50%,transparent_0.5625rem,black_0.59375rem)]"
+              driverKind={ProviderDriverKind.make("antigravity")}
+              displayName="Antigravity"
+              iconClassName="size-3 opacity-35 grayscale"
+            />
+          );
+        }
         if (entry === undefined) return null;
         return (
           <ProviderInstanceIcon
@@ -258,9 +338,19 @@ export function SidebarThreadTooltip({
 }) {
   const driverKind = providerEntry?.driverKind ?? null;
   const worktreePath = thread.worktreePath?.trim();
-  const previousProviderNames = thread.providerInstanceHistory
-    .filter((instanceId) => instanceId !== modelInstanceId)
-    .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
+  const poolingActive = hasPooledAntigravity(providerEntryByInstanceId);
+  const previousProviderNames = resolveCollapsedPriorHistory(
+    thread.providerInstanceHistory,
+    modelInstanceId,
+    providerEntryByInstanceId,
+  ).map((instanceId) => {
+    const entry = providerEntryByInstanceId.get(instanceId);
+    if (entry !== undefined) return entry.displayName;
+    if (isPooledAntigravityInstanceId(instanceId, providerEntryByInstanceId, poolingActive)) {
+      return "Antigravity";
+    }
+    return instanceId;
+  });
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
   const gt = useGT();
   const m = useMessages();
