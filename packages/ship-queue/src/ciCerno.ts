@@ -227,6 +227,7 @@ function buildCernoSpawnArgs(input: SupervisedSpawnInput): {
     args: [
       "watch",
       "--monitor",
+      "--no-wake-on-alert",
       "--log",
       input.supervise.liveLogPath,
       "--stall-timeout",

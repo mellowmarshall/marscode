@@ -305,4 +305,38 @@ describe("runSupervisedSpawn", () => {
       expect(res.stderr).not.toContain("process timed out");
     },
   );
+
+  it.skipIf(!realCerno)(
+    "disables wake-on-alert so benign suspicion-level log lines never interrupt a healthy step",
+    async () => {
+      const root = makeTmp("sq-cerno-no-wake-");
+      const liveLog = ciLiveLogPath(root, "206");
+      const res = await runSupervisedSpawn({
+        command: "bash",
+        args: [
+          "-c",
+          [
+            "echo \"Unable to find image 'postgis/postgis:16-3.4' locally\"",
+            'echo "idle_wake: authorized=10.968ms failed=11.589ms scheduled=211.018ms"',
+            "sleep 0.6",
+            'echo "FINISHED_NORMALLY"',
+          ].join("; "),
+        ],
+        cwd: root,
+        env: { CERNO_WAKE_ON_ALERT: "1" },
+        timeoutMs: 15_000,
+        supervise: {
+          liveLogPath: liveLog,
+          jobId: "206",
+          label: "ship_ci on local",
+          log: () => {},
+          stallTimeoutSec: 30,
+          progressIntervalMs: 10_000,
+          cernoBin: realCerno,
+        },
+      });
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toContain("FINISHED_NORMALLY");
+    },
+  );
 });
