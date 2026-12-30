@@ -216,17 +216,25 @@ function buildCernoSpawnArgs(input: SupervisedSpawnInput): {
   delete baseEnv.CERNO_EXEC_ACTIVE;
   delete baseEnv._CERNO_WRAP_DEPTH;
   const needsXdgUnset = Boolean(input.replaceEnv && hostXdg && !baseEnv.XDG_RUNTIME_DIR);
-  const spawnEnv: NodeJS.ProcessEnv = needsXdgUnset
-    ? { ...baseEnv, XDG_RUNTIME_DIR: hostXdg }
-    : baseEnv;
+  const needsWakeUnset = Boolean(input.replaceEnv && baseEnv.CERNO_WAKE_ON_ALERT === undefined);
+  const spawnEnv: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    CERNO_WAKE_ON_ALERT: "0",
+    ...(needsXdgUnset ? { XDG_RUNTIME_DIR: hostXdg } : {}),
+  };
   const envBin = isExecutableFile("/usr/bin/env") ? "/usr/bin/env" : "env";
-  const innerArgv = needsXdgUnset
-    ? [envBin, "-u", "XDG_RUNTIME_DIR", "--", input.command, ...input.args]
-    : [input.command, ...input.args];
+  const unsetArgs: string[] = [];
+  if (needsXdgUnset) unsetArgs.push("-u", "XDG_RUNTIME_DIR");
+  if (needsWakeUnset) unsetArgs.push("-u", "CERNO_WAKE_ON_ALERT");
+  const innerArgv =
+    unsetArgs.length > 0
+      ? [envBin, ...unsetArgs, "--", input.command, ...input.args]
+      : [input.command, ...input.args];
   return {
     args: [
       "watch",
       "--monitor",
+      "--no-wake-on-alert",
       "--log",
       input.supervise.liveLogPath,
       "--stall-timeout",
@@ -422,9 +430,10 @@ function spawnWithCerno(cernoBin: string, input: SupervisedSpawnInput): Promise<
 }
 
 /**
- * Runs a CI or post-merge step under `cerno watch --monitor --log <liveLogPath>` when available,
- * falling back cleanly to direct streaming execution when `cerno` is absent or fails to start.
- * Replaces blind wall-clock heartbeats with output-driven progress and real deadlock/stall detection.
+ * Runs a CI or post-merge step under `cerno watch --monitor --no-wake-on-alert --log <liveLogPath>`
+ * when available, falling back cleanly to direct streaming execution when `cerno` is absent or fails
+ * to start. Replaces blind wall-clock heartbeats with output-driven progress and real deadlock/stall
+ * detection.
  */
 export async function runSupervisedSpawn(input: SupervisedSpawnInput): Promise<ProcessResult> {
   const cernoBin =

@@ -219,7 +219,10 @@ describe("runSupervisedSpawn", () => {
       const logs: string[] = [];
       const res = await runSupervisedSpawn({
         command: "bash",
-        args: ["-c", 'read -r line; echo "in=$line xdg=${XDG_RUNTIME_DIR:-unset}"; sleep 0.35'],
+        args: [
+          "-c",
+          'read -r line; echo "in=$line xdg=${XDG_RUNTIME_DIR:-unset} wake=${CERNO_WAKE_ON_ALERT:-unset}"; sleep 0.35',
+        ],
         cwd: root,
         env: { HOME: root, PATH: process.env.PATH ?? "/usr/bin:/bin" },
         replaceEnv: true,
@@ -236,7 +239,7 @@ describe("runSupervisedSpawn", () => {
         },
       });
       expect(res.exitCode).toBe(0);
-      expect(res.stdout).toContain("in=TOKEN_VAL xdg=unset");
+      expect(res.stdout).toContain("in=TOKEN_VAL xdg=unset wake=unset");
       expect(NodeFS.statSync(liveLog).mode & 0o777).toBe(0o600);
       expect(logs.some((l) => l.includes("still running"))).toBe(false);
     },
@@ -303,6 +306,42 @@ describe("runSupervisedSpawn", () => {
       expect(res.exitCode).toBe(143);
       expect(res.stderr).toContain("terminated on job cancellation");
       expect(res.stderr).not.toContain("process timed out");
+    },
+  );
+
+  it.skipIf(!realCerno)(
+    "disables wake-on-alert so benign suspicion-level log lines never interrupt a healthy step",
+    async () => {
+      const root = makeTmp("sq-cerno-no-wake-");
+      const liveLog = ciLiveLogPath(root, "206");
+      const logs: string[] = [];
+      const res = await runSupervisedSpawn({
+        command: "bash",
+        args: [
+          "-c",
+          [
+            "echo \"Unable to find image 'postgis/postgis:16-3.4' locally\"",
+            'echo "idle_wake: authorized=10.968ms failed=11.589ms scheduled=211.018ms"',
+            "sleep 0.6",
+            'echo "FINISHED_NORMALLY"',
+          ].join("; "),
+        ],
+        cwd: root,
+        env: { CERNO_WAKE_ON_ALERT: "1" },
+        timeoutMs: 15_000,
+        supervise: {
+          liveLogPath: liveLog,
+          jobId: "206",
+          label: "ship_ci on local",
+          log: (line) => logs.push(line),
+          stallTimeoutSec: 30,
+          progressIntervalMs: 10_000,
+          cernoBin: realCerno,
+        },
+      });
+      expect(res.exitCode).toBe(0);
+      expect(res.stdout).toContain("FINISHED_NORMALLY");
+      expect(logs.some((l) => l.includes("falling back to direct streaming"))).toBe(false);
     },
   );
 });
