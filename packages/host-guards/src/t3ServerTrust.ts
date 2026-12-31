@@ -24,6 +24,11 @@ import {
   isExplicitAgentCgroup,
   isTransientServiceCgroup,
 } from "./procIdentity.ts";
+import {
+  isSharedProviderProcess,
+  isT3ProcessLauncher,
+  resolveSharedProviderThreadId,
+} from "./t3SharedProviderTrust.ts";
 
 const WORKER_EXTRA_UNSAFE_ENV_KEYS = new Set([
   "NODE_OPTIONS",
@@ -44,8 +49,6 @@ export const UNSAFE_WORKER_ENV_PREFIXES: ReadonlyArray<string> = [
   ...WORKER_EXTRA_UNSAFE_ENV_PREFIXES,
 ];
 
-const T3_CODEX_SCOPE_RE =
-  /\/app-t3code-agents(?:-[0-9a-f]+)?\.slice\/t3code-codex-[A-Za-z0-9_.-]+\.scope(?:\s|$)/;
 const T3_SCOPED_CHILD_CGROUP_RE = /\/t3code-/;
 const UNTRUSTED_EXE_PREFIXES = [...TEST_TMP_PREFIXES, "/dev/shm/"];
 const TRUSTED_QUEUE_SCRIPT_BASENAMES: ReadonlySet<string> = new Set([
@@ -173,33 +176,6 @@ export function resolveT3ServerPid(options?: {
   return null;
 }
 
-function isCodexAppServer(pid: number, procFs: ProcFsReader): boolean {
-  const st = procFs.stat(`/proc/${pid}`);
-  if (!st || st.uid !== procFs.currentUid()) return false;
-  if (T3_CODEX_SCOPE_RE.test(readProcCgroup(pid, procFs))) return true;
-  const argv = readProcArgv(pid, procFs);
-  if (
-    argv.length >= 2 &&
-    NodePath.basename(argv[0] ?? "")
-      .toLowerCase()
-      .startsWith("codex")
-  ) {
-    return argv.slice(1).includes("app-server");
-  }
-  return false;
-}
-
-function isSameServerBinary(
-  pid: number,
-  serverExe: { readonly dev: number; readonly ino: number },
-  procFs: ProcFsReader,
-): boolean {
-  const procSt = procFs.stat(`/proc/${pid}`);
-  if (!procSt || procSt.uid !== procFs.currentUid()) return false;
-  const exeSt = procFs.stat(`/proc/${pid}/exe`);
-  return exeSt !== null && exeSt.dev === serverExe.dev && exeSt.ino === serverExe.ino;
-}
-
 /**
  * Resolves the T3 thread ID strictly from the verified `/proc` ancestor chain on Linux.
  * `allowEnvThreadId` is strictly programmatic DI for unit tests (never enabled from env vars).
@@ -236,19 +212,18 @@ export function resolveT3ThreadId(
 
     let top = chain.length - 1;
     const serverExe = procFs.stat(`/proc/${srvPid}/exe`);
-    if (serverExe !== null) {
-      while (
-        top > 0 &&
-        !readProcEnvVar(chain[top]!, AGENT_THREAD_ENV, procFs) &&
-        isSameServerBinary(chain[top]!, serverExe, procFs)
-      ) {
-        top -= 1;
-      }
+    if (
+      top > 0 &&
+      serverExe !== null &&
+      !readProcEnvVar(chain[top]!, AGENT_THREAD_ENV, procFs) &&
+      isT3ProcessLauncher(chain[top]!, serverExe, procFs)
+    ) {
+      top -= 1;
     }
     const directTid = readProcEnvVar(chain[top]!, AGENT_THREAD_ENV, procFs);
     if (directTid) return directTid;
-    if (top >= 1 && isCodexAppServer(chain[top]!, procFs)) {
-      return readProcEnvVar(chain[top - 1]!, AGENT_THREAD_ENV, procFs);
+    if (top >= 1 && isSharedProviderProcess(chain[top]!, srvPid, procFs)) {
+      return resolveSharedProviderThreadId(chain, top, procFs);
     }
     return "";
   }

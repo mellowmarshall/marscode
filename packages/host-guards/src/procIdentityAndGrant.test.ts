@@ -27,6 +27,7 @@ import {
   resolveT3ServerPid,
   resolveT3ThreadId,
 } from "./t3ServerTrust.ts";
+import { resolveSharedProviderThreadId } from "./t3SharedProviderTrust.ts";
 
 const PKG_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 
@@ -37,7 +38,7 @@ interface FakeProcEntry {
   readonly comm: string;
   readonly exe: string;
   readonly argv: ReadonlyArray<string>;
-  readonly env?: Readonly<Record<string, string>>;
+  readonly env?: Readonly<Record<string, string>> | null;
   readonly cgroup?: string;
   readonly ttyNr?: number;
   readonly uid?: number;
@@ -48,6 +49,7 @@ interface FakeProcEntry {
 }
 
 function makeFakeProcFs(options: {
+  readonly platform?: NodeJS.Platform;
   readonly selfPid: number;
   readonly uid?: number;
   readonly canonicalHome?: string;
@@ -71,6 +73,7 @@ function makeFakeProcFs(options: {
   const fileStats = options.fileStats ?? {};
 
   return {
+    platform: () => options.platform ?? "linux",
     hasProc: () => true,
     selfPid: () => options.selfPid,
     currentUid: () => uid,
@@ -94,7 +97,9 @@ function makeFakeProcFs(options: {
         return entry.argv.length > 0 ? `${entry.argv.join("\0")}\0` : "";
       }
       if (m[2] === "environ") {
-        const kv = Object.entries(entry.env ?? {}).map(([k, v]) => `${k}=${v}`);
+        if (entry.env === null) return null;
+        if (entry.env === undefined) return "";
+        const kv = Object.entries(entry.env).map(([k, v]) => `${k}=${v}`);
         return kv.length > 0 ? `${kv.join("\0")}\0` : "";
       }
       if (m[2] === "cgroup") {
@@ -361,6 +366,806 @@ describe("procIdentity and MarsCode AppImage server verification", () => {
     });
 
     expect(resolveT3ThreadId({}, { procFs })).toBe("thread-codex-99");
+  });
+
+  it("supports shared Antigravity ACP processes and rejects disposable or untrusted agy processes", () => {
+    const shellsDir = "/home/testuser/.t3/userdata/antigravity-shells";
+    const sessionShell = `${shellsDir}/100-abc123`;
+    const baseFiles = {
+      "/home/testuser/.t3/userdata/server-runtime.json": JSON.stringify({ pid: 100 }),
+    };
+    const baseStats: Record<string, ProcStatMeta> = {
+      "/home/testuser/.t3/userdata/server-runtime.json": {
+        dev: 1,
+        ino: 77,
+        uid: 1000,
+        mode: 0o100600,
+        isFile: true,
+      },
+      [shellsDir]: {
+        dev: 1,
+        ino: 78,
+        uid: 1000,
+        mode: 0o040700,
+        isFile: false,
+      },
+      [sessionShell]: {
+        dev: 1,
+        ino: 79,
+        uid: 1000,
+        mode: 0o040700,
+        isFile: false,
+      },
+      [`${sessionShell}/bin`]: {
+        dev: 1,
+        ino: 80,
+        uid: 1000,
+        mode: 0o040755,
+        isFile: false,
+      },
+    };
+    const serverProc: FakeProcEntry = {
+      ppid: 1,
+      comm: "node",
+      exe: "/usr/bin/node",
+      argv: ["/usr/bin/node", "/opt/marscode/apps/server/dist/bin.mjs"],
+      exeStat: { dev: 10, ino: 20 },
+    };
+
+    const sharedAgyProcFs = makeFakeProcFs({
+      selfPid: 600,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy.1798713305.old",
+          argv: ["/home/testuser/.local/bin/agy", "acp", "--gemini-dir", "/home/testuser/.t3/p"],
+          env: { PATH: `${sessionShell}/bin:/usr/bin:/bin` },
+        },
+        500: {
+          ppid: 200,
+          comm: "bash",
+          exe: "/usr/bin/bash",
+          argv: ["/usr/bin/bash", "-c", "git push"],
+          env: { T3CODE_THREAD_ID: "thread-shared-agy-1" },
+        },
+        600: {
+          ppid: 500,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-spoofed" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: sharedAgyProcFs })).toBe("thread-shared-agy-1");
+
+    const disposableAgyProcFs = makeFakeProcFs({
+      selfPid: 600,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy",
+          argv: ["/home/testuser/.local/bin/agy", "acp"],
+          env: { PATH: "/usr/bin:/bin" },
+        },
+        600: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-disposable-spoof" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: disposableAgyProcFs })).toBe("");
+
+    const wrongSrvPidProcFs = makeFakeProcFs({
+      selfPid: 600,
+      files: baseFiles,
+      fileStats: {
+        ...baseStats,
+        [`${shellsDir}/999-other`]: {
+          dev: 1,
+          ino: 80,
+          uid: 1000,
+          mode: 0o040700,
+          isFile: false,
+        },
+      },
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy",
+          argv: ["/home/testuser/.local/bin/agy", "acp"],
+          env: { PATH: `${shellsDir}/999-other/bin:/usr/bin:/bin` },
+        },
+        600: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-wrong-srv" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: wrongSrvPidProcFs })).toBe("");
+
+    const tmpAgyProcFs = makeFakeProcFs({
+      selfPid: 600,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/tmp/agy",
+          argv: ["/tmp/agy", "acp"],
+          env: { PATH: `${sessionShell}/bin:/usr/bin:/bin` },
+        },
+        600: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-tmp-spoof" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: tmpAgyProcFs })).toBe("");
+  });
+
+  it("steps past at most two verified macOS SIP-stripped system shell hops under a shared provider and rejects Linux or untagged wrappers", () => {
+    const shellsDir = "/Users/testuser/.t3/userdata/antigravity-shells";
+    const sessionShell = `${shellsDir}/100-mac1`;
+    const baseFiles = {
+      "/Users/testuser/.t3/userdata/server-runtime.json": JSON.stringify({ pid: 100 }),
+    };
+    const rootShellStat: ProcStatMeta = {
+      dev: 1,
+      ino: 90,
+      uid: 0,
+      mode: 0o100755,
+      isFile: true,
+    };
+    const baseStats: Record<string, ProcStatMeta> = {
+      "/Users/testuser/.t3/userdata/server-runtime.json": {
+        dev: 1,
+        ino: 77,
+        uid: 501,
+        mode: 0o100600,
+        isFile: true,
+      },
+      [shellsDir]: { dev: 1, ino: 78, uid: 501, mode: 0o040700, isFile: false },
+      [sessionShell]: { dev: 1, ino: 79, uid: 501, mode: 0o040700, isFile: false },
+      [`${sessionShell}/bin`]: { dev: 1, ino: 80, uid: 501, mode: 0o040755, isFile: false },
+      "/bin/zsh": rootShellStat,
+      "/bin/bash": rootShellStat,
+      "/bin/dash": rootShellStat,
+      "/bin/sh": rootShellStat,
+    };
+    const baseProcs: Record<number, FakeProcEntry> = {
+      100: {
+        ppid: 1,
+        comm: "node",
+        exe: "/opt/marscode/node",
+        argv: ["/opt/marscode/node", "/opt/marscode/apps/server/dist/bin.mjs"],
+        exeStat: { dev: 10, ino: 20 },
+      },
+      200: {
+        ppid: 100,
+        comm: "agy",
+        exe: "/Users/testuser/.local/bin/agy",
+        argv: ["/Users/testuser/.local/bin/agy", "acp"],
+        env: { PATH: `${sessionShell}/bin:/usr/bin:/bin` },
+      },
+    };
+
+    const twoSipHopsDarwin = makeFakeProcFs({
+      platform: "darwin",
+      uid: 501,
+      canonicalHome: "/Users/testuser",
+      selfPid: 500,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        ...baseProcs,
+        300: {
+          ppid: 200,
+          comm: "zsh",
+          exe: "/bin/zsh",
+          argv: ["/bin/zsh", "-c", "git push; true"],
+          env: null,
+        },
+        400: {
+          ppid: 300,
+          comm: "bash",
+          exe: "/bin/bash",
+          argv: ["/bin/bash", "-p", "git-shim.sh"],
+          env: null,
+        },
+        500: {
+          ppid: 400,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-darwin-sip-2hop" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: twoSipHopsDarwin })).toBe("thread-darwin-sip-2hop");
+
+    const threeSipHopsDarwin = makeFakeProcFs({
+      platform: "darwin",
+      uid: 501,
+      canonicalHome: "/Users/testuser",
+      selfPid: 600,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        ...baseProcs,
+        300: { ppid: 200, comm: "zsh", exe: "/bin/zsh", argv: ["/bin/zsh", "-c", "x"], env: null },
+        400: {
+          ppid: 300,
+          comm: "bash",
+          exe: "/bin/bash",
+          argv: ["/bin/bash", "-c", "y"],
+          env: null,
+        },
+        500: {
+          ppid: 400,
+          comm: "dash",
+          exe: "/bin/dash",
+          argv: ["/bin/dash", "-c", "z"],
+          env: null,
+        },
+        600: {
+          ppid: 500,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-darwin-sip-3hop" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: threeSipHopsDarwin })).toBe("");
+
+    const untaggedWrapperUnderSip = makeFakeProcFs({
+      platform: "darwin",
+      uid: 501,
+      canonicalHome: "/Users/testuser",
+      selfPid: 500,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        ...baseProcs,
+        300: {
+          ppid: 200,
+          comm: "zsh",
+          exe: "/bin/zsh",
+          argv: ["/bin/zsh", "-c", "node wrap.mjs"],
+          env: null,
+        },
+        400: {
+          ppid: 300,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: ["node", "wrap.mjs"],
+          env: { PATH: "/usr/bin:/bin" },
+        },
+        500: {
+          ppid: 400,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-untagged-escape" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: untaggedWrapperUnderSip })).toBe("");
+
+    const linuxNoSipSkip = makeFakeProcFs({
+      platform: "linux",
+      uid: 501,
+      canonicalHome: "/Users/testuser",
+      selfPid: 400,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        ...baseProcs,
+        300: { ppid: 200, comm: "zsh", exe: "/bin/zsh", argv: ["/bin/zsh", "-c", "x"], env: null },
+        400: {
+          ppid: 300,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-linux-must-not-skip" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: linuxNoSipSkip })).toBe("");
+
+    const nonEmptyEnvSipShell = makeFakeProcFs({
+      platform: "darwin",
+      uid: 501,
+      canonicalHome: "/Users/testuser",
+      selfPid: 400,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        ...baseProcs,
+        300: {
+          ppid: 200,
+          comm: "zsh",
+          exe: "/bin/zsh",
+          argv: ["/bin/zsh", "-c", "x"],
+          env: { PATH: "/usr/bin:/bin" },
+        },
+        400: {
+          ppid: 300,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-nonempty-env-must-not-skip" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: nonEmptyEnvSipShell })).toBe("");
+
+    const nonRootOrWritableShell = makeFakeProcFs({
+      platform: "darwin",
+      uid: 501,
+      canonicalHome: "/Users/testuser",
+      selfPid: 400,
+      files: baseFiles,
+      fileStats: {
+        ...baseStats,
+        "/bin/zsh": { dev: 1, ino: 90, uid: 501, mode: 0o100755, isFile: true },
+        "/bin/bash": { dev: 1, ino: 91, uid: 0, mode: 0o100777, isFile: true },
+      },
+      procs: {
+        ...baseProcs,
+        300: { ppid: 200, comm: "zsh", exe: "/bin/zsh", argv: ["/bin/zsh", "-c", "x"], env: null },
+        400: {
+          ppid: 300,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-bad-shell-owner" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: nonRootOrWritableShell })).toBe("");
+
+    const deletedSipShell = makeFakeProcFs({
+      platform: "darwin",
+      uid: 501,
+      canonicalHome: "/Users/testuser",
+      selfPid: 400,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        ...baseProcs,
+        300: {
+          ppid: 200,
+          comm: "zsh",
+          exe: "/bin/zsh (deleted)",
+          argv: ["/bin/zsh", "-c", "x"],
+          env: null,
+        },
+        400: {
+          ppid: 300,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-deleted-sip-shell" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: deletedSipShell })).toBe("");
+
+    expect(resolveSharedProviderThreadId([400], 0, twoSipHopsDarwin)).toBe("");
+    expect(resolveSharedProviderThreadId([400, 300], 2, twoSipHopsDarwin)).toBe("");
+  });
+
+  it("hardens codex app-server, process-launcher hop, and antigravity session shell PATH verification", () => {
+    const shellsDir = "/home/testuser/.t3/userdata/antigravity-shells";
+    const sessionShell = `${shellsDir}/100-abc123`;
+    const baseFiles = {
+      "/home/testuser/.t3/userdata/server-runtime.json": JSON.stringify({ pid: 100 }),
+    };
+    const baseStats: Record<string, ProcStatMeta> = {
+      "/home/testuser/.t3/userdata/server-runtime.json": {
+        dev: 1,
+        ino: 77,
+        uid: 1000,
+        mode: 0o100600,
+        isFile: true,
+      },
+      [shellsDir]: { dev: 1, ino: 78, uid: 1000, mode: 0o040700, isFile: false },
+      [sessionShell]: { dev: 1, ino: 79, uid: 1000, mode: 0o040700, isFile: false },
+      [`${sessionShell}/bin`]: { dev: 1, ino: 80, uid: 1000, mode: 0o040755, isFile: false },
+      "/usr/local/lib/node_modules/@openai/codex/bin/codex.js": {
+        dev: 1,
+        ino: 81,
+        uid: 1000,
+        mode: 0o100755,
+        isFile: true,
+      },
+    };
+    const serverProc: FakeProcEntry = {
+      ppid: 1,
+      comm: "node",
+      exe: "/usr/bin/node",
+      argv: ["/usr/bin/node", "/opt/marscode/apps/server/dist/bin.mjs"],
+      exeStat: { dev: 10, ino: 20 },
+    };
+
+    const spoofedCodexArgv0 = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "sh",
+          exe: "/bin/sh",
+          argv: ["codex", "-c", "true", "app-server"],
+          cgroup: "0::/user.slice/app-t3code-agents-abc123.slice/t3code-codex-1.scope\n",
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-spoof-argv0" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: spoofedCodexArgv0 })).toBe("");
+
+    const emptyExeCodex = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: { ppid: 100, comm: "codex", exe: "", argv: ["codex", "app-server"] },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-empty-exe" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: emptyExeCodex })).toBe("");
+
+    const tmpCodex = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: { ppid: 100, comm: "codex", exe: "/tmp/codex", argv: ["/tmp/codex", "app-server"] },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-tmp-codex" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: tmpCodex })).toBe("");
+
+    const nodeWrappedCodexDarwin = makeFakeProcFs({
+      platform: "darwin",
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: [
+            "/opt/homebrew/bin/node",
+            "/usr/local/lib/node_modules/@openai/codex/bin/codex.js",
+            "app-server",
+          ],
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/opt/homebrew/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-node-codex-ok" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: nodeWrappedCodexDarwin })).toBe("thread-node-codex-ok");
+
+    const singleLauncherHop = makeFakeProcFs({
+      selfPid: 400,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["/usr/bin/node", "__process-launcher"],
+          exeStat: { dev: 10, ino: 20 },
+        },
+        300: {
+          ppid: 200,
+          comm: "bash",
+          exe: "/bin/bash",
+          argv: ["/bin/bash"],
+          env: { T3CODE_THREAD_ID: "thread-launcher-1hop" },
+        },
+        400: {
+          ppid: 300,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: singleLauncherHop })).toBe("thread-launcher-1hop");
+
+    const untaggedSameBinaryNode = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["/usr/bin/node", "/opt/random/helper.mjs"],
+          exeStat: { dev: 10, ino: 20 },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          exeStat: { dev: 10, ino: 20 },
+          env: { T3CODE_THREAD_ID: "thread-forged-same-node" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: untaggedSameBinaryNode })).toBe("");
+
+    const doubleLauncherHop = makeFakeProcFs({
+      selfPid: 400,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["/usr/bin/node", "__process-launcher"],
+          exeStat: { dev: 10, ino: 20 },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["/usr/bin/node", "__process-launcher"],
+          exeStat: { dev: 10, ino: 20 },
+        },
+        400: {
+          ppid: 300,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-double-launcher" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: doubleLauncherHop })).toBe("");
+
+    const trailingSlashAndEmptyPath = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy (deleted)",
+          argv: ["/home/testuser/.local/bin/agy", "acp"],
+          env: { PATH: `::${sessionShell}/bin/:/usr/bin:` },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-trailing-slash-ok" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: trailingSlashAndEmptyPath })).toBe(
+      "thread-trailing-slash-ok",
+    );
+
+    const tmpDeletedAgy = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/tmp/agy (deleted)",
+          argv: ["/tmp/agy", "acp"],
+          env: { PATH: `${sessionShell}/bin:/usr/bin` },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-tmp-deleted" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: tmpDeletedAgy })).toBe("");
+
+    const relativePathSpoof = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      realpaths: { bin: `${sessionShell}/bin`, "./bin": `${sessionShell}/bin` },
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy",
+          argv: ["/home/testuser/.local/bin/agy", "acp"],
+          env: { PATH: "bin:./bin:/usr/bin" },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-rel-path" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: relativePathSpoof })).toBe("");
+
+    const tmpSymlinkPathSpoof = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: baseStats,
+      realpaths: { "/tmp/evil/bin": `${sessionShell}/bin` },
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy",
+          argv: ["/home/testuser/.local/bin/agy", "acp"],
+          env: { PATH: "/tmp/evil/bin:/usr/bin" },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-tmp-symlink" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: tmpSymlinkPathSpoof })).toBe("");
+
+    const fileBinOrMissingBin = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: {
+        ...baseStats,
+        [`${sessionShell}/bin`]: { dev: 1, ino: 80, uid: 1000, mode: 0o100755, isFile: true },
+      },
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy",
+          argv: ["/home/testuser/.local/bin/agy", "acp"],
+          env: { PATH: `${sessionShell}/bin:/usr/bin` },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-file-bin" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: fileBinOrMissingBin })).toBe("");
+
+    const permissiveShellDir = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: {
+        ...baseStats,
+        [sessionShell]: { dev: 1, ino: 79, uid: 1000, mode: 0o040755, isFile: false },
+      },
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy",
+          argv: ["/home/testuser/.local/bin/agy", "acp"],
+          env: { PATH: `${sessionShell}/bin:/usr/bin` },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-perm-dir" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: permissiveShellDir })).toBe("");
+
+    const emptySuffixShellDir = makeFakeProcFs({
+      selfPid: 300,
+      files: baseFiles,
+      fileStats: {
+        ...baseStats,
+        [`${shellsDir}/100-`]: { dev: 1, ino: 82, uid: 1000, mode: 0o040700, isFile: false },
+        [`${shellsDir}/100-/bin`]: { dev: 1, ino: 83, uid: 1000, mode: 0o040755, isFile: false },
+      },
+      procs: {
+        100: serverProc,
+        200: {
+          ppid: 100,
+          comm: "agy",
+          exe: "/home/testuser/.local/bin/agy",
+          argv: ["/home/testuser/.local/bin/agy", "acp"],
+          env: { PATH: `${shellsDir}/100-/bin:/usr/bin` },
+        },
+        300: {
+          ppid: 200,
+          comm: "node",
+          exe: "/usr/bin/node",
+          argv: ["node", "marscode-host-guard"],
+          env: { T3CODE_THREAD_ID: "thread-empty-suffix" },
+        },
+      },
+    });
+    expect(resolveT3ThreadId({}, { procFs: emptySuffixShellDir })).toBe("");
   });
 
   it("handles real Unix grant socket roundtrips: blocking approve, blocking deny, non-blocking enqueue, and ownerAllowed", async () => {
