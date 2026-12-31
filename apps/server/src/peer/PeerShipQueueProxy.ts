@@ -34,6 +34,7 @@ import {
   removeStaleGuardSocket,
   unlinkOwnedGuardSocket,
 } from "../devtools/GuardSocketPath.ts";
+import * as TrustedProviderRegistry from "../devtools/TrustedProviderRegistry.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -122,12 +123,16 @@ const make = Effect.fn("PeerShipQueueProxy.make")(function* (
   const settings = yield* ServerSettings.ServerSettingsService;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const httpClient = yield* HttpClient.HttpClient;
+  const trustedProviders = yield* TrustedProviderRegistry.TrustedProviderRegistry;
   const socketPath = options.socketPath ?? defaultShipQueueForwardSocketPath();
   const statePath =
     options.statePath ?? (options.socketPath ? undefined : defaultShipQueueForwardStatePath());
   const shortTimeoutMs = options.shortTimeoutMs ?? DEFAULT_SHORT_REQUEST_TIMEOUT_MS;
   const submitTimeoutMs = options.submitTimeoutMs ?? DEFAULT_SUBMIT_REQUEST_TIMEOUT_MS;
-  const resolvePeerThreadId = options.resolvePeerThreadId ?? defaultResolvePeerThreadId;
+  const resolvePeerThreadId =
+    options.resolvePeerThreadId ??
+    ((socket, peerPlatform) =>
+      defaultResolvePeerThreadId(socket, peerPlatform, trustedProviders.snapshotSharedProviders()));
   const services = yield* Effect.context<never>();
   const runPromise = Effect.runPromiseWith(services);
 

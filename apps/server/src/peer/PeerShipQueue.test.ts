@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   PEER_LINK_SHIP_QUEUE_CANCEL_ROUTE,
@@ -40,6 +41,7 @@ import * as Layer from "effect/Layer";
 
 import { makeShipQueueJobEndNotices } from "../devtools/ShipQueueJobEndNotice.ts";
 import { makeShipQueueThreadHolds } from "../devtools/ShipQueueThreadHoldSync.ts";
+import * as TrustedProviderRegistry from "../devtools/TrustedProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
@@ -2064,5 +2066,199 @@ describe("PeerLink ship-queue forwarding", () => {
         });
         expect(status).toBe("worker=unavailable");
       }),
+  );
+
+  it.live.skipIf(
+    HostProcess.Platform.defaultValue() !== "linux" &&
+      HostProcess.Platform.defaultValue() !== "darwin",
+  )(
+    "forwards verified threadId from registered shared provider processes through PeerShipQueueProxy",
+    () =>
+      Effect.gen(function* () {
+        const controllerDescriptor = descriptorOf(
+          EnvironmentId.make("env-controller-shared-proxy"),
+          "Controller",
+          { linkShipQueue: true },
+        );
+        const spokeDescriptor = descriptorOf(EnvironmentId.make("env-spoke-shared-proxy"), "Spoke");
+        const queueRoot = mkTempDir("t3-peer-sq-shared-queue-");
+        const receivedThreadIds: Array<string | undefined> = [];
+        const baseReceiver = PeerShipQueueReceiver.makePeerShipQueueReceiver({
+          queueRoot,
+          startWorker: () => "worker=mock",
+        });
+        const receiver: PeerShipQueueReceiver.PeerShipQueueReceiver["Service"] = {
+          ...baseReceiver,
+          submit: async (req) => {
+            receivedThreadIds.push(req.threadId);
+            return {
+              httpStatus: 200,
+              exitCode: 0,
+              stdout: "job=777\n",
+              stderr: "",
+            };
+          },
+        };
+
+        const controller = yield* serveShipQueuePeer(
+          controllerDescriptor,
+          ShipQueuePeerHttp.layer.pipe(
+            Layer.provide(Layer.succeed(PeerShipQueueReceiver.PeerShipQueueReceiver, receiver)),
+          ),
+        );
+
+        const sockPath = mkSockPath("t3sqsp-");
+        const trustedRegistry = TrustedProviderRegistry.makeTrustedProviderRegistry();
+        const proxyCtx = yield* Layer.build(
+          PeerShipQueueProxy.makeProxyLayer({ socketPath: sockPath }).pipe(
+            Layer.provideMerge(layerLinkingEnvironment(spokeDescriptor)),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(
+              Layer.succeed(TrustedProviderRegistry.TrustedProviderRegistry, trustedRegistry),
+            ),
+          ),
+        );
+        const links = Context.get(proxyCtx, PeerLinks.PeerLinks);
+        const settings = Context.get(proxyCtx, ServerSettings.ServerSettingsService);
+        yield* linkTo(links, controller, "full-access");
+        yield* settings.updateSettings({
+          plugins: { shipQueue: { controllerPeerId: controllerDescriptor.environmentId } },
+        });
+
+        const dir = mkTempDir("t3-peer-sq-shared-sim-");
+        const clientScript = NodePath.join(dir, "submit_client.mjs");
+        NodeFS.writeFileSync(
+          clientScript,
+          `import * as net from "node:net";
+const sock = process.argv[2];
+const c = net.connect(sock);
+let buf = "";
+let stderr = "";
+c.on("data", (chunk) => {
+  buf += chunk.toString("utf8");
+  const lines = buf.split("\\n");
+  buf = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const ev = JSON.parse(line);
+    if (ev.type === "stderr") stderr += ev.data ?? "";
+    if (ev.type === "exit") {
+      c.end();
+      process.stdout.write(JSON.stringify({ ...ev, ...(stderr ? { stderr } : {}) }));
+    }
+  }
+});
+c.write(JSON.stringify({
+  v: 1,
+  op: "submit",
+  repo: "owner/app",
+  branch: "feat/shared-proxy",
+  headSha: "1111111111111111111111111111111111111111",
+  title: "Test shared proxy submit",
+  body: "Closes #1\\n",
+  review: { source: "file", log: "OK\\n" },
+  noStart: true,
+  skipPreflight: true,
+  bundleBase64: "QQ==",
+}) + "\\n");
+`,
+          "utf8",
+        );
+
+        const simScript = NodePath.join(dir, "shared_sim.mjs");
+        NodeFS.writeFileSync(
+          simScript,
+          `import * as cp from "node:child_process";
+import * as readline from "node:readline";
+const client = process.argv[2];
+const sock = process.argv[3];
+process.stdout.write("READY\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  const env = { ...process.env, T3CODE_THREAD_ID: req.tid };
+  const out = cp.execFileSync(process.execPath, [client, sock], { env, encoding: "utf8" });
+  process.stdout.write(out.trim() + "\\n");
+});
+`,
+          "utf8",
+        );
+
+        const untaggedEnv: NodeJS.ProcessEnv = { ...process.env };
+        delete untaggedEnv.T3CODE_THREAD_ID;
+        yield* Effect.promise(async () => {
+          const sim = NodeChildProcess.spawn(
+            process.execPath,
+            [simScript, clientScript, sockPath],
+            {
+              env: untaggedEnv,
+              stdio: ["pipe", "pipe", "pipe"],
+            },
+          );
+          let simStderr = "";
+          sim.stderr.on("data", (chunk: Buffer) => {
+            simStderr += chunk.toString("utf8");
+          });
+          const readLine = (): Promise<string> =>
+            new Promise((resolve, reject) => {
+              let buf = "";
+              const cleanup = () => {
+                sim.stdout.off("data", onData);
+                sim.off("error", onError);
+                sim.off("exit", onExit);
+              };
+              const onData = (chunk: Buffer) => {
+                buf += chunk.toString("utf8");
+                const idx = buf.indexOf("\n");
+                if (idx !== -1) {
+                  cleanup();
+                  resolve(buf.slice(0, idx).trim());
+                }
+              };
+              const onError = (err: Error) => {
+                cleanup();
+                reject(err);
+              };
+              const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+                cleanup();
+                reject(
+                  new Error(
+                    `shared proxy simulator exited early (code=${code}, signal=${signal}): ${simStderr.trim()}`,
+                  ),
+                );
+              };
+              sim.stdout.on("data", onData);
+              sim.once("error", onError);
+              sim.once("exit", onExit);
+            });
+          try {
+            expect(await readLine()).toBe("READY");
+            const ask = async (tid: string) => {
+              const linePromise = readLine();
+              sim.stdin.write(`${JSON.stringify({ tid })}\n`);
+              return JSON.parse(await linePromise) as { type: string; code: number };
+            };
+
+            const before = await ask("thread-spoke-shared-agy");
+            expect(before).toEqual({ type: "exit", code: 0 });
+            expect(receivedThreadIds).toEqual([undefined]);
+
+            const release = trustedRegistry.registerSharedProvider(sim.pid!);
+            try {
+              const during = await ask("thread-spoke-shared-agy");
+              expect(during).toEqual({ type: "exit", code: 0 });
+              expect(receivedThreadIds).toEqual([undefined, "thread-spoke-shared-agy"]);
+            } finally {
+              release();
+            }
+
+            const after = await ask("thread-spoke-shared-agy");
+            expect(after).toEqual({ type: "exit", code: 0 });
+            expect(receivedThreadIds).toEqual([undefined, "thread-spoke-shared-agy", undefined]);
+          } finally {
+            sim.kill("SIGTERM");
+          }
+        });
+      }).pipe(Effect.scoped),
   );
 });

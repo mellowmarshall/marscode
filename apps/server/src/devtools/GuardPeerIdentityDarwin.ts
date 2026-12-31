@@ -17,7 +17,7 @@ libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
 me = os.getpid()
 me_uid = os.getuid()
 UNTRUSTED_EXE_PFX = ("/tmp/", "/var/tmp/", "/dev/shm/", "/private/tmp/", "/private/var/tmp/", "/var/folders/", "/private/var/folders/")
-DARWIN_SIP_SHELLS = ("/bin/sh", "/bin/bash", "/bin/zsh")
+DARWIN_SIP_SHELLS = ("/bin/sh", "/bin/bash", "/bin/dash", "/bin/zsh")
 APPLE_AUXV_KEYS = {"executable_path", "ptr_munge", "main_stack", "executable_file", "dyld_file", "executable_cdhash", "executable_boothash", "th_port", "security_config", "malloc_entropy", "stack_guard", "pfz", "dyld_flags", "arm64e_abi"}
 
 def read_socket_info(p, fd):
