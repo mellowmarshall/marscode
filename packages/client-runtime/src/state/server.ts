@@ -1293,6 +1293,7 @@ export function createServerEnvironmentAtoms<R, E>(
       const aliases = settings?.usageModelAliases ?? {};
       const instances = settings?.providerInstances ?? {};
       return JSON.stringify([
+        settings?.usageHistoryRetentionDays,
         get(usagePricesAtom(environmentId)),
         Object.keys(aliases)
           .sort()

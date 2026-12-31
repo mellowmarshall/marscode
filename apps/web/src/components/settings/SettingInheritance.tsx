@@ -90,7 +90,7 @@ function formatValue(
       : resolve(msg({ context: "setting value" })`Off`);
   }
   if (typeof value === "number") {
-    return key === "sidebarAutoSettleAfterDays"
+    return key === "sidebarAutoSettleAfterDays" || key === "usageHistoryRetentionDays"
       ? resolve(
           msg`${plural(
             { count: value },
@@ -117,6 +117,9 @@ function formatValue(
     if (key === "idleCompaction" || key === "compactIdleThreads") {
       const mode = IdleCompactionMode.literals.find((candidate) => candidate === value);
       if (mode) return idleCompactionModeLabel(mode, resolve);
+    }
+    if (key === "usageHistoryRetentionDays" && value === "unlimited") {
+      return resolve(msg("Keep all"));
     }
     return value === "" ? resolve(msg("Empty")) : value;
   }

@@ -57,6 +57,7 @@ import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
 import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage-selection";
 import { useUsage } from "../../state/usage";
+import { UsageRetentionNotice } from "./UsageRetentionNotice";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
@@ -426,8 +427,16 @@ export function UsagePage() {
     if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
   }, [showingLimits, connectedLimitsEnvironments]);
 
+  const shownWindowDays = showingKept
+    ? shownHourly
+      ? 1
+      : shownWindow.sinceDay === "2024-01-01"
+        ? 0
+        : enumerateDays(shownWindow.sinceDay, shownWindow.untilDay).length
+    : windowDays;
+
   const effectiveSinceDay =
-    windowDays === 0 && merged.daily.length > 0
+    shownWindowDays === 0 && merged.daily.length > 0
       ? (merged.daily[0]?.day ?? shownWindow.sinceDay)
       : shownWindow.sinceDay;
   const days = enumerateDays(effectiveSinceDay, shownWindow.untilDay);
@@ -670,6 +679,7 @@ export function UsagePage() {
               <UsageOverview
                 merged={merged}
                 shownWindow={shownWindow}
+                windowDays={shownWindowDays}
                 hour12={hour12}
                 days={days}
                 hours={hours}
@@ -679,6 +689,7 @@ export function UsagePage() {
                 hiddenProviders={hiddenProviders}
                 refreshingUsage={refreshingUsage}
                 showChatGptSharing={showChatGptSharing}
+                onRefreshUsage={refreshWindow}
                 onSelectModel={selectUsageModel}
               />
             )}
@@ -718,6 +729,7 @@ export function UsagePage() {
 export function UsageOverview({
   merged,
   shownWindow,
+  windowDays,
   hour12,
   days,
   hours,
@@ -727,10 +739,12 @@ export function UsageOverview({
   hiddenProviders,
   refreshingUsage,
   showChatGptSharing,
+  onRefreshUsage = () => {},
   onSelectModel,
 }: {
   readonly merged: MergedUsage;
   readonly shownWindow: UsageSummaryInput;
+  readonly windowDays?: number;
   readonly hour12: boolean;
   readonly days: readonly string[];
   readonly hours: readonly string[];
@@ -740,6 +754,7 @@ export function UsageOverview({
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly refreshingUsage: boolean;
   readonly showChatGptSharing: boolean;
+  readonly onRefreshUsage?: () => void;
   readonly onSelectModel: (key: string) => void;
 }) {
   const gt = useGT();
@@ -794,6 +809,14 @@ export function UsageOverview({
           {message}
         </p>
       ))}
+      {windowDays === undefined ? null : (
+        <UsageRetentionNotice
+          selectedEnvironments={selectedEnvironments}
+          windowDays={windowDays}
+          isHourly={shownHourly}
+          onRefresh={onRefreshUsage}
+        />
+      )}
       <section className="grid gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-5">
           <div className="flex flex-col gap-1">
