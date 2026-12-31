@@ -56,6 +56,7 @@ async function runSystemctl(
 ): Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }> {
   const res = await runServerProcess("systemctl", ["--user", ...args], {
     timeoutMs: SYSTEMCTL_TIMEOUT_MS,
+    failOnStdoutOverflow: true,
     env: { ...process.env, LC_ALL: "C" },
   });
   const ok = !res.timedOut && !res.outputExceeded && res.error === undefined && res.exitCode === 0;

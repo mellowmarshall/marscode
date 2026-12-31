@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Bridges non-Effect server callers onto the active Linux ProcessLauncher so they never fork the server process.
 import * as NodeChildProcess from "node:child_process";
+import * as NodePath from "node:path";
 
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -43,9 +44,9 @@ const FORCE_KILL_DELAY_MS = 1_500;
 const POST_TERMINATE_DRAIN_GRACE_MS = 2_000;
 
 /**
- * Spawns a child process through the active Linux ProcessLauncher helper when available so the
- * main server process is never forked directly. Falls back to `node:child_process.spawn` outside
- * a running Linux ProcessLauncher (macOS, Windows, standalone CLIs, or unit tests).
+ * Spawns through the active Linux ProcessLauncher helper when available, falling back to
+ * `node:child_process.spawn` otherwise. `options.signal` cancels via `LaunchedChild.kill` when
+ * routed through the launcher.
  */
 export function spawnServerChild(
   command: string,
@@ -95,6 +96,38 @@ function extractErrnoCode(error: unknown): string | undefined {
   return undefined;
 }
 
+function isPosixGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+function signalServerChildTree(
+  child: ServerChildProcess,
+  pid: number,
+  detachedGroup: boolean,
+  signal: NodeJS.Signals,
+): void {
+  if (detachedGroup && NodePath.sep === "/") {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch (error) {
+      // ESRCH means the entire process group is gone; never fall back to child.kill(pid) on a
+      // detached group where the leader may have exited and its PID could be reused.
+      if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return;
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // already exited
+  }
+}
+
 function killServerChildTree(
   child: ServerChildProcess,
   detachedGroup: boolean,
@@ -108,21 +141,9 @@ function killServerChildTree(
     }
     return undefined;
   }
-  const target = detachedGroup ? -pid : pid;
-  const send = (signal: NodeJS.Signals) => {
-    try {
-      process.kill(target, signal);
-    } catch {
-      try {
-        child.kill(signal);
-      } catch {
-        // already exited
-      }
-    }
-  };
-  send("SIGTERM");
+  signalServerChildTree(child, pid, detachedGroup, "SIGTERM");
   const forceTimer = setTimeout(() => {
-    send("SIGKILL");
+    signalServerChildTree(child, pid, detachedGroup, "SIGKILL");
   }, FORCE_KILL_DELAY_MS);
   forceTimer.unref();
   return forceTimer;
@@ -163,11 +184,13 @@ export function runServerProcess(
       ? options.maxStderrBytes
       : maxStdoutBytes;
   const detached = options.detached === true;
+  const isPosixDetached = detached && NodePath.sep === "/";
   const hasStdin = options.stdin !== undefined;
 
   return new Promise((resolve) => {
     let settled = false;
     let exited = false;
+    let terminated = false;
     let stdoutEnded = false;
     let stderrEnded = false;
     let exitCode: number | null = null;
@@ -185,25 +208,156 @@ export function runServerProcess(
     let stdoutBytes = 0;
     let stderrBytes = 0;
 
-    const child = spawnServerChild(command, args, {
-      cwd: options.cwd,
-      env: options.env,
-      detached,
-      stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"],
-      spawner: options.spawner,
-    });
+    let child: ServerChildProcess;
+    try {
+      child = spawnServerChild(command, args, {
+        cwd: options.cwd,
+        env: options.env,
+        detached,
+        stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"],
+        spawner: options.spawner,
+      });
+    } catch (err) {
+      resolve({
+        exitCode: null,
+        signalCode: null,
+        stdout: "",
+        stderr: "",
+        timedOut: false,
+        aborted: false,
+        outputExceeded: false,
+        error: err instanceof Error ? err.message : String(err),
+        errnoCode: extractErrnoCode(err),
+      });
+      return;
+    }
 
-    const cleanupTimers = () => {
+    const clearForceKillIfSafe = () => {
+      if (forceKillTimer === undefined) return;
+      if (!exited) return;
+      if (
+        isPosixDetached &&
+        terminated &&
+        child.pid !== undefined &&
+        isPosixGroupAlive(child.pid)
+      ) {
+        return;
+      }
+      clearTimeout(forceKillTimer);
+      forceKillTimer = undefined;
+    };
+
+    const onStdoutData = (chunk: Buffer | string) => {
+      if (settled || outputExceeded) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (stdoutBytes + buf.byteLength > maxStdoutBytes) {
+        if (options.failOnStdoutOverflow === true) {
+          outputExceeded = true;
+          terminate();
+          return;
+        }
+        const remaining = maxStdoutBytes - stdoutBytes;
+        if (remaining > 0) {
+          stdoutChunks.push(buf.subarray(0, remaining));
+          stdoutBytes += remaining;
+        }
+        return;
+      }
+      stdoutChunks.push(buf);
+      stdoutBytes += buf.byteLength;
+    };
+
+    const onStdoutDone = () => {
+      stdoutEnded = true;
+      maybeFinish();
+    };
+
+    const onStderrData = (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (stderrBytes + buf.byteLength > maxStderrBytes) {
+        const remaining = maxStderrBytes - stderrBytes;
+        if (remaining > 0) {
+          stderrChunks.push(buf.subarray(0, remaining));
+          stderrBytes += remaining;
+        }
+        return;
+      }
+      stderrChunks.push(buf);
+      stderrBytes += buf.byteLength;
+    };
+
+    const onStderrDone = () => {
+      stderrEnded = true;
+      maybeFinish();
+    };
+
+    const onStdinError = () => {
+      // Child may exit before consuming stdin.
+    };
+
+    const onSpawn = () => {
+      if (terminated && !exited && forceKillTimer === undefined) {
+        forceKillTimer = killServerChildTree(child, detached);
+      }
+    };
+
+    const onChildError = (err: unknown) => {
+      spawnError = err instanceof Error ? err.message : String(err);
+      errnoCode = extractErrnoCode(err);
+      finish();
+    };
+
+    const onChildExit = (code: number | null, sig: NodeJS.Signals | null) => {
+      exited = true;
+      exitCode = code;
+      signalCode = sig;
+      clearForceKillIfSafe();
+      if (stdoutEnded && stderrEnded) {
+        finish();
+      } else {
+        scheduleDrainGrace();
+      }
+    };
+
+    const cleanupResources = () => {
       if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
-      if (forceKillTimer !== undefined) clearTimeout(forceKillTimer);
       if (drainGraceTimer !== undefined) clearTimeout(drainGraceTimer);
+      clearForceKillIfSafe();
       options.signal?.removeEventListener("abort", onAbort);
+      child.off("spawn", onSpawn);
+      child.off("error", onChildError);
+      child.off("exit", onChildExit);
+      if (child.stdout) {
+        child.stdout.off("data", onStdoutData);
+        child.stdout.off("end", onStdoutDone);
+        child.stdout.off("close", onStdoutDone);
+        child.stdout.off("error", onStdoutDone);
+        if (!stdoutEnded && !child.stdout.destroyed) {
+          child.stdout.destroy();
+        }
+      }
+      if (child.stderr) {
+        child.stderr.off("data", onStderrData);
+        child.stderr.off("end", onStderrDone);
+        child.stderr.off("close", onStderrDone);
+        child.stderr.off("error", onStderrDone);
+        if (!stderrEnded && !child.stderr.destroyed) {
+          child.stderr.destroy();
+        }
+      }
+      if (child.stdin) {
+        child.stdin.off("error", onStdinError);
+        if (!child.stdin.destroyed) {
+          child.stdin.destroy();
+        }
+      }
     };
 
     const finish = () => {
       if (settled) return;
       settled = true;
-      cleanupTimers();
+      cleanupResources();
       resolve({
         exitCode,
         signalCode,
@@ -232,6 +386,7 @@ export function runServerProcess(
     };
 
     const terminate = () => {
+      terminated = true;
       if (forceKillTimer === undefined) {
         forceKillTimer = killServerChildTree(child, detached);
       }
@@ -256,98 +411,30 @@ export function runServerProcess(
 
     options.signal?.addEventListener("abort", onAbort, { once: true });
 
-    const stdout = child.stdout;
-    if (stdout) {
-      stdout.on("data", (chunk: Buffer | string) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        if (stdoutBytes + buf.byteLength > maxStdoutBytes) {
-          if (options.failOnStdoutOverflow === true) {
-            outputExceeded = true;
-            terminate();
-            return;
-          }
-          const remaining = maxStdoutBytes - stdoutBytes;
-          if (remaining > 0) {
-            stdoutChunks.push(buf.subarray(0, remaining));
-            stdoutBytes += remaining;
-          }
-          return;
-        }
-        stdoutChunks.push(buf);
-        stdoutBytes += buf.byteLength;
-      });
-      stdout.once("end", () => {
-        stdoutEnded = true;
-        maybeFinish();
-      });
-      stdout.once("close", () => {
-        stdoutEnded = true;
-        maybeFinish();
-      });
-      stdout.once("error", () => {
-        stdoutEnded = true;
-        maybeFinish();
-      });
+    if (child.stdout) {
+      child.stdout.on("data", onStdoutData);
+      child.stdout.once("end", onStdoutDone);
+      child.stdout.once("close", onStdoutDone);
+      child.stdout.once("error", onStdoutDone);
     } else {
       stdoutEnded = true;
     }
 
-    const stderr = child.stderr;
-    if (stderr) {
-      stderr.on("data", (chunk: Buffer | string) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        if (stderrBytes + buf.byteLength > maxStderrBytes) {
-          const remaining = maxStderrBytes - stderrBytes;
-          if (remaining > 0) {
-            stderrChunks.push(buf.subarray(0, remaining));
-            stderrBytes += remaining;
-          }
-          return;
-        }
-        stderrChunks.push(buf);
-        stderrBytes += buf.byteLength;
-      });
-      stderr.once("end", () => {
-        stderrEnded = true;
-        maybeFinish();
-      });
-      stderr.once("close", () => {
-        stderrEnded = true;
-        maybeFinish();
-      });
-      stderr.once("error", () => {
-        stderrEnded = true;
-        maybeFinish();
-      });
+    if (child.stderr) {
+      child.stderr.on("data", onStderrData);
+      child.stderr.once("end", onStderrDone);
+      child.stderr.once("close", onStderrDone);
+      child.stderr.once("error", onStderrDone);
     } else {
       stderrEnded = true;
     }
 
-    child.once("error", (err: unknown) => {
-      spawnError = err instanceof Error ? err.message : String(err);
-      errnoCode = extractErrnoCode(err);
-      finish();
-    });
-
-    child.once("exit", (code: number | null, sig: NodeJS.Signals | null) => {
-      exited = true;
-      exitCode = code;
-      signalCode = sig;
-      if (forceKillTimer !== undefined) {
-        clearTimeout(forceKillTimer);
-        forceKillTimer = undefined;
-      }
-      if (stdoutEnded && stderrEnded) {
-        finish();
-      } else {
-        scheduleDrainGrace();
-      }
-    });
+    child.once("spawn", onSpawn);
+    child.once("error", onChildError);
+    child.once("exit", onChildExit);
 
     if (hasStdin && child.stdin) {
-      child.stdin.on("error", () => {
-        // Child may exit before consuming stdin.
-      });
+      child.stdin.on("error", onStdinError);
       child.stdin.write(options.stdin, "utf8");
       child.stdin.end();
     }

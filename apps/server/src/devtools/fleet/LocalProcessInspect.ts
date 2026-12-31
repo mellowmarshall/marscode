@@ -42,7 +42,11 @@ export async function execFileSafe(
     !res.outputExceeded &&
     res.error === undefined &&
     res.exitCode === 0;
-  const exitCode = typeof res.exitCode === "number" ? res.exitCode : ok ? 0 : 1;
+  const exitCode = ok
+    ? 0
+    : typeof res.exitCode === "number" && res.exitCode !== 0
+      ? res.exitCode
+      : 1;
   const fallbackErr = res.timedOut
     ? `Command timed out after ${timeoutMs}ms`
     : res.outputExceeded

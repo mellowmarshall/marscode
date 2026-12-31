@@ -44,6 +44,15 @@ async function runAbortedProcess(isLinux: boolean) {
   return await promise;
 }
 
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
 describe("serverChildProcess", () => {
   it.live("falls back cleanly when no Linux ProcessLauncher is active", () =>
     Effect.gen(function* () {
@@ -60,56 +69,70 @@ describe("serverChildProcess", () => {
     }),
   );
 
-  it.live("enforces timeout, abort, stdin, stdout overflow, and ENOENT semantics", () =>
-    Effect.gen(function* () {
-      const platform = yield* HostProcess.Platform;
-      const isLinux = platform === "linux";
-      const env = cleanNodeEnv();
+  it.live(
+    "enforces timeout, abort, stdin, stdout overflow, ENOENT, sync spawn error, and execFileSafe exitCode",
+    () =>
+      Effect.gen(function* () {
+        const platform = yield* HostProcess.Platform;
+        const isLinux = platform === "linux";
+        const env = cleanNodeEnv();
 
-      const stdinRes = yield* Effect.promise(() =>
-        runServerProcess(
-          process.execPath,
-          [
-            "-e",
-            'let s=""; process.stdin.on("data", d => s += d); process.stdin.on("end", () => process.stdout.write(s.toUpperCase()));',
-          ],
-          { env, stdin: "hello-launcher" },
-        ),
-      );
-      expect(stdinRes.exitCode).toBe(0);
-      expect(stdinRes.stdout).toBe("HELLO-LAUNCHER");
+        const stdinRes = yield* Effect.promise(() =>
+          runServerProcess(
+            process.execPath,
+            [
+              "-e",
+              'let s=""; process.stdin.on("data", d => s += d); process.stdin.on("end", () => process.stdout.write(s.toUpperCase()));',
+            ],
+            { env, stdin: "hello-launcher" },
+          ),
+        );
+        expect(stdinRes.exitCode).toBe(0);
+        expect(stdinRes.stdout).toBe("HELLO-LAUNCHER");
 
-      const timeoutRes = yield* Effect.promise(() =>
-        runServerProcess(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
-          env,
-          detached: isLinux,
-          timeoutMs: 150,
-        }),
-      );
-      expect(timeoutRes.timedOut).toBe(true);
+        const timeoutRes = yield* Effect.promise(() =>
+          runServerProcess(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+            env,
+            detached: isLinux,
+            timeoutMs: 150,
+          }),
+        );
+        expect(timeoutRes.timedOut).toBe(true);
 
-      const abortRes = yield* Effect.promise(() => runAbortedProcess(isLinux));
-      expect(abortRes.aborted).toBe(true);
+        const abortRes = yield* Effect.promise(() => runAbortedProcess(isLinux));
+        expect(abortRes.aborted).toBe(true);
 
-      const overflowRes = yield* Effect.promise(() =>
-        runServerProcess(process.execPath, ["-e", 'process.stdout.write("x".repeat(2048))'], {
-          env,
-          maxStdoutBytes: 128,
-          failOnStdoutOverflow: true,
-        }),
-      );
-      expect(overflowRes.outputExceeded).toBe(true);
+        const overflowRes = yield* Effect.promise(() =>
+          runServerProcess(process.execPath, ["-e", 'process.stdout.write("x".repeat(2048))'], {
+            env,
+            maxStdoutBytes: 128,
+            failOnStdoutOverflow: true,
+          }),
+        );
+        expect(overflowRes.outputExceeded).toBe(true);
 
-      const missingRes = yield* Effect.promise(() =>
-        runServerProcess("/nonexistent/marscode-missing-bin-xyz", []),
-      );
-      expect(missingRes.errnoCode).toBe("ENOENT");
-      expect(missingRes.error).toBeDefined();
-    }),
+        // Regression (#5): execFileSafe must return exitCode !== 0 when ok === false on maxBuffer overflow
+        const safeOverflow = yield* Effect.promise(() =>
+          execFileSafe("/bin/sh", ["-c", 'head -c 512 /dev/zero | tr "\\0" x'], 5_000, 64),
+        );
+        expect(safeOverflow.ok).toBe(false);
+        expect(safeOverflow.exitCode).toBe(1);
+
+        const missingRes = yield* Effect.promise(() =>
+          runServerProcess("/nonexistent/marscode-missing-bin-xyz", []),
+        );
+        expect(missingRes.errnoCode).toBe("ENOENT");
+        expect(missingRes.error).toBeDefined();
+
+        // Regression (#4): synchronous NodeChildProcess.spawn throw (NUL byte) must resolve with error, not reject
+        const invalidArgRes = yield* Effect.promise(() => runServerProcess("bad\0bin", []));
+        expect(invalidArgRes.exitCode).toBeNull();
+        expect(invalidArgRes.error).toBeDefined();
+      }),
   );
 
   it.live(
-    "routes runServerProcess, CliProcessExec, execFileSafe, and spawnServerChild through the Linux ProcessLauncher helper instead of forking the server",
+    "routes runServerProcess, CliProcessExec, execFileSafe, and spawnServerChild through the Linux ProcessLauncher helper and cleans up detached groups and hung pipes",
     () =>
       Effect.gen(function* () {
         const platform = yield* HostProcess.Platform;
@@ -165,7 +188,7 @@ describe("serverChildProcess", () => {
             expect(cliRes.ok).toBe(true);
             expect((cliRes.data as { ppid?: number })?.ppid).toBe(launcherPid);
 
-            // 4. spawnServerChild (used by PeerNameLookup) must launch via ProcessLauncher
+            // 4. spawnServerChild (used by PeerNameLookup) must launch via ProcessLauncher; await both exit and stdout end
             const spawnedPpid = yield* Effect.promise(
               () =>
                 new Promise<number>((resolve, reject) => {
@@ -175,12 +198,22 @@ describe("serverChildProcess", () => {
                     { env, stdio: ["ignore", "pipe", "pipe"] },
                   );
                   let out = "";
+                  let exited = false;
+                  let ended = false;
+                  const maybeResolve = () => {
+                    if (exited && ended) resolve(Number(out.trim()));
+                  };
                   child.stdout?.on("data", (chunk: Buffer) => {
                     out += chunk.toString("utf8");
                   });
+                  child.stdout?.once("end", () => {
+                    ended = true;
+                    maybeResolve();
+                  });
                   child.once("error", reject);
                   child.once("exit", () => {
-                    setImmediate(() => resolve(Number(out.trim())));
+                    exited = true;
+                    maybeResolve();
                   });
                 }),
             );
@@ -216,6 +249,27 @@ describe("serverChildProcess", () => {
               runServerProcess("/nonexistent/marscode-launcher-missing-bin-xyz", []),
             );
             expect(missingThroughLauncher.errnoCode).toBe("ENOENT");
+
+            // 6. Regression (#2 & #3): detached leader exits on SIGTERM while a SIGTERM-ignoring
+            // grandchild holds stdout open -> runServerProcess settles cleanly AND SIGKILL kills the grandchild
+            const gcPidFile = path.join(tmpDir, "grandchild.pid");
+            const gcRes = yield* Effect.promise(() =>
+              runServerProcess(
+                "/bin/sh",
+                [
+                  "-c",
+                  `trap "" TERM; sleep 30 & echo $! > "${gcPidFile}"; trap "exit 0" TERM; while :; do sleep 1; done`,
+                ],
+                { env, detached: true, timeoutMs: 250 },
+              ),
+            );
+            expect(gcRes.timedOut).toBe(true);
+            const gcPidText = yield* fs.readFileString(gcPidFile);
+            const gcPid = Number(gcPidText.trim());
+            expect(Number.isInteger(gcPid) && gcPid > 1).toBe(true);
+            yield* Effect.promise(() =>
+              expect.poll(() => isPidAlive(gcPid), { timeout: 4_000 }).toBe(false),
+            );
           }),
           Effect.gen(function* () {
             yield* fs.remove(tmpDir, { recursive: true, force: true }).pipe(Effect.ignore);

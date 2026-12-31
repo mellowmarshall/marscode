@@ -128,7 +128,7 @@ async function defaultSshRunner(
       remoteScript,
     ],
     {
-      stdin: options.stdin ?? "",
+      ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
       timeoutMs,
       maxStdoutBytes: 256 * 1024,
       maxStderrBytes: 32 * 1024,

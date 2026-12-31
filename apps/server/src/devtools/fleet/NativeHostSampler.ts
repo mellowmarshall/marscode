@@ -185,7 +185,7 @@ async function defaultExecNvidiaSmi(): Promise<string | null> {
       ["--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
       { timeoutMs: NV_TIMEOUT_MS, maxStdoutBytes: 64 * 1024, maxStderrBytes: 64 * 1024 },
     );
-    if (!res.timedOut && !res.error && res.exitCode === 0 && res.stdout.trim()) {
+    if (!res.timedOut && res.error === undefined && res.exitCode === 0 && res.stdout.trim()) {
       return res.stdout;
     }
   }

@@ -34,7 +34,10 @@ function defaultLinkDirs(homeDir: string): ReadonlyArray<string> {
 
 /** The user's crontab; a failure or no crontab reads as empty. */
 async function readCrontab(): Promise<string> {
-  const res = await runServerProcess("crontab", ["-l"], { timeoutMs: CRONTAB_TIMEOUT_MS });
+  const res = await runServerProcess("crontab", ["-l"], {
+    timeoutMs: CRONTAB_TIMEOUT_MS,
+    failOnStdoutOverflow: true,
+  });
   return !res.timedOut && !res.outputExceeded && res.error === undefined && res.exitCode === 0
     ? res.stdout
     : "";
