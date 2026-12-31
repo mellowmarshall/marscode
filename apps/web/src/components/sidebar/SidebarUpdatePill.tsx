@@ -145,11 +145,9 @@ function SidebarUpdateControl() {
   // The desktop updates this machine, whose policy the primary environment reports.
   const updatesDenial = managedUpdatesDenial(usePrimaryManagedPolicy(), messages);
   const [isActionPending, setIsActionPending] = useState(false);
-  const [providerCheck, setProviderCheck] = useState<"button" | "dialog" | null>(null);
+  const [isCheckingProviders, setIsCheckingProviders] = useState(false);
   const [isDesktopDialogChecking, setIsDesktopDialogChecking] = useState(false);
-  const dialogCheckSeqRef = useRef(0);
   const desktopDialogCheckInFlightRef = useRef(false);
-  const isCheckingProviders = providerCheck === "button";
   const [isConfirmingEverything, setIsConfirmingEverything] = useState(false);
   const [releaseNotesOpen, setReleaseNotesOpen] = useState(false);
   const [checkAnimationKey, setCheckAnimationKey] = useState(0);
@@ -244,10 +242,6 @@ function SidebarUpdateControl() {
       // A screen reader's press can move focus to the dialog without Base UI closing the popover.
       setReleaseNotesOpen(false);
       setIsConfirmingEverything(true);
-      const seq = dialogCheckSeqRef.current + 1;
-      dialogCheckSeqRef.current = seq;
-      setProviderCheck("dialog");
-      const checks: Array<Promise<unknown>> = [checkProviderUpdates({ quiet: true })];
       if (
         !desktopDialogCheckInFlightRef.current &&
         shouldCheckDesktopUpdateOnDialogOpen(bridge, state)
@@ -255,23 +249,17 @@ function SidebarUpdateControl() {
         desktopDialogCheckInFlightRef.current = true;
         setIsDesktopDialogChecking(true);
         try {
-          checks.push(
-            Promise.resolve(bridge.checkForUpdate()).finally(() => {
+          void Promise.resolve(bridge.checkForUpdate())
+            .catch(() => undefined)
+            .finally(() => {
               desktopDialogCheckInFlightRef.current = false;
               setIsDesktopDialogChecking(false);
-            }),
-          );
-        } catch (error) {
+            });
+        } catch {
           desktopDialogCheckInFlightRef.current = false;
           setIsDesktopDialogChecking(false);
-          checks.push(Promise.reject(error));
         }
       }
-      void Promise.allSettled(checks).finally(() => {
-        if (dialogCheckSeqRef.current === seq) {
-          setProviderCheck((current) => (current === "dialog" ? null : current));
-        }
-      });
       return;
     }
 
@@ -319,8 +307,8 @@ function SidebarUpdateControl() {
           }),
         );
       });
-    setProviderCheck("button");
-    const providersChecked = checkProviderUpdates().finally(() => setProviderCheck(null));
+    setIsCheckingProviders(true);
+    const providersChecked = checkProviderUpdates().finally(() => setIsCheckingProviders(false));
     void Promise.allSettled([appCheck, providersChecked]).then(() => setIsActionPending(false));
   };
 
@@ -390,9 +378,7 @@ function SidebarUpdateControl() {
       }
       restarts={everything.restarts}
       confirmDisabled={isDesktopDialogChecking || state?.status === "checking"}
-      checking={
-        providerCheck === "dialog" || isDesktopDialogChecking || state?.status === "checking"
-      }
+      checking={isDesktopDialogChecking || state?.status === "checking"}
       onConfirm={() => void runEverything()}
     />
   );

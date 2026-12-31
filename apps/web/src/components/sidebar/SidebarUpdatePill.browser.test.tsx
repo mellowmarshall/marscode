@@ -241,8 +241,7 @@ describe("SidebarUpdatePill update everything", () => {
     const pillElement = pillButton.element();
     await userEvent.click(pillButton);
 
-    expect(mocks.checkProviderUpdates).toHaveBeenCalledTimes(1);
-    expect(mocks.checkProviderUpdates).toHaveBeenCalledWith({ quiet: true });
+    expect(mocks.checkProviderUpdates).not.toHaveBeenCalled();
     expect(checkForUpdate).toHaveBeenCalledTimes(1);
     await expect.element(page.getByText(/Checking for more…/)).toBeVisible();
     await vi.waitFor(() => expect(mocks.update?.status).toBe("checking"));
@@ -401,6 +400,13 @@ describe("SidebarUpdatePill update everything", () => {
     await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
     expect(toastAddSpy).not.toHaveBeenCalled();
+
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Update everything" }));
+    expect(failingCheck).toHaveBeenCalledTimes(2);
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Checking for more…"));
   });
 });
 
@@ -453,8 +459,8 @@ describe("SidebarUpdatePill install", () => {
 
 describe("SidebarChromeFooter at the narrowest sidebar", () => {
   it.each([
-    ["one update button", "up-to-date", 6],
-    ["the manual update notice and Update everything", "manual", 7],
+    ["one update button", "up-to-date", 7],
+    ["the manual update notice and Update everything", "manual", 8],
   ] as const)("keeps every button inside with %s", async (_, status, count) => {
     await page.viewport(1280, 800);
     setup({ ...nightlyUpdate([]), status }, { hasUpdates: true });
