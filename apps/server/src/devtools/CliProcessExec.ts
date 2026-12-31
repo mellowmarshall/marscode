@@ -1,9 +1,9 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers, effecttsgo/global-date -- Bounded non-shell CLI process runner and tool discovery for local devtools.
-import * as NodeChildProcess from "node:child_process";
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Bounded non-shell CLI process runner and tool discovery for local devtools.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { runServerProcess } from "../process/serverChildProcess.ts";
 import {
   classifyCliError,
   stripHostGuardBanner,
@@ -121,33 +121,6 @@ function buildToolEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function killProcessTree(child: NodeChildProcess.ChildProcess, detachedGroup: boolean): void {
-  const pid = child.pid;
-  if (!pid) return;
-  const target = detachedGroup ? -pid : pid;
-  try {
-    process.kill(target, "SIGTERM");
-  } catch {
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // already exited
-    }
-  }
-  const forceTimer = setTimeout(() => {
-    try {
-      process.kill(target, "SIGKILL");
-    } catch {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // already exited
-      }
-    }
-  }, 1_500);
-  forceTimer.unref();
-}
-
 interface ExecRawOutput {
   readonly exitCode: number;
   readonly stdout: string;
@@ -155,7 +128,7 @@ interface ExecRawOutput {
   readonly error?: string | undefined;
 }
 
-function execProcess(
+async function execProcess(
   toolName: string,
   args: ReadonlyArray<string>,
   options: {
@@ -168,12 +141,12 @@ function execProcess(
 ): Promise<ExecRawOutput> {
   const bin = resolveToolPath(toolName);
   if (!bin) {
-    return Promise.resolve({
+    return {
       exitCode: 127,
       stdout: "",
       stderr: "",
       error: `${toolName} not found in PATH or ~/.local/bin`,
-    });
+    };
   }
 
   const timeoutMs = options.timeoutMs ?? 20_000;
@@ -185,96 +158,47 @@ function execProcess(
       : MAX_BUFFER_BYTES;
   const detachedGroup = NodePath.sep === "/";
 
-  return new Promise((resolve) => {
-    if (options.signal?.aborted) {
-      resolve({ exitCode: 130, stdout: "", stderr: "", error: `${toolName} cancelled` });
-      return;
-    }
+  if (options.signal?.aborted) {
+    return { exitCode: 130, stdout: "", stderr: "", error: `${toolName} cancelled` };
+  }
 
-    let settled = false;
-    let timedOut = false;
-    let aborted = false;
-    let outputExceeded = false;
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-
-    const child = NodeChildProcess.spawn(bin, [...args], {
-      cwd: options.cwd,
-      env: options.extraEnv ? { ...buildToolEnv(), ...options.extraEnv } : buildToolEnv(),
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: detachedGroup,
-      shell: false,
-    });
-
-    const finish = (out: ExecRawOutput) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onAbort);
-      resolve(out);
-    };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killProcessTree(child, detachedGroup);
-    }, timeoutMs);
-    timer.unref();
-
-    const onAbort = () => {
-      aborted = true;
-      killProcessTree(child, detachedGroup);
-    };
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdoutBytes += chunk.byteLength;
-      if (stdoutBytes > maxBufferBytes) {
-        outputExceeded = true;
-        killProcessTree(child, detachedGroup);
-        return;
-      }
-      stdoutChunks.push(chunk);
-    });
-
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrBytes += chunk.byteLength;
-      if (stderrBytes <= maxBufferBytes) {
-        stderrChunks.push(chunk);
-      }
-    });
-
-    child.on("error", (err) => {
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-        toolPathCache.delete(toolName);
-      }
-      finish({ exitCode: 127, stdout: "", stderr: "", error: err.message });
-    });
-
-    child.on("close", (code) => {
-      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
-      const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
-      if (aborted) {
-        finish({ exitCode: 130, stdout, stderr, error: `${toolName} cancelled` });
-        return;
-      }
-      if (timedOut) {
-        finish({
-          exitCode: 124,
-          stdout,
-          stderr,
-          error: `${toolName} timed out after ${timeoutMs}ms`,
-        });
-        return;
-      }
-      if (outputExceeded) {
-        finish({ exitCode: 1, stdout: "", stderr, error: `${toolName} output exceeded limit` });
-        return;
-      }
-      finish({ exitCode: typeof code === "number" ? code : 1, stdout, stderr });
-    });
+  const res = await runServerProcess(bin, args, {
+    cwd: options.cwd,
+    env: options.extraEnv ? { ...buildToolEnv(), ...options.extraEnv } : buildToolEnv(),
+    detached: detachedGroup,
+    timeoutMs,
+    maxStdoutBytes: maxBufferBytes,
+    maxStderrBytes: maxBufferBytes,
+    failOnStdoutOverflow: true,
+    signal: options.signal,
   });
+
+  const stderr = res.stderr.trim();
+  if (res.error !== undefined && !res.aborted && !res.timedOut && !res.outputExceeded) {
+    if (res.errnoCode === "ENOENT") {
+      toolPathCache.delete(toolName);
+    }
+    return { exitCode: 127, stdout: "", stderr: "", error: res.error };
+  }
+  if (res.aborted) {
+    return { exitCode: 130, stdout: res.stdout, stderr, error: `${toolName} cancelled` };
+  }
+  if (res.timedOut) {
+    return {
+      exitCode: 124,
+      stdout: res.stdout,
+      stderr,
+      error: `${toolName} timed out after ${timeoutMs}ms`,
+    };
+  }
+  if (res.outputExceeded) {
+    return { exitCode: 1, stdout: "", stderr, error: `${toolName} output exceeded limit` };
+  }
+  return {
+    exitCode: typeof res.exitCode === "number" ? res.exitCode : 1,
+    stdout: res.stdout,
+    stderr,
+  };
 }
 
 export async function execJsonTool(

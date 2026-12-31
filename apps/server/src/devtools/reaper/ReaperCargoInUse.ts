@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Paths that services name (systemd, launchd, XDG autostart, crontab, command links).
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+
+import { runServerProcess } from "../../process/serverChildProcess.ts";
 import * as NodePath from "node:path";
 
 const PATH_TOKEN_RE = /\/[^\s"'<>;:,=]+/g;
@@ -32,12 +33,14 @@ function defaultLinkDirs(homeDir: string): ReadonlyArray<string> {
 }
 
 /** The user's crontab; a failure or no crontab reads as empty. */
-function readCrontab(): Promise<string> {
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile("crontab", ["-l"], { timeout: CRONTAB_TIMEOUT_MS }, (error, stdout) =>
-      resolve(error ? "" : stdout),
-    );
+async function readCrontab(): Promise<string> {
+  const res = await runServerProcess("crontab", ["-l"], {
+    timeoutMs: CRONTAB_TIMEOUT_MS,
+    failOnStdoutOverflow: true,
   });
+  return !res.timedOut && !res.outputExceeded && res.error === undefined && res.exitCode === 0
+    ? res.stdout
+    : "";
 }
 
 async function readTexts(dir: string, suffix: string, dropIns: boolean): Promise<string[]> {

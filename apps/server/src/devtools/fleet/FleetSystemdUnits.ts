@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Verified systemd user-service lookup and stop for native fleet session close.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+
+import { runServerProcess } from "../../process/serverChildProcess.ts";
 
 const SYSTEMCTL_TIMEOUT_MS = 20_000;
 const SAFE_UNIT_RE = /^[A-Za-z0-9:_.@\\-]{1,200}\.service$/;
@@ -50,19 +51,22 @@ export interface SystemdUserServiceDeps {
   ) => Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }>;
 }
 
-function runSystemctl(
+async function runSystemctl(
   args: ReadonlyArray<string>,
 ): Promise<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }> {
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      "systemctl",
-      ["--user", ...args],
-      { timeout: SYSTEMCTL_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C" } },
-      (err, stdout, stderr) => {
-        resolve({ ok: !err, stdout: stdout ?? "", stderr: stderr || (err ? err.message : "") });
-      },
-    );
+  const res = await runServerProcess("systemctl", ["--user", ...args], {
+    timeoutMs: SYSTEMCTL_TIMEOUT_MS,
+    failOnStdoutOverflow: true,
+    env: { ...process.env, LC_ALL: "C" },
   });
+  const ok = !res.timedOut && !res.outputExceeded && res.error === undefined && res.exitCode === 0;
+  return {
+    ok,
+    stdout: res.stdout,
+    stderr:
+      res.stderr ||
+      (res.timedOut ? `systemctl timed out after ${SYSTEMCTL_TIMEOUT_MS}ms` : (res.error ?? "")),
+  };
 }
 
 export const defaultSystemdUserServiceDeps: SystemdUserServiceDeps = {

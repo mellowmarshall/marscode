@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the Claude SDK's spawn hook takes a ChildProcess-shaped object.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
+import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 
 import * as EffectNodeStream from "@effect/platform-node/NodeStream";
@@ -32,18 +33,20 @@ export const spawnNative: Spawn = (command, args, options) =>
   NodeChildProcess.spawn(command, args, { ...options, stdio: [...options.stdio] });
 
 /** A ChildProcess whose streams exist at once and connect when the command starts. */
-class LaunchedChild extends NodeEvents.EventEmitter {
+export class LaunchedChild extends NodeEvents.EventEmitter {
   pid: number | undefined;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   killed = false;
+  readonly detached: boolean;
   readonly stdio: ReadonlyArray<NodeStream.PassThrough | null>;
   pendingSignal: NodeJS.Signals | undefined;
   /** Abandons a launch whose path checks still wait; one past them completes and gets the signal. */
   cancelLaunch: () => void = () => {};
 
-  constructor(stdio: LaunchOptions["stdio"]) {
+  constructor(stdio: LaunchOptions["stdio"], detached = false) {
     super();
+    this.detached = detached;
     this.stdio = stdio.map((mode) => (mode === "pipe" ? new NodeStream.PassThrough() : null));
   }
 
@@ -67,6 +70,14 @@ class LaunchedChild extends NodeEvents.EventEmitter {
       this.cancelLaunch();
       return true;
     }
+    if (this.detached && NodePath.sep === "/") {
+      try {
+        process.kill(-this.pid, signal);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return false;
+      }
+    }
     try {
       process.kill(this.pid, signal);
       return true;
@@ -87,6 +98,20 @@ const write = (target: NodeStream.PassThrough, chunk: Uint8Array) =>
     target.on("drain", done).on("close", done);
   });
 
+const awaitDestroyed = (target: NodeStream.PassThrough) =>
+  Effect.callback<void>((resume) => {
+    if (target.destroyed) return resume(Effect.void);
+    const onClose = () => {
+      if (!target.destroyed) return;
+      target.off("close", onClose);
+      resume(Effect.void);
+    };
+    target.on("close", onClose);
+    return Effect.sync(() => {
+      target.off("close", onClose);
+    });
+  });
+
 /**
  * A `child_process.spawn` for callers that must hold the child at once, such as the Claude
  * SDK's spawn hook, that starts the command through `spawner`. On Linux the server's spawner is
@@ -95,7 +120,7 @@ const write = (target: NodeStream.PassThrough, chunk: Uint8Array) =>
 export const makeLaunch =
   (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]): Spawn =>
   (command, args, options) => {
-    const child = new LaunchedChild(options.stdio);
+    const child = new LaunchedChild(options.stdio, options.detached === true);
     const { signal } = options;
     const abort = () => child.kill();
     signal?.addEventListener("abort", abort, { once: true });
@@ -131,13 +156,18 @@ export const makeLaunch =
           [handle.stdout, child.stdout],
           [handle.stderr, child.stderr],
         ] as const,
-        ([output, target]) =>
-          target === null
-            ? Effect.void
-            : Stream.runForEach(output, (chunk) => write(target, chunk)).pipe(
-                Effect.ignore,
-                Effect.ensuring(Effect.sync(() => target.end())),
-              ),
+        ([output, target]) => {
+          if (target === null) return Effect.void;
+          const pump = Stream.runForEach(output, (chunk) => write(target, chunk)).pipe(
+            Effect.ignore,
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (!target.destroyed) target.end();
+              }),
+            ),
+          );
+          return Effect.raceFirst(pump, awaitDestroyed(target));
+        },
         { concurrency: "unbounded", discard: true },
       ).pipe(Effect.forkScoped);
       child.pid = handle.pid;

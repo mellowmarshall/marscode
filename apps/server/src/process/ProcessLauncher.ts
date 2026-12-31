@@ -14,7 +14,12 @@ interface LauncherSlot {
 }
 
 const liveLaunchers = new Set<LauncherSlot>();
+const activeSpawners: Array<ChildProcessSpawner.ChildProcessSpawner["Service"]> = [];
 const ownedChildren = new Map<number, number>();
+
+export const activeProcessLauncherSpawner = ():
+  | ChildProcessSpawner.ChildProcessSpawner["Service"]
+  | undefined => activeSpawners.at(-1);
 
 export const ownsLaunchedProcess = (pid: number, parentPid: number): boolean =>
   ownedChildren.get(pid) === parentPid;
@@ -81,16 +86,6 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout
         });
         yield* syncLauncherPid;
 
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            liveLaunchers.delete(slot);
-            for (const pid of instanceChildren) {
-              ownedChildren.delete(pid);
-            }
-            instanceChildren.clear();
-          }),
-        );
-
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* rawSpawner.spawn(command);
@@ -110,6 +105,19 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout
               ...handle,
               exitCode: handle.exitCode.pipe(Effect.ensuring(forget)),
             });
+          }),
+        );
+
+        activeSpawners.push(spawner);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            const index = activeSpawners.lastIndexOf(spawner);
+            if (index !== -1) activeSpawners.splice(index, 1);
+            liveLaunchers.delete(slot);
+            for (const pid of instanceChildren) {
+              ownedChildren.delete(pid);
+            }
+            instanceChildren.clear();
           }),
         );
 
