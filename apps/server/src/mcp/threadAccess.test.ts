@@ -104,14 +104,19 @@ it.effect("points an attached thread's thread_ context id at the thread it names
   }),
 );
 
-it.effect("points an attached thread's thread_ context id at the thread it names", () =>
+it.effect("points a delegated task id without its thread: prefix at the child thread", () =>
   Effect.gen(function* () {
-    const error = yield* readBare([bareId], client, ThreadId.make(`thread_${bareId}`));
+    const taskId = `delegated-task:command%3Amcp%3A${bareId}%3Adelegate-task%3A${bareId}`;
+    const child = ThreadId.make(`thread:${taskId}`);
 
-    expect(error.code).toBe("thread_not_found");
-    expect(error.message).toBe(
-      `The thread was not found. Did you mean \`${bareId}\`? ${linksHint}`,
-    );
+    for (const id of [taskId, `node:${taskId}`, decodeURIComponent(taskId)]) {
+      const error = yield* readBare([child], client, ThreadId.make(id));
+
+      expect(error.code).toBe("thread_not_found");
+      expect(error.message).toBe(
+        `The thread was not found. Did you mean \`${child}\`? ${linksHint}`,
+      );
+    }
   }),
 );
 

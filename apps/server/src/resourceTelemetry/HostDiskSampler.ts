@@ -12,6 +12,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Config from "../config.ts";
+import { fileSystemBlockSize } from "../fileSystemBlockSize.ts";
 import {
   buildWindowsMounts,
   type DiscoveredMount,
@@ -104,8 +105,9 @@ export const makeHostDiskSampler = Effect.fn("makeHostDiskSampler")(function* (i
     }).pipe(
       Effect.map((stats) => {
         if (stats === null) return null;
-        const total = Math.round(stats.blocks * stats.bsize);
-        const free = Math.min(total, Math.max(0, Math.round(stats.bavail * stats.bsize)));
+        const blockSize = fileSystemBlockSize(stats);
+        const total = Math.round(stats.blocks * blockSize);
+        const free = Math.min(total, Math.max(0, Math.round(stats.bavail * blockSize)));
         if (!Number.isSafeInteger(total) || !Number.isSafeInteger(free) || total < 0 || free < 0) {
           return null;
         }

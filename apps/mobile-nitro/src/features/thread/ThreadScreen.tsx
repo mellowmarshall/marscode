@@ -135,6 +135,7 @@ import {
   environmentThreadDetails,
   environmentThreadShells,
   projectAtomOrNone,
+  threadActiveAgentCountAtom,
   threadEnvironment,
   threadSendsInFlightAtom,
   threadStateAtom,
@@ -1594,6 +1595,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const projection =
     useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef))?.projection ?? null;
   const { environmentId, threadId } = threadRef;
+  const activeAgentCount = useAtomValue(threadActiveAgentCountAtom(threadRef));
   const theme = useTheme();
   const m = useMessages();
   const locale = useLocale();
@@ -1803,6 +1805,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         windowsHost,
         cutOffRun: cutOffRun(hasMoreHistory ? items[0]?.item : undefined, projection?.runs ?? []),
         hasSubagents,
+        activeAgentCount,
         environmentId,
         childThreadInputs,
       },
@@ -2124,6 +2127,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     hasMoreHistory,
     childThreadInputs,
     hasSubagents,
+    activeAgentCount,
     historyError,
     historyLoading,
     items,

@@ -17,6 +17,7 @@ export interface HostCpuSample {
 export interface HostStatfsSample {
   readonly blocks: number;
   readonly bsize: number;
+  readonly frsize?: number;
   readonly bavail: number;
 }
 
