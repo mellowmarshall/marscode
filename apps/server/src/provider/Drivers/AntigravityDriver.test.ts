@@ -1745,8 +1745,25 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
     "registers shared Antigravity processes in TrustedProviderRegistry for their shared lifetime",
     () =>
       Effect.gen(function* () {
-        const trustedRegistry = TrustedProviderRegistry.makeTrustedProviderRegistry();
-        const h = yield* makeHarness({ trustedProviders: trustedRegistry });
+        const baseRegistry = TrustedProviderRegistry.makeTrustedProviderRegistry();
+        const crashUnregistered = yield* Deferred.make<void>();
+        let watchCrashRelease = false;
+        const trustedRegistry: TrustedProviderRegistry.TrustedProviderRegistryShape = {
+          registerSharedProvider: (pid) => {
+            const release = baseRegistry.registerSharedProvider(pid);
+            return () => {
+              release();
+              if (watchCrashRelease) {
+                Deferred.doneUnsafe(crashUnregistered, Exit.void);
+              }
+            };
+          },
+          snapshotSharedProviders: () => baseRegistry.snapshotSharedProviders(),
+        };
+        const h = yield* makeHarness({
+          savedUsageAccess: "denied",
+          trustedProviders: trustedRegistry,
+        });
         const sharedExec = yield* h.makeExecutable("1.6.7", { agentVersion: "1.6.7" });
         h.controls.selected = sharedExec;
 
@@ -1825,6 +1842,41 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
 
         yield* Scope.close(scopeB, Exit.void);
         expect(trustedRegistry.snapshotSharedProviders()).toEqual([]);
+
+        const scopeCrash = yield* Effect.acquireRelease(Scope.make(), (scope) =>
+          Scope.close(scope, Exit.void),
+        );
+        const threadCrash = ThreadId.make("thread-antigravity-shared-crash");
+        const sessionCrash = yield* h.instance.orchestrationAdapter
+          .openSession({
+            threadId: threadCrash,
+            providerSessionId: ProviderSessionId.make("provider-session-ag-shared-crash"),
+            modelSelection,
+            runtimePolicy: policyA,
+          })
+          .pipe(Effect.provideService(Scope.Scope, scopeCrash));
+        yield* sessionCrash.ensureThread({
+          threadId: threadCrash,
+          modelSelection,
+          runtimePolicy: policyA,
+        });
+
+        const sharedLaunchesAfterCrashOpen = h.launches.filter(
+          (launch) =>
+            launch.command === sharedExec.executablePath && launch.cwd === h.profileDirectory,
+        );
+        expect(sharedLaunchesAfterCrashOpen).toHaveLength(2);
+        const crashHandle = sharedLaunchesAfterCrashOpen[1]!.handle;
+        expect(trustedRegistry.snapshotSharedProviders().map((entry) => entry.pid)).toEqual([
+          Number(crashHandle.pid),
+        ]);
+
+        watchCrashRelease = true;
+        yield* crashHandle.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore);
+        yield* crashHandle.exitCode.pipe(Effect.ignore);
+        yield* Deferred.await(crashUnregistered);
+        expect(trustedRegistry.snapshotSharedProviders()).toEqual([]);
+        yield* Scope.close(scopeCrash, Exit.void);
 
         for (const launch of h.launches) {
           yield* launch.handle.exitCode.pipe(Effect.ignore);
