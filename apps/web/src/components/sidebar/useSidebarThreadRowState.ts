@@ -14,6 +14,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { useGT, useMessages } from "gt-react";
 import {
   useState,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -192,6 +193,16 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
   const handleKeyDown = (event: ReactKeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
     if (
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    if (
       event.key === "F2" &&
       !isRenaming &&
       readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
@@ -258,6 +269,9 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
   const handleSnoozePreset = (preset: Pick<SnoozePreset, "snoozedUntil">) => {
     props.onSnooze(threadRef, preset);
   };
+  // Defer each menu root until the first interaction with its row. Keep it
+  // mounted from then on so the menu owns the original press and key events.
+  const [snoozePrepared, setSnoozePrepared] = useState(false);
   const [snoozeMenuOpenRaw, setSnoozeMenuOpen] = useState(false);
   // If the turn isn't queued even at zero message age, no clock reading
   // could make it queued. Skip the clock reset and its extra render as the
@@ -292,6 +306,16 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
   // Closing here, not just masking, keeps the menu from reopening when the button returns.
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
+  const prepareSnooze =
+    showSnoozeButton && !snoozePrepared
+      ? (event: ReactPointerEvent | ReactFocusEvent) => {
+          if (!("pointerType" in event) || event.pointerType !== "touch") setSnoozePrepared(true);
+        }
+      : undefined;
+  const handleSnoozeOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) setSnoozePrepared(true);
+    setSnoozeMenuOpen(nextOpen);
+  };
   const hasStatusSlotControls = props.settlementSupported || showSnoozeButton || hasUnsentDraft;
   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
   const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
@@ -370,8 +394,10 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     handleUnpinClick,
     handleDiscardDraftClick,
     handleSnoozePreset,
+    snoozePrepared,
+    prepareSnooze,
     snoozeMenuOpen,
-    setSnoozeMenuOpen,
+    handleSnoozeOpenChange,
     showSnoozeButton,
     hasStatusSlotControls,
     jumpHintLabel,

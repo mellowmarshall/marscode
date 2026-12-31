@@ -1240,6 +1240,9 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (196, '1970-01-01 00:00:00', 'SubagentThreadIndex');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (197, '1970-01-01 00:00:00', 'RunInstanceExecutionOrder');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (2, '1970-01-01 00:00:00', 'OrchestrationCommandReceipts');
 
 -- @statement
@@ -2413,10 +2416,6 @@ CREATE INDEX orchestration_v2_projection_threads_deleted_idx
     WHERE deleted_at IS NOT NULL;
 
 -- @statement
-CREATE INDEX orchestration_v2_projection_runs_thread_instance_idx
-    ON orchestration_v2_projection_runs(thread_id, provider_instance_id);
-
--- @statement
 CREATE INDEX orchestration_v2_projection_threads_active_shell_idx
     ON orchestration_v2_projection_threads(
       updated_at,
@@ -2511,6 +2510,12 @@ CREATE INDEX orchestration_v2_projection_subagents_provider_thread_idx
 -- @statement
 CREATE INDEX orchestration_v2_projection_subagents_id_thread_idx
     ON orchestration_v2_projection_subagents(subagent_id, thread_id);
+
+-- @statement
+CREATE INDEX orchestration_v2_projection_runs_thread_instance_idx
+    ON orchestration_v2_projection_runs(
+      thread_id, provider_instance_id, (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
+    );
 
 -- @statement
 CREATE TRIGGER orchestration_v2_turn_item_counts_insert

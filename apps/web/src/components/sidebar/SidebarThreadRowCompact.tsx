@@ -121,6 +121,8 @@ export function SidebarThreadRowCompact({
               outline ? "ps-3" : inFolder && "ps-9",
             )}
             onClick={state.handleClick}
+            onFocusCapture={state.prepareSnooze}
+            onPointerOverCapture={state.prepareSnooze}
             onPointerEnter={state.intentPrefetch.onPointerEnter}
             onPointerLeave={state.intentPrefetch.onPointerLeave}
             onPointerDown={state.intentPrefetch.onPointerDown}
@@ -266,8 +268,9 @@ export function SidebarThreadRowCompact({
                 >
                   {showSnoozeButton ? (
                     <SnoozeMenuButton
+                      prepare={state.snoozePrepared}
                       open={snoozeMenuOpen}
-                      onOpenChange={state.setSnoozeMenuOpen}
+                      onOpenChange={state.handleSnoozeOpenChange}
                       onSnooze={state.handleSnoozePreset}
                       timestampFormat={props.timestampFormat}
                       environmentId={thread.environmentId}

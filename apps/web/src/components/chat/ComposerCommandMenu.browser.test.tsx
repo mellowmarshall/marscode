@@ -5,6 +5,7 @@ import { page } from "vite-plus/test/browser";
 import "~/index.css";
 import { render } from "../../../test/render";
 import { ComposerCommandMenu, type ComposerCommandItem } from "./ComposerCommandMenu";
+import { createComposerMenuHighlight, type ComposerMenuHighlight } from "./composerMenuHighlight";
 
 const LONG = "A description long enough to be cut off in a narrow menu row";
 const items: ComposerCommandItem[] = Array.from({ length: 30 }, (_, index) => ({
@@ -15,7 +16,7 @@ const items: ComposerCommandItem[] = Array.from({ length: 30 }, (_, index) => ({
   description: `${LONG} ${index}`,
 }));
 
-function Menu(props: { activeItemId: string }) {
+function Menu(props: { highlight: ComposerMenuHighlight }) {
   const composerFormRef = useRef<HTMLFormElement>(null);
   return (
     <div className="w-80">
@@ -29,8 +30,8 @@ function Menu(props: { activeItemId: string }) {
         resolvedTheme="light"
         isLoading={false}
         triggerKind="slash-command"
-        activeItemId={props.activeItemId}
-        onHighlightedItemChange={() => {}}
+        highlight={props.highlight}
+        searchKey="/"
         onSelect={() => {}}
         onDismiss={() => {}}
       />
@@ -44,7 +45,9 @@ const tooltipText = () =>
 const viewport = () => document.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
 
 it("closes the highlighted row's description tooltip when the menu scrolls", async () => {
-  await using _screen = await render(<Menu activeItemId="command:0" />);
+  const highlight = createComposerMenuHighlight();
+  highlight.setState({ highlightedItemId: "command:0", highlightedSearchKey: "/" });
+  await using _screen = await render(<Menu highlight={highlight} />);
   await vi.waitFor(() => expect(tooltipText()).toBe(`${LONG} 0`));
 
   viewport().scrollTop = 40;
@@ -52,12 +55,14 @@ it("closes the highlighted row's description tooltip when the menu scrolls", asy
 });
 
 it("keeps the tooltip open when highlighting scrolls a row into view", async () => {
-  await using screen = await render(<Menu activeItemId="command:0" />);
+  const highlight = createComposerMenuHighlight();
+  highlight.setState({ highlightedItemId: "command:0", highlightedSearchKey: "/" });
+  await using _screen = await render(<Menu highlight={highlight} />);
   await vi.waitFor(() => expect(tooltipText()).toBe(`${LONG} 0`));
 
   const onScroll = vi.fn();
   viewport().addEventListener("scroll", onScroll);
-  await screen.rerender(<Menu activeItemId="command:25" />);
+  highlight.setState({ highlightedItemId: "command:25", highlightedSearchKey: "/" });
   await vi.waitFor(() => expect(onScroll).toHaveBeenCalled());
   expect(tooltipText()).toBe(`${LONG} 25`);
 });
@@ -67,6 +72,7 @@ const UNAVAILABLE = "Pull requests are not available for this project.";
 function Composer() {
   const composerFormRef = useRef<HTMLFormElement>(null);
   const [open, setOpen] = useState(true);
+  const [highlight] = useState(createComposerMenuHighlight);
   return (
     <div>
       <button type="button">Conversation</button>
@@ -82,8 +88,8 @@ function Composer() {
           isLoading={false}
           triggerKind="pull-request"
           emptyStateText={UNAVAILABLE}
-          activeItemId={null}
-          onHighlightedItemChange={() => {}}
+          highlight={highlight}
+          searchKey="#"
           onSelect={() => {}}
           onDismiss={() => setOpen(false)}
         />

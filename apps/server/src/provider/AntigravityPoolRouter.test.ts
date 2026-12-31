@@ -346,6 +346,7 @@ describe("antigravityPoolHandoff", () => {
         pendingRuntimeRequest: null,
         limitRecovery: null,
         snoozedUntil: null,
+        lineage: thread.lineage,
       },
       thread,
       hasPendingRuntimeRequest: false,
@@ -369,6 +370,7 @@ describe("antigravityPoolHandoff", () => {
         pendingRuntimeRequest: null,
         limitRecovery: null,
         snoozedUntil: null,
+        lineage: thread.lineage,
       },
       thread: {
         ...thread,

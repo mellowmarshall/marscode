@@ -63,6 +63,8 @@ export function SidebarThreadRowCard({
             aria-busy={state.isRegeneratingTitle || undefined}
             className={state.rowSurfaceClassName}
             onClick={state.handleClick}
+            onFocusCapture={state.prepareSnooze}
+            onPointerOverCapture={state.prepareSnooze}
             onPointerEnter={state.intentPrefetch.onPointerEnter}
             onPointerLeave={state.intentPrefetch.onPointerLeave}
             onPointerDown={state.intentPrefetch.onPointerDown}
@@ -164,8 +166,9 @@ export function SidebarThreadRowCard({
                     ) : null}
                     {state.showSnoozeButton ? (
                       <SnoozeMenuButton
+                        prepare={state.snoozePrepared}
                         open={snoozeMenuOpen}
-                        onOpenChange={state.setSnoozeMenuOpen}
+                        onOpenChange={state.handleSnoozeOpenChange}
                         onSnooze={state.handleSnoozePreset}
                         timestampFormat={props.timestampFormat}
                         environmentId={thread.environmentId}

@@ -84,6 +84,7 @@ export const makeCaptureIndexFingerprint = (
         ...parents.map((parent) => path.join(input.topLevel, parent, ".gitattributes")),
       ],
       (file) => (file === "" ? Effect.succeed("-") : statSignature(fileSystem, file)),
+      { concurrency: 16 },
     );
     return `${input.config}\0${signatures.join("\0")}`;
   });
