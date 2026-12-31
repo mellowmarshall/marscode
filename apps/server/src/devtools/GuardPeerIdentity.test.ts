@@ -5,13 +5,17 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import { sendGuardRpc } from "@t3tools/guard-protocol/client";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
+import { makeAntigravitySessionShell } from "../provider/acp/AntigravitySessionShell.ts";
 import { GuardGrantBroker } from "./GuardGrantBroker.ts";
 import { defaultResolvePeerThreadId } from "./GuardPeerIdentity.ts";
-import { readProcStartTime } from "./TrustedProviderRegistry.ts";
+import { makeTrustedProviderRegistry, readProcStartTime } from "./TrustedProviderRegistry.ts";
 
 const cleanupDirs: string[] = [];
 
@@ -178,6 +182,370 @@ describe("GuardPeerIdentity and GuardGrantBroker platform support", () => {
         await new Promise<void>((resolve) => legitServer.close(() => resolve()));
       }
     },
+  );
+
+  it.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(
+    "resolves registered shared provider (pid, startTime) hops on macOS and rejects unregistered, nested, or stale entries",
+    async () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-darwin-shared-"));
+      cleanupDirs.push(dir);
+      const sockPath = NodePath.join(dir, "guard.sock");
+      const registry = makeTrustedProviderRegistry();
+      const broker = new GuardGrantBroker({
+        socketPath: sockPath,
+        signingStateDir: NodePath.join(dir, "state"),
+        exceptionsPaths: [],
+        getTrustedSharedProviders: registry.snapshotSharedProviders,
+      });
+      await broker.start("darwin");
+
+      const clientScriptPath = NodePath.join(dir, "identify_client.mjs");
+      NodeFS.writeFileSync(
+        clientScriptPath,
+        `import * as net from "node:net";
+const sock = process.argv[2];
+const c = net.connect(sock);
+let buf = "";
+c.on("data", (chunk) => {
+  buf += chunk.toString("utf8");
+  const nl = buf.indexOf("\\n");
+  if (nl !== -1) {
+    c.end();
+    process.stdout.write(JSON.stringify({ self_pid: process.pid, resp: JSON.parse(buf.slice(0, nl)) }));
+  }
+});
+c.write(JSON.stringify({ v: 1, op: "identify" }) + "\\n");
+`,
+        "utf8",
+      );
+
+      const simScriptPath = NodePath.join(dir, "shared_provider_sim.mjs");
+      NodeFS.writeFileSync(
+        simScriptPath,
+        `import * as cp from "node:child_process";
+import * as readline from "node:readline";
+const clientScript = process.argv[2];
+const defaultSock = process.argv[3];
+process.stdout.write("READY\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  const sock = req.sock || defaultSock;
+  if (req.mode === "direct") {
+    const env = { ...process.env, T3CODE_THREAD_ID: req.tid };
+    const out = cp.execFileSync(process.execPath, [clientScript, sock], { env, encoding: "utf8" });
+    process.stdout.write(out.trim() + "\\n");
+  } else {
+    const env = { ...process.env };
+    delete env.T3CODE_THREAD_ID;
+    const out = cp.execFileSync(
+      process.execPath,
+      [
+        "-e",
+        \`const cp = require("node:child_process"); const env = { ...process.env, T3CODE_THREAD_ID: process.argv[3] }; process.stdout.write(cp.execFileSync(process.execPath, [process.argv[1], process.argv[2]], { env, encoding: "utf8" }));\`,
+        clientScript,
+        sock,
+        req.tid,
+      ],
+      { env, encoding: "utf8" },
+    );
+    process.stdout.write(out.trim() + "\\n");
+  }
+});
+`,
+        "utf8",
+      );
+
+      const untaggedEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete untaggedEnv.T3CODE_THREAD_ID;
+      const sim = NodeChildProcess.spawn(
+        process.execPath,
+        [simScriptPath, clientScriptPath, sockPath],
+        { env: untaggedEnv, stdio: ["pipe", "pipe", "pipe"] },
+      );
+      let simStderr = "";
+      sim.stderr.on("data", (chunk: Buffer) => {
+        simStderr += chunk.toString("utf8");
+      });
+      const readLine = (): Promise<string> =>
+        new Promise((resolve, reject) => {
+          let buf = "";
+          const cleanup = () => {
+            sim.stdout.off("data", onData);
+            sim.off("error", onError);
+            sim.off("exit", onExit);
+          };
+          const onData = (chunk: Buffer) => {
+            buf += chunk.toString("utf8");
+            const idx = buf.indexOf("\n");
+            if (idx !== -1) {
+              cleanup();
+              resolve(buf.slice(0, idx).trim());
+            }
+          };
+          const onError = (err: Error) => {
+            cleanup();
+            reject(err);
+          };
+          const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+            cleanup();
+            reject(
+              new Error(
+                `shared provider simulator exited early (code=${code}, signal=${signal}): ${simStderr.trim()}`,
+              ),
+            );
+          };
+          sim.stdout.on("data", onData);
+          sim.once("error", onError);
+          sim.once("exit", onExit);
+        });
+      try {
+        expect(await readLine()).toBe("READY");
+        const simPid = sim.pid!;
+        const askSim = async (mode: "direct" | "nested", tid: string, sock?: string) => {
+          const linePromise = readLine();
+          sim.stdin.write(`${JSON.stringify({ mode, tid, ...(sock ? { sock } : {}) })}\n`);
+          return JSON.parse(await linePromise) as {
+            self_pid: number;
+            resp: Record<string, unknown>;
+          };
+        };
+
+        const beforeReg = await askSim("direct", "thread-shared-agy");
+        expect(beforeReg.resp).toEqual({ ok: true, pid: beforeReg.self_pid, thread_id: "" });
+
+        const release = registry.registerSharedProvider(simPid);
+        const afterReg = await askSim("direct", "thread-shared-agy");
+        expect(afterReg.resp).toEqual({
+          ok: true,
+          pid: afterReg.self_pid,
+          thread_id: "thread-shared-agy",
+        });
+
+        const nested = await askSim("nested", "thread-shared-nested");
+        expect(nested.resp).toEqual({ ok: true, pid: nested.self_pid, thread_id: "" });
+
+        release();
+        const afterRelease = await askSim("direct", "thread-shared-agy");
+        expect(afterRelease.resp).toEqual({ ok: true, pid: afterRelease.self_pid, thread_id: "" });
+
+        const wrongStartBroker = new GuardGrantBroker({
+          socketPath: NodePath.join(dir, "wrong-start.sock"),
+          signingStateDir: NodePath.join(dir, "state-wrong"),
+          exceptionsPaths: [],
+          getTrustedSharedProviders: () => [
+            { pid: simPid, startTime: `${readProcStartTime(simPid) ?? "1"}999` },
+          ],
+        });
+        await wrongStartBroker.start("darwin");
+        try {
+          const wrongStart = await askSim(
+            "direct",
+            "thread-shared-wrong-start",
+            wrongStartBroker.socketPath,
+          );
+          expect(wrongStart.resp).toEqual({ ok: true, pid: wrongStart.self_pid, thread_id: "" });
+        } finally {
+          await wrongStartBroker.close();
+        }
+      } finally {
+        sim.kill("SIGTERM");
+        await broker.close();
+      }
+    },
+  );
+
+  effectIt.effect.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(
+    "resolves real AntigravitySessionShell compound /bin/zsh and /bin/bash SIP hops under a registered shared provider on macOS",
+    () =>
+      Effect.gen(function* () {
+        const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-darwin-sip-shell-"));
+        cleanupDirs.push(dir);
+        const sockPath = NodePath.join(dir, "guard.sock");
+        const registry = makeTrustedProviderRegistry();
+        const broker = new GuardGrantBroker({
+          socketPath: sockPath,
+          signingStateDir: NodePath.join(dir, "state"),
+          exceptionsPaths: [],
+          getTrustedSharedProviders: registry.snapshotSharedProviders,
+        });
+        yield* Effect.promise(() => broker.start("darwin"));
+
+        const clientScriptPath = NodePath.join(dir, "identify_client.mjs");
+        NodeFS.writeFileSync(
+          clientScriptPath,
+          `import * as net from "node:net";
+const sock = process.argv[2];
+const c = net.connect(sock);
+let buf = "";
+c.on("data", (chunk) => {
+  buf += chunk.toString("utf8");
+  const nl = buf.indexOf("\\n");
+  if (nl !== -1) {
+    c.end();
+    process.stdout.write(JSON.stringify({ self_pid: process.pid, resp: JSON.parse(buf.slice(0, nl)) }));
+  }
+});
+c.write(JSON.stringify({ v: 1, op: "identify" }) + "\\n");
+`,
+          "utf8",
+        );
+
+        const wrapperScriptPath = NodePath.join(dir, "untagged_wrapper.mjs");
+        NodeFS.writeFileSync(
+          wrapperScriptPath,
+          `import * as cp from "node:child_process";
+const env = { ...process.env, T3CODE_THREAD_ID: process.argv[4] };
+process.stdout.write(cp.execFileSync(process.execPath, [process.argv[2], process.argv[3]], { env, encoding: "utf8" }));
+`,
+          "utf8",
+        );
+
+        const simScriptPath = NodePath.join(dir, "agy_shell_sim.mjs");
+        NodeFS.writeFileSync(
+          simScriptPath,
+          `import * as cp from "node:child_process";
+import * as readline from "node:readline";
+process.stdout.write("READY\\n");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  const env = { ...process.env, ANTIGRAVITY_ROOT_CONVERSATION_ID: req.sessionId };
+  const out = cp.execFileSync(req.shellBin, ["-c", req.command], { env, encoding: "utf8" });
+  process.stdout.write(out.trim() + "\\n");
+});
+`,
+          "utf8",
+        );
+
+        const sessionShell = yield* makeAntigravitySessionShell({
+          directory: NodePath.join(dir, "shells"),
+          environment: { PATH: "/usr/bin:/bin" },
+        });
+        yield* sessionShell.setSessionEnvironment("conv-sip-1", {
+          T3CODE_THREAD_ID: "thread-darwin-sip-verified",
+        });
+        const shimBin = sessionShell.environment.PATH!.split(":")[0]!;
+        const untaggedEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          PATH: sessionShell.environment.PATH,
+        };
+        delete untaggedEnv.T3CODE_THREAD_ID;
+
+        yield* Effect.promise(async () => {
+          const sim = NodeChildProcess.spawn(process.execPath, [simScriptPath], {
+            env: untaggedEnv,
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          let simStderr = "";
+          sim.stderr.on("data", (chunk: Buffer) => {
+            simStderr += chunk.toString("utf8");
+          });
+          const readLine = (): Promise<string> =>
+            new Promise((resolve, reject) => {
+              let buf = "";
+              const cleanup = () => {
+                sim.stdout.off("data", onData);
+                sim.off("error", onError);
+                sim.off("exit", onExit);
+              };
+              const onData = (chunk: Buffer) => {
+                buf += chunk.toString("utf8");
+                const idx = buf.indexOf("\n");
+                if (idx !== -1) {
+                  cleanup();
+                  resolve(buf.slice(0, idx).trim());
+                }
+              };
+              const onError = (err: Error) => {
+                cleanup();
+                reject(err);
+              };
+              const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+                cleanup();
+                reject(
+                  new Error(
+                    `agy shell simulator exited early (code=${code}, signal=${signal}): ${simStderr.trim()}`,
+                  ),
+                );
+              };
+              sim.stdout.on("data", onData);
+              sim.once("error", onError);
+              sim.once("exit", onExit);
+            });
+
+          try {
+            expect(await readLine()).toBe("READY");
+            const simPid = sim.pid!;
+            const q = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+            const clientCmd = `${q(process.execPath)} ${q(clientScriptPath)} ${q(sockPath)}`;
+            const ask = async (
+              shellName: "zsh" | "bash",
+              command: string,
+              sessionId = "conv-sip-1",
+            ) => {
+              const linePromise = readLine();
+              sim.stdin.write(
+                `${JSON.stringify({ shellBin: NodePath.join(shimBin, shellName), command, sessionId })}\n`,
+              );
+              return JSON.parse(await linePromise) as {
+                self_pid: number;
+                resp: Record<string, unknown>;
+              };
+            };
+
+            const unregistered = await ask("zsh", `${clientCmd}; true`);
+            expect(unregistered.resp).toEqual({
+              ok: true,
+              pid: unregistered.self_pid,
+              thread_id: "",
+            });
+
+            const release = registry.registerSharedProvider(simPid);
+            try {
+              const zshCompound = await ask("zsh", `${clientCmd}; true`);
+              expect(zshCompound.resp).toEqual({
+                ok: true,
+                pid: zshCompound.self_pid,
+                thread_id: "thread-darwin-sip-verified",
+              });
+
+              const bashCompound = await ask("bash", `cd . && ${clientCmd}`);
+              expect(bashCompound.resp).toEqual({
+                ok: true,
+                pid: bashCompound.self_pid,
+                thread_id: "thread-darwin-sip-verified",
+              });
+
+              const twoSipHops = await ask(
+                "zsh",
+                `/bin/bash -p -c ${q(`${clientCmd}; true`)}; true`,
+              );
+              expect(twoSipHops.resp).toEqual({
+                ok: true,
+                pid: twoSipHops.self_pid,
+                thread_id: "thread-darwin-sip-verified",
+              });
+
+              const untaggedUnderSip = await ask(
+                "zsh",
+                `unset T3CODE_THREAD_ID; ${q(process.execPath)} ${q(wrapperScriptPath)} ${q(clientScriptPath)} ${q(sockPath)} thread-spoofed; true`,
+                "conv-unregistered",
+              );
+              expect(untaggedUnderSip.resp).toEqual({
+                ok: true,
+                pid: untaggedUnderSip.self_pid,
+                thread_id: "",
+              });
+            } finally {
+              release();
+            }
+          } finally {
+            sim.kill("SIGTERM");
+            await broker.close();
+          }
+        });
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(

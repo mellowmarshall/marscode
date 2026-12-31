@@ -96,6 +96,7 @@ import type {
   AntigravityAdapterOptions,
   AntigravityAdapterRuntimeInput,
 } from "../../orchestration-v2/Adapters/AntigravityAdapter.ts";
+import * as TrustedProviderRegistry from "../../devtools/TrustedProviderRegistry.ts";
 import { ExternalBackgroundWorkProbe } from "../../orchestration-v2/ExternalBackgroundWorkProbe.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import {
@@ -452,6 +453,7 @@ export const AntigravityDriver: ProviderDriver<
     const modelCatalog = yield* ModelCatalog.ModelCatalog;
     const currentCatalog = modelCatalog.current(DRIVER);
     const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+    const trustedProviders = yield* TrustedProviderRegistry.TrustedProviderRegistry;
     const settings = { ...config, enabled } satisfies AntigravitySettings;
     const auth: AntigravityAuthConfig = {
       authMethod: settings.authMethod,
@@ -832,6 +834,10 @@ export const AntigravityDriver: ProviderDriver<
         { ...spawn, env: { ...spawn.env, ...shell.environment } },
         { shared: true },
       ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      yield* Effect.acquireRelease(
+        Effect.sync(() => trustedProviders.registerSharedProvider(Number(agent.child.pid))),
+        (release) => Effect.sync(release),
+      );
       return { launch: { shell, logFile }, agent };
     });
 

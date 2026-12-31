@@ -865,7 +865,7 @@ if (mode === "direct") {
       const registry = makeTrustedProviderRegistry();
       const broker = new GuardGrantBroker({
         socketPath,
-        getTrustedCodexAppServers: registry.snapshotCodexAppServers,
+        getTrustedSharedProviders: registry.snapshotSharedProviders,
       });
       await broker.start("linux");
       try {
@@ -1017,7 +1017,7 @@ for line in sys.stdin:
           expect(beforeReg.resp).toEqual({ ok: true, pid: beforeReg.self_pid, thread_id: "" });
 
           // After registering its exact (pid, startTime): direct tagged child resolves.
-          const release = registry.registerCodexAppServer(simPid);
+          const release = registry.registerSharedProvider(simPid);
           const afterReg = await askSim("direct", "thread-codex-registered");
           expect(afterReg.resp).toEqual({
             ok: true,
@@ -1045,7 +1045,7 @@ for line in sys.stdin:
           // Mismatched startTime for the exact same PID (simPid) is rejected (PID-reuse defense).
           const wrongStartBroker = new GuardGrantBroker({
             socketPath: NodePath.join(dir, "wrong-start.sock"),
-            getTrustedCodexAppServers: () => [
+            getTrustedSharedProviders: () => [
               { pid: simPid, startTime: `${readProcStartTime(simPid) ?? "1"}999` },
             ],
           });

@@ -34,6 +34,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -43,6 +44,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../../background/HostPowerMonitor.ts";
 import * as ServerConfig from "../../config.ts";
+import * as TrustedProviderRegistry from "../../devtools/TrustedProviderRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import {
@@ -156,6 +158,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly signedIn?: boolean;
     /** Quota summary the Google endpoints return; omitted, any quota request fails the test. */
     readonly quotaSummary?: unknown;
+    readonly trustedProviders?: TrustedProviderRegistry.TrustedProviderRegistryShape;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -415,6 +418,15 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     Effect.provideService(HostProcess.HomeDirectory, userHome),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner),
     Effect.provideService(HttpClient.HttpClient, quotaClient),
+    (effect) =>
+      options.trustedProviders === undefined
+        ? effect
+        : effect.pipe(
+            Effect.provideService(
+              TrustedProviderRegistry.TrustedProviderRegistry,
+              options.trustedProviders,
+            ),
+          ),
     Effect.provideService(
       ModelCatalog.ModelCatalog,
       options.defaultChatModel === undefined
@@ -1727,5 +1739,149 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       expect(h.quotaRequests()).toEqual(quotaRequestsBefore);
       yield* h.assertClosed;
     }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "registers shared Antigravity processes in TrustedProviderRegistry for their shared lifetime",
+    () =>
+      Effect.gen(function* () {
+        const baseRegistry = TrustedProviderRegistry.makeTrustedProviderRegistry();
+        const crashUnregistered = yield* Deferred.make<void>();
+        let watchCrashRelease = false;
+        const trustedRegistry: TrustedProviderRegistry.TrustedProviderRegistryShape = {
+          registerSharedProvider: (pid) => {
+            const release = baseRegistry.registerSharedProvider(pid);
+            return () => {
+              release();
+              if (watchCrashRelease) {
+                Deferred.doneUnsafe(crashUnregistered, Exit.void);
+              }
+            };
+          },
+          snapshotSharedProviders: () => baseRegistry.snapshotSharedProviders(),
+        };
+        const h = yield* makeHarness({
+          savedUsageAccess: "denied",
+          trustedProviders: trustedRegistry,
+        });
+        const sharedExec = yield* h.makeExecutable("1.6.7", { agentVersion: "1.6.7" });
+        h.controls.selected = sharedExec;
+
+        yield* h.refresh();
+        expect(trustedRegistry.snapshotSharedProviders()).toEqual([]);
+
+        const workspaceA = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-shared-a-" });
+        const workspaceB = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-shared-b-" });
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        const scopeA = yield* Effect.acquireRelease(Scope.make(), (scope) =>
+          Scope.close(scope, Exit.void),
+        );
+        const scopeB = yield* Effect.acquireRelease(Scope.make(), (scope) =>
+          Scope.close(scope, Exit.void),
+        );
+        const policyA = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: workspaceA,
+        });
+        const threadA = ThreadId.make("thread-antigravity-shared-a");
+        const sessionA = yield* h.instance.orchestrationAdapter
+          .openSession({
+            threadId: threadA,
+            providerSessionId: ProviderSessionId.make("provider-session-ag-shared-a"),
+            modelSelection,
+            runtimePolicy: policyA,
+          })
+          .pipe(Effect.provideService(Scope.Scope, scopeA));
+        yield* sessionA.ensureThread({
+          threadId: threadA,
+          modelSelection,
+          runtimePolicy: policyA,
+        });
+
+        const sharedLaunchesAfterA = h.launches.filter(
+          (launch) =>
+            launch.command === sharedExec.executablePath && launch.cwd === h.profileDirectory,
+        );
+        expect(sharedLaunchesAfterA).toHaveLength(1);
+        const sharedPid = Number(sharedLaunchesAfterA[0]!.handle.pid);
+        const snapshotAfterA = trustedRegistry.snapshotSharedProviders();
+        expect(snapshotAfterA).toHaveLength(1);
+        expect(snapshotAfterA[0]?.pid).toBe(sharedPid);
+        expect(snapshotAfterA[0]?.startTime).toMatch(/^\d+$/);
+
+        const policyB = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: workspaceB,
+        });
+        const threadB = ThreadId.make("thread-antigravity-shared-b");
+        const sessionB = yield* h.instance.orchestrationAdapter
+          .openSession({
+            threadId: threadB,
+            providerSessionId: ProviderSessionId.make("provider-session-ag-shared-b"),
+            modelSelection,
+            runtimePolicy: policyB,
+          })
+          .pipe(Effect.provideService(Scope.Scope, scopeB));
+        yield* sessionB.ensureThread({
+          threadId: threadB,
+          modelSelection,
+          runtimePolicy: policyB,
+        });
+
+        const sharedLaunchesAfterB = h.launches.filter(
+          (launch) =>
+            launch.command === sharedExec.executablePath && launch.cwd === h.profileDirectory,
+        );
+        expect(sharedLaunchesAfterB).toHaveLength(1);
+        expect(trustedRegistry.snapshotSharedProviders()).toEqual(snapshotAfterA);
+
+        yield* Scope.close(scopeA, Exit.void);
+        expect(trustedRegistry.snapshotSharedProviders()).toEqual(snapshotAfterA);
+
+        yield* Scope.close(scopeB, Exit.void);
+        expect(trustedRegistry.snapshotSharedProviders()).toEqual([]);
+
+        const scopeCrash = yield* Effect.acquireRelease(Scope.make(), (scope) =>
+          Scope.close(scope, Exit.void),
+        );
+        const threadCrash = ThreadId.make("thread-antigravity-shared-crash");
+        const sessionCrash = yield* h.instance.orchestrationAdapter
+          .openSession({
+            threadId: threadCrash,
+            providerSessionId: ProviderSessionId.make("provider-session-ag-shared-crash"),
+            modelSelection,
+            runtimePolicy: policyA,
+          })
+          .pipe(Effect.provideService(Scope.Scope, scopeCrash));
+        yield* sessionCrash.ensureThread({
+          threadId: threadCrash,
+          modelSelection,
+          runtimePolicy: policyA,
+        });
+
+        const sharedLaunchesAfterCrashOpen = h.launches.filter(
+          (launch) =>
+            launch.command === sharedExec.executablePath && launch.cwd === h.profileDirectory,
+        );
+        expect(sharedLaunchesAfterCrashOpen).toHaveLength(2);
+        const crashHandle = sharedLaunchesAfterCrashOpen[1]!.handle;
+        expect(trustedRegistry.snapshotSharedProviders().map((entry) => entry.pid)).toEqual([
+          Number(crashHandle.pid),
+        ]);
+
+        watchCrashRelease = true;
+        yield* crashHandle.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore);
+        yield* crashHandle.exitCode.pipe(Effect.ignore);
+        yield* Deferred.await(crashUnregistered);
+        expect(trustedRegistry.snapshotSharedProviders()).toEqual([]);
+        yield* Scope.close(scopeCrash, Exit.void);
+
+        for (const launch of h.launches) {
+          yield* launch.handle.exitCode.pipe(Effect.ignore);
+          expect(yield* launch.handle.isRunning).toBe(false);
+        }
+      }),
   );
 });

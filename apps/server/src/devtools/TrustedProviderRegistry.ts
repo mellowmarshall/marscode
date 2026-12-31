@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Tracks live Codex app-server (pid, starttime) pairs from /proc (Linux) or libproc (macOS) for GuardGrantBroker peer verification.
+// oxlint-disable effecttsgo/node-builtin-import -- Tracks live shared multi-thread provider (pid, starttime) pairs from /proc (Linux) or libproc (macOS) for GuardGrantBroker peer verification.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -6,14 +6,14 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-export interface TrustedCodexAppServer {
+export interface TrustedSharedProvider {
   readonly pid: number;
   readonly startTime: string;
 }
 
 export interface TrustedProviderRegistryShape {
-  readonly registerCodexAppServer: (pid: number) => () => void;
-  readonly snapshotCodexAppServers: () => ReadonlyArray<TrustedCodexAppServer>;
+  readonly registerSharedProvider: (pid: number) => () => void;
+  readonly snapshotSharedProviders: () => ReadonlyArray<TrustedSharedProvider>;
 }
 
 const PROC_STARTTIME_RE = /^\d+$/;
@@ -69,7 +69,7 @@ export function makeTrustedProviderRegistry(
 ): TrustedProviderRegistryShape {
   const entries = new Map<number, string>();
   return {
-    registerCodexAppServer: (pid: number) => {
+    registerSharedProvider: (pid: number) => {
       const startTime = readStartTime(pid);
       if (startTime === undefined) return () => {};
       entries.set(pid, startTime);
@@ -79,7 +79,7 @@ export function makeTrustedProviderRegistry(
         }
       };
     },
-    snapshotCodexAppServers: () =>
+    snapshotSharedProviders: () =>
       Array.from(entries.entries(), ([pid, startTime]) => ({ pid, startTime })),
   };
 }
@@ -88,8 +88,8 @@ export const TrustedProviderRegistry = Context.Reference<TrustedProviderRegistry
   "t3/devtools/TrustedProviderRegistry",
   {
     defaultValue: () => ({
-      registerCodexAppServer: () => () => {},
-      snapshotCodexAppServers: () => [],
+      registerSharedProvider: () => () => {},
+      snapshotSharedProviders: () => [],
     }),
   },
 );

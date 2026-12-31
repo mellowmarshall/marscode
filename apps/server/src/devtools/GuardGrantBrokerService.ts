@@ -45,7 +45,7 @@ const makeSharedGuardGrantBroker = Effect.gen(function* () {
     ? pathSvc.join(serverConfig.value.stateDir, "guards")
     : undefined;
   return new GuardGrantBroker({
-    getTrustedCodexAppServers: trustedProviders.snapshotCodexAppServers,
+    getTrustedSharedProviders: trustedProviders.snapshotSharedProviders,
     bundlePersistence,
     secretGrants,
     signingStateDir,
