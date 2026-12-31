@@ -1,10 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Kernel-verified Unix socket peer PID -> T3 thread identity resolver.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import type * as NodeNet from "node:net";
 
 import { sanitizeText } from "@t3tools/guard-protocol/protocol";
 import * as ProcessLauncher from "../process/ProcessLauncher.ts";
+import { runServerProcess } from "../process/serverChildProcess.ts";
 import type { TrustedCodexAppServer } from "./TrustedProviderRegistry.ts";
 
 export type PeerThreadResolution =
@@ -464,35 +464,29 @@ export function defaultResolvePeerThreadId(
   const pythonBin = NodeFS.existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
   const trustedArg = formatTrustedCodexArg(trustedCodexAppServers);
   const launchersArg = [...ProcessLauncher.activeLauncherPids()].join(",");
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      pythonBin,
-      ["-I", "-c", probeScript, probeFirstArg, String(process.pid), trustedArg, launchersArg],
-      { timeout: 2_000, maxBuffer: 4096 },
-      (err, stdout) => {
-        if (err) {
-          resolve({ verified: false, error: "cannot verify caller thread ownership" });
-          return;
-        }
-        const line = stdout.trim();
-        if (!line.startsWith("OK:")) {
-          resolve({ verified: false, error: "cannot verify caller thread ownership" });
-          return;
-        }
-        const rest = line.slice(3);
-        const sep = rest.indexOf(":");
-        if (sep === -1) {
-          resolve({ verified: false, error: "cannot verify caller thread ownership" });
-          return;
-        }
-        const peerPid = Number.parseInt(rest.slice(0, sep), 10);
-        const threadId = sanitizeText(rest.slice(sep + 1), 128);
-        resolve({
-          verified: true,
-          threadId,
-          ...(Number.isInteger(peerPid) && peerPid > 0 ? { peerPid } : {}),
-        });
-      },
-    );
+  return runServerProcess(
+    pythonBin,
+    ["-I", "-c", probeScript, probeFirstArg, String(process.pid), trustedArg, launchersArg],
+    { timeoutMs: 2_000, maxStdoutBytes: 4096, maxStderrBytes: 4096, failOnStdoutOverflow: true },
+  ).then((res) => {
+    if (res.timedOut || res.outputExceeded || res.error !== undefined || res.exitCode !== 0) {
+      return { verified: false, error: "cannot verify caller thread ownership" };
+    }
+    const line = res.stdout.trim();
+    if (!line.startsWith("OK:")) {
+      return { verified: false, error: "cannot verify caller thread ownership" };
+    }
+    const rest = line.slice(3);
+    const sep = rest.indexOf(":");
+    if (sep === -1) {
+      return { verified: false, error: "cannot verify caller thread ownership" };
+    }
+    const peerPid = Number.parseInt(rest.slice(0, sep), 10);
+    const threadId = sanitizeText(rest.slice(sep + 1), 128);
+    return {
+      verified: true,
+      threadId,
+      ...(Number.isInteger(peerPid) && peerPid > 0 ? { peerPid } : {}),
+    };
   });
 }

@@ -2,6 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
+import { runServerProcess } from "../../process/serverChildProcess.ts";
+
 import { sanitizeRemoteSessions } from "./FleetPeerWire.ts";
 import type {
   FleetDiskInfo,
@@ -66,35 +68,36 @@ export async function defaultFetchPeerJson(
   }
 }
 
-export function defaultRunSshProbe(sshAlias: string, script: string): Promise<string | null> {
-  if (!SAFE_SSH_ALIAS_RE.test(sshAlias)) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      "ssh",
-      [
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=5",
-        "-o",
-        "ServerAliveInterval=5",
-        "-o",
-        "ServerAliveCountMax=1",
-        "-T",
-        "--",
-        sshAlias,
-        script,
-      ],
-      { timeout: SSH_PROBE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
-      (err, stdout) => {
-        if (stdout && stdout.includes("---OS---")) {
-          resolve(stdout);
-          return;
-        }
-        resolve(err ? null : stdout || null);
-      },
-    );
-  });
+export async function defaultRunSshProbe(sshAlias: string, script: string): Promise<string | null> {
+  if (!SAFE_SSH_ALIAS_RE.test(sshAlias)) return null;
+  const res = await runServerProcess(
+    "ssh",
+    [
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=5",
+      "-o",
+      "ServerAliveInterval=5",
+      "-o",
+      "ServerAliveCountMax=1",
+      "-T",
+      "--",
+      sshAlias,
+      script,
+    ],
+    {
+      timeoutMs: SSH_PROBE_TIMEOUT_MS,
+      maxStdoutBytes: 2 * 1024 * 1024,
+      maxStderrBytes: 2 * 1024 * 1024,
+      failOnStdoutOverflow: true,
+    },
+  );
+  if (res.stdout && res.stdout.includes("---OS---")) {
+    return res.stdout;
+  }
+  const ok = !res.timedOut && !res.outputExceeded && res.error === undefined && res.exitCode === 0;
+  return ok ? res.stdout || null : null;
 }
 
 function normalizeHostname(raw: string): string {

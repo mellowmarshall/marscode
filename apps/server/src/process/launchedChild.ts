@@ -32,7 +32,7 @@ export const spawnNative: Spawn = (command, args, options) =>
   NodeChildProcess.spawn(command, args, { ...options, stdio: [...options.stdio] });
 
 /** A ChildProcess whose streams exist at once and connect when the command starts. */
-class LaunchedChild extends NodeEvents.EventEmitter {
+export class LaunchedChild extends NodeEvents.EventEmitter {
   pid: number | undefined;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;

@@ -1,5 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Native local host telemetry sampler composing T3 HostResources + disk/GPU/load/uptime/history.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -7,6 +6,7 @@ import * as NodePath from "node:path";
 import type { HostPowerSnapshot } from "@t3tools/contracts/background";
 import type { HostGpuSnapshot, HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
 
+import { runServerProcess } from "../../process/serverChildProcess.ts";
 import {
   NODE_HIST_LEN,
   type FleetDiskInfo,
@@ -178,26 +178,18 @@ async function readSysfsGpu(drmRoot: string): Promise<FleetGpuInfo | null> {
   return parseGpuLines(lines.join("\n"));
 }
 
-function defaultExecNvidiaSmi(): Promise<string | null> {
-  const tryAt = (index: number): Promise<string | null> => {
-    const bin = NV_CANDIDATES[index];
-    if (!bin) return Promise.resolve(null);
-    return new Promise((resolve) => {
-      NodeChildProcess.execFile(
-        bin,
-        ["--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
-        { timeout: NV_TIMEOUT_MS, maxBuffer: 64 * 1024 },
-        (err, stdout) => {
-          if (!err && stdout.trim()) {
-            resolve(stdout);
-            return;
-          }
-          void tryAt(index + 1).then(resolve);
-        },
-      );
-    });
-  };
-  return tryAt(0);
+async function defaultExecNvidiaSmi(): Promise<string | null> {
+  for (const bin of NV_CANDIDATES) {
+    const res = await runServerProcess(
+      bin,
+      ["--query-gpu=utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+      { timeoutMs: NV_TIMEOUT_MS, maxStdoutBytes: 64 * 1024, maxStderrBytes: 64 * 1024 },
+    );
+    if (!res.timedOut && !res.error && res.exitCode === 0 && res.stdout.trim()) {
+      return res.stdout;
+    }
+  }
+  return null;
 }
 
 async function readDisks(mounts: ReadonlyArray<MountSpec>): Promise<ReadonlyArray<FleetDiskInfo>> {

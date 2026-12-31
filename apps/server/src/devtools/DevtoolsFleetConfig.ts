@@ -1,7 +1,8 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Fleet-wide DevTools host-config.json discovery, read, and SSH sync backed by `@t3tools/ship-queue/ciHosts`.
-import * as NodeChildProcess from "node:child_process";
+// oxlint-disable effecttsgo/node-builtin-import -- Fleet-wide DevTools host-config.json discovery, read, and SSH sync backed by `@t3tools/ship-queue/ciHosts`.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+
+import { runServerProcess } from "../process/serverChildProcess.ts";
 
 import {
   marscodeConfigDisplayPath,
@@ -93,7 +94,7 @@ export interface FleetConfigOptions {
   readonly signal?: AbortSignal | undefined;
 }
 
-function defaultSshRunner(
+async function defaultSshRunner(
   sshAlias: string,
   remoteScript: string,
   options: {
@@ -103,75 +104,51 @@ function defaultSshRunner(
   } = {},
 ): Promise<SshRunResult> {
   if (!isValidSshAlias(sshAlias)) {
-    return Promise.resolve({
+    return {
       exitCode: 2,
       stdout: "",
       stderr: `Invalid SSH host alias: ${sshAlias}`,
-    });
+    };
   }
   const timeoutMs = options.timeoutMs ?? DEFAULT_SSH_TIMEOUT_MS;
-  return new Promise((resolve) => {
-    const child = NodeChildProcess.spawn(
-      "ssh",
-      [
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=5",
-        "-o",
-        "ServerAliveInterval=5",
-        "-o",
-        "ServerAliveCountMax=1",
-        "-T",
-        "--",
-        sshAlias,
-        remoteScript,
-      ],
-      { stdio: ["pipe", "pipe", "pipe"] },
-    );
-
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-
-    const finish = (result: SshRunResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      options.signal?.removeEventListener("abort", onAbort);
-      resolve(result);
+  const res = await runServerProcess(
+    "ssh",
+    [
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "ConnectTimeout=5",
+      "-o",
+      "ServerAliveInterval=5",
+      "-o",
+      "ServerAliveCountMax=1",
+      "-T",
+      "--",
+      sshAlias,
+      remoteScript,
+    ],
+    {
+      stdin: options.stdin ?? "",
+      timeoutMs,
+      maxStdoutBytes: 256 * 1024,
+      maxStderrBytes: 32 * 1024,
+      signal: options.signal,
+    },
+  );
+  if (res.aborted) {
+    return { exitCode: 124, stdout: res.stdout, stderr: res.stderr || "SSH operation aborted" };
+  }
+  if (res.timedOut) {
+    return {
+      exitCode: 124,
+      stdout: res.stdout,
+      stderr: res.stderr || `SSH timed out after ${timeoutMs}ms`,
     };
-    const onAbort = () => {
-      child.kill("SIGTERM");
-      finish({ exitCode: 124, stdout, stderr: stderr || "SSH operation aborted" });
-    };
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      finish({ exitCode: 124, stdout, stderr: stderr || `SSH timed out after ${timeoutMs}ms` });
-    }, timeoutMs);
-
-    if (options.signal) {
-      if (options.signal.aborted) {
-        onAbort();
-        return;
-      }
-      options.signal.addEventListener("abort", onAbort, { once: true });
-    }
-
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      if (stdout.length < 256 * 1024) stdout += chunk;
-    });
-    child.stderr.on("data", (chunk: string) => {
-      if (stderr.length < 32 * 1024) stderr += chunk;
-    });
-    child.on("error", (err) => finish({ exitCode: 1, stdout, stderr: err.message }));
-    child.on("close", (code) => finish({ exitCode: code ?? 1, stdout, stderr }));
-
-    if (options.stdin !== undefined) child.stdin.write(options.stdin, "utf8");
-    child.stdin.end();
-  });
+  }
+  if (res.error !== undefined) {
+    return { exitCode: 1, stdout: res.stdout, stderr: res.error };
+  }
+  return { exitCode: res.exitCode ?? 1, stdout: res.stdout, stderr: res.stderr };
 }
 
 export function discoverFleetHosts(ciHostsPath?: string): ReadonlyArray<FleetHostDescriptor> {

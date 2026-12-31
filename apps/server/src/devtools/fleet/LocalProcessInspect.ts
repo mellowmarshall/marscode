@@ -1,7 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Shared subprocess, Docker binary fallback, and local process inspection helpers for Fleet and Reaper.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+
+import { runServerProcess } from "../../process/serverChildProcess.ts";
 
 export interface ExecFileSafeResult {
   readonly ok: boolean;
@@ -23,38 +24,37 @@ function dockerBinaryCandidates(homeDir?: string): ReadonlyArray<string> {
   return [...new Set(candidates)];
 }
 
-export function execFileSafe(
+export async function execFileSafe(
   bin: string,
   args: ReadonlyArray<string>,
   timeoutMs: number,
   maxBuffer = 2 * 1024 * 1024,
 ): Promise<ExecFileSafeResult> {
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      bin,
-      args,
-      { timeout: timeoutMs, maxBuffer },
-      (err, stdout, stderr) => {
-        const errnoCode =
-          err && typeof (err as NodeJS.ErrnoException).code === "string"
-            ? (err as NodeJS.ErrnoException).code
-            : undefined;
-        const exitCode =
-          err && typeof (err as { code?: unknown }).code === "number"
-            ? (err as { code: number }).code
-            : err
-              ? 1
-              : 0;
-        resolve({
-          ok: !err,
-          stdout: stdout ?? "",
-          stderr: stderr ?? (err ? err.message : ""),
-          exitCode,
-          ...(errnoCode ? { errnoCode } : {}),
-        });
-      },
-    );
+  const res = await runServerProcess(bin, args, {
+    timeoutMs,
+    maxStdoutBytes: maxBuffer,
+    maxStderrBytes: maxBuffer,
+    failOnStdoutOverflow: true,
   });
+  const ok =
+    !res.timedOut &&
+    !res.aborted &&
+    !res.outputExceeded &&
+    res.error === undefined &&
+    res.exitCode === 0;
+  const exitCode = typeof res.exitCode === "number" ? res.exitCode : ok ? 0 : 1;
+  const fallbackErr = res.timedOut
+    ? `Command timed out after ${timeoutMs}ms`
+    : res.outputExceeded
+      ? "maxBuffer exceeded"
+      : (res.error ?? "");
+  return {
+    ok,
+    stdout: res.stdout,
+    stderr: res.stderr || fallbackErr,
+    exitCode,
+    ...(res.errnoCode ? { errnoCode: res.errnoCode } : {}),
+  };
 }
 
 export interface DockerRunnerOptions {

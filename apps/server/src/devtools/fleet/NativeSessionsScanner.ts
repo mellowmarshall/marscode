@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Native local hot/runaway process scanner with strict self-protection and PID-reuse guards.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+
+import { runServerProcess } from "../../process/serverChildProcess.ts";
 import * as NodePath from "node:path";
 
 import {
@@ -102,25 +103,21 @@ export function parsePsOutput(output: string): ReadonlyArray<ParsedPsProcess> {
 }
 
 /** `ps` for this user's processes in the format parsePsOutput reads; empty on failure. */
-export function runUserPs(): Promise<string> {
+export async function runUserPs(): Promise<string> {
   const uid = typeof process.getuid === "function" ? String(process.getuid()) : "";
   const args = uid
     ? ["-u", uid, "-o", "pid=,ppid=,pcpu=,rss=,etime=,stat=,args=", "-ww"]
     : ["-eo", "pid=,ppid=,pcpu=,rss=,etime=,stat=,args=", "-ww"];
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      "ps",
-      args,
-      {
-        timeout: PS_TIMEOUT_MS,
-        maxBuffer: 4 * 1024 * 1024,
-        env: { ...process.env, LC_ALL: "C" },
-      },
-      (err, stdout) => {
-        resolve(err ? "" : stdout);
-      },
-    );
+  const res = await runServerProcess("ps", args, {
+    timeoutMs: PS_TIMEOUT_MS,
+    maxStdoutBytes: 4 * 1024 * 1024,
+    maxStderrBytes: 4 * 1024 * 1024,
+    failOnStdoutOverflow: true,
+    env: { ...process.env, LC_ALL: "C" },
   });
+  return !res.timedOut && !res.outputExceeded && res.error === undefined && res.exitCode === 0
+    ? res.stdout
+    : "";
 }
 
 /** Parses `ps -u <uid> -o pid=,comm= -ww` on macOS so `.app` paths with spaces keep full basenames. */
@@ -137,23 +134,19 @@ export function parseDarwinCommOutput(output: string): ReadonlyMap<number, strin
   return map;
 }
 
-function runDarwinCommPs(): Promise<string> {
+async function runDarwinCommPs(): Promise<string> {
   const uid = typeof process.getuid === "function" ? String(process.getuid()) : "";
   const args = uid ? ["-u", uid, "-o", "pid=,comm=", "-ww"] : ["-eo", "pid=,comm=", "-ww"];
-  return new Promise((resolve) => {
-    NodeChildProcess.execFile(
-      "ps",
-      args,
-      {
-        timeout: PS_TIMEOUT_MS,
-        maxBuffer: 2 * 1024 * 1024,
-        env: { ...process.env, LC_ALL: "C" },
-      },
-      (err, stdout) => {
-        resolve(err ? "" : stdout);
-      },
-    );
+  const res = await runServerProcess("ps", args, {
+    timeoutMs: PS_TIMEOUT_MS,
+    maxStdoutBytes: 2 * 1024 * 1024,
+    maxStderrBytes: 2 * 1024 * 1024,
+    failOnStdoutOverflow: true,
+    env: { ...process.env, LC_ALL: "C" },
   });
+  return !res.timedOut && !res.outputExceeded && res.error === undefined && res.exitCode === 0
+    ? res.stdout
+    : "";
 }
 
 export class NativeSessionsScanner {
