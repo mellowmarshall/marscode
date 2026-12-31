@@ -24,7 +24,11 @@ import {
   isExplicitAgentCgroup,
   isTransientServiceCgroup,
 } from "./procIdentity.ts";
-import { isSharedProviderProcess, resolveSharedProviderThreadId } from "./t3SharedProviderTrust.ts";
+import {
+  isSharedProviderProcess,
+  isT3ProcessLauncher,
+  resolveSharedProviderThreadId,
+} from "./t3SharedProviderTrust.ts";
 
 const WORKER_EXTRA_UNSAFE_ENV_KEYS = new Set([
   "NODE_OPTIONS",
@@ -172,17 +176,6 @@ export function resolveT3ServerPid(options?: {
   return null;
 }
 
-function isSameServerBinary(
-  pid: number,
-  serverExe: { readonly dev: number; readonly ino: number },
-  procFs: ProcFsReader,
-): boolean {
-  const procSt = procFs.stat(`/proc/${pid}`);
-  if (!procSt || procSt.uid !== procFs.currentUid()) return false;
-  const exeSt = procFs.stat(`/proc/${pid}/exe`);
-  return exeSt !== null && exeSt.dev === serverExe.dev && exeSt.ino === serverExe.ino;
-}
-
 /**
  * Resolves the T3 thread ID strictly from the verified `/proc` ancestor chain on Linux.
  * `allowEnvThreadId` is strictly programmatic DI for unit tests (never enabled from env vars).
@@ -219,14 +212,13 @@ export function resolveT3ThreadId(
 
     let top = chain.length - 1;
     const serverExe = procFs.stat(`/proc/${srvPid}/exe`);
-    if (serverExe !== null) {
-      while (
-        top > 0 &&
-        !readProcEnvVar(chain[top]!, AGENT_THREAD_ENV, procFs) &&
-        isSameServerBinary(chain[top]!, serverExe, procFs)
-      ) {
-        top -= 1;
-      }
+    if (
+      top > 0 &&
+      serverExe !== null &&
+      !readProcEnvVar(chain[top]!, AGENT_THREAD_ENV, procFs) &&
+      isT3ProcessLauncher(chain[top]!, serverExe, procFs)
+    ) {
+      top -= 1;
     }
     const directTid = readProcEnvVar(chain[top]!, AGENT_THREAD_ENV, procFs);
     if (directTid) return directTid;
