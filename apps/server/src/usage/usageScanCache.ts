@@ -573,7 +573,7 @@ export function decodeScanCache(
       (format.state !== undefined &&
         (version < 6 ||
           // A repeated Codex snapshot could drop requests without counting a skipped record.
-          (entry.p === "codex" && root.codexRepeatedSnapshot !== true)));
+          (entry.p === "codex" && (version < 14 || root.codexRepeatedSnapshot !== true))));
     // A corrupt state disqualifies the entry: resuming with it would attach
     // appended usage to the wrong model or replay fork-copied history.
     if (!legacy && !isValidState.get(entry.p)?.(entry.cs)) continue;

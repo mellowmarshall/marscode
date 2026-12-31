@@ -23,11 +23,7 @@ import {
   canReclaimDatabase,
   shouldRecommendDatabaseCompaction,
 } from "@t3tools/contracts/settings";
-import {
-  USAGE_CONTRACT_VERSION,
-  UsageSummary,
-  type UsageSummaryInput,
-} from "@t3tools/contracts/usage";
+import { type UsageSummary, type UsageSummaryInput } from "@t3tools/contracts/usage";
 import {
   applyWorkflowRunsUpdate,
   type WorkflowRunsAboutInput,
@@ -68,7 +64,8 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
-import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
+import { usageSummaryPersistence } from "./usageSummaryPersistence.ts";
+import { persistQuery } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
 import { readWrappedThreadHistory } from "./wrappedThreadHistory.ts";
 import {
@@ -1012,31 +1009,6 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
 const USAGE_STALE_TIME_MS = 2 * 60_000;
 const USAGE_IDLE_TTL_MS = 30 * 60_000;
 const USAGE_MAX_STALE_MS = 60_000;
-
-const baseUsageSummaryPersistence = persistQuery(UsageSummary);
-const isHourlyUsagePersistenceKey = (key: string) => key.includes('"resolution":"hour"');
-const usageSummaryPersistence: QueryPersistence<UsageSummary> = {
-  load: (environmentId, key) =>
-    isHourlyUsagePersistenceKey(key)
-      ? Effect.succeedNone
-      : baseUsageSummaryPersistence
-          .load(environmentId, key)
-          .pipe(
-            Effect.map(
-              Option.filter(
-                (summary) =>
-                  summary.contractVersion === USAGE_CONTRACT_VERSION &&
-                  summary.notModified !== true,
-              ),
-            ),
-          ),
-  save: (environmentId, key, value) =>
-    isHourlyUsagePersistenceKey(key) ||
-    value.notModified === true ||
-    value.sources.some((source) => source.refreshing === true)
-      ? Effect.void
-      : baseUsageSummaryPersistence.save(environmentId, key, value),
-};
 
 const agentMcpServersOffWriting = new Map<EnvironmentId, ReadonlyArray<string>>();
 

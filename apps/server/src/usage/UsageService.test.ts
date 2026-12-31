@@ -1023,15 +1023,21 @@ describe("UsageService", () => {
         const original = yield* Fiber.join(pending);
         assert.strictEqual(original.buckets[0]?.costUsd, 1);
         assert.strictEqual(original.pricing.fetchedAt, initialPricing.fetchedAt);
-        const updated = yield* service.readSummary(WINDOW);
+        const updated = yield* service.readSummary({ ...WINDOW, maxStaleMs: 60_000 });
         assert.strictEqual(updated.buckets[0]?.costUsd, 2);
         assert.notStrictEqual(updated.pricing.fetchedAt, initialPricing.fetchedAt);
+        const unchanged = yield* service.readSummary({
+          ...WINDOW,
+          maxStaleMs: 60_000,
+          ifRevision: updated.revision!,
+        });
+        assert.isTrue(unchanged.notModified);
       }).pipe(
         Effect.provide(
           layerService({
             prefix: "concurrent-rates",
             home,
-            settings,
+            settings: { ...settings, usageHistoryRetentionDays: "unlimited" },
             ratesResponse: () =>
               Effect.succeed(
                 Response.json({
@@ -5764,5 +5770,152 @@ describe("UsageService", () => {
         ),
       );
     }),
+  );
+
+  it.effect(
+    "matches full scan exactly across saved days, live append, window switch, and fork collision",
+    () =>
+      Effect.gen(function* () {
+        const { transcript, settings, home } = yield* setup;
+        const now = Date.parse("2026-08-06T12:00:00Z");
+        yield* TestClock.setTime(now);
+        const frozenTs = now - 4 * 86_400_000;
+        const frozenIso = DateTime.formatIso(DateTime.makeUnsafe(frozenTs));
+        const liveIso = DateTime.formatIso(DateTime.makeUnsafe(now - 3_600_000));
+        const frozenPath = `${transcript}-frozen.jsonl`;
+        const livePath = `${transcript}-live.jsonl`;
+        const forkPath = `${transcript}-fork.jsonl`;
+        const wideWindow = {
+          sinceDay: UsageDay.make("2026-07-30"),
+          untilDay: UsageDay.make("2026-08-06"),
+          timeZone: "UTC",
+        };
+        const narrowWindow = {
+          sinceDay: UsageDay.make("2026-08-03"),
+          untilDay: UsageDay.make("2026-08-06"),
+          timeZone: "UTC",
+        };
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(
+            frozenPath,
+            claudeLine(1, 10, "claude-fable-5", "sess-frozen").replace(
+              "2026-08-01T10:00:00Z",
+              frozenIso,
+            ),
+          );
+          await NodeFSP.utimes(frozenPath, frozenTs / 1000, frozenTs / 1000);
+        });
+        const runParity = Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          yield* service.readSummary({ ...wideWindow, provisional: true });
+          const first = yield* service.readSummary(wideWindow);
+          assert.strictEqual(totalOutputTokens(first), 10);
+
+          yield* Effect.promise(async () => {
+            await NodeFSP.writeFile(
+              livePath,
+              claudeLine(2, 25, "claude-fable-5", "sess-live").replace(
+                "2026-08-01T10:00:00Z",
+                liveIso,
+              ),
+            );
+            await NodeFSP.utimes(livePath, (now - 1000) / 1000, (now - 1000) / 1000);
+          });
+          const withLive = yield* service.readSummary({ ...wideWindow, awaitRefresh: true });
+          assert.strictEqual(totalOutputTokens(withLive), 35);
+          assert.strictEqual(withLive.sources[0]?.distinctSessions, 2);
+          assert.strictEqual(withLive.sources[0]?.scannedFiles, 2);
+
+          const narrow = yield* service.readSummary(narrowWindow);
+          assert.strictEqual(totalOutputTokens(narrow), 25);
+          assert.strictEqual(narrow.sources[0]?.distinctSessions, 1);
+
+          yield* Effect.promise(async () => {
+            await NodeFSP.writeFile(
+              forkPath,
+              claudeLine(1, 10, "claude-fable-5", "sess-fork").replace(
+                "2026-08-01T10:00:00Z",
+                frozenIso,
+              ),
+            );
+            await NodeFSP.utimes(forkPath, now / 1000, now / 1000);
+          });
+          const withFork = yield* service.readSummary({ ...wideWindow, awaitRefresh: true });
+          assert.strictEqual(totalOutputTokens(withFork), 35);
+
+          yield* service.awaitPersisted;
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const db = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, USAGE_SQLITE_INDEX_FILE));
+          try {
+            const orderedDays = () =>
+              db.prepare("SELECT day, signature FROM usage_daily ORDER BY day").all();
+            const originalDays = orderedDays();
+            assert.deepStrictEqual(
+              originalDays.map((row) => row.day),
+              ["2026-08-02", "2026-08-06"],
+            );
+            yield* TestClock.adjust(Duration.days(1));
+            const tomorrow = { ...wideWindow, untilDay: UsageDay.make("2026-08-07") };
+            const restarted = yield* UsageService.make;
+            const saved = yield* restarted.readSummary({ ...tomorrow, provisional: true });
+            assert.deepStrictEqual(saved.buckets, withFork.buckets);
+            assert.strictEqual(saved.untilDay, tomorrow.untilDay);
+            assert.isTrue(saved.sources.some((source) => source.refreshing));
+            assert.isFalse(
+              saved.sources.some((source) => source.status === "missing" && source.refreshing),
+            );
+            assert.isUndefined(saved.revision);
+            const carried = yield* restarted.readSummary(tomorrow);
+            assert.deepStrictEqual(carried.buckets, withFork.buckets);
+            assert.deepStrictEqual(orderedDays(), originalDays);
+            const late = claudeLine(3, 9, "claude-fable-5", "sess-live").replace(
+              "2026-08-01T10:00:00Z",
+              frozenIso,
+            );
+            yield* Effect.promise(() => NodeFSP.appendFile(livePath, late));
+            const corrected = yield* restarted.readSummary({ ...tomorrow, awaitRefresh: true });
+            assert.strictEqual(totalOutputTokens(corrected), 44);
+            const correctedDays = orderedDays();
+            assert.notStrictEqual(correctedDays[0]?.signature, originalDays[0]?.signature);
+            assert.strictEqual(correctedDays[1]?.signature, originalDays[1]?.signature);
+            db.exec(
+              "UPDATE usage_daily SET payload='invalid'; UPDATE usage_daily_views SET payload='invalid', started_ms=started_ms+86400000",
+            );
+            const rebuilt = yield* restarted.readSummary({ ...tomorrow, awaitRefresh: true });
+            assert.deepStrictEqual(rebuilt.buckets, corrected.buckets);
+            const recovered = yield* restarted.readSummary({ ...tomorrow, provisional: true });
+            assert.deepStrictEqual(recovered.buckets, corrected.buckets);
+            assert.isUndefined(recovered.revision);
+            assert.deepStrictEqual(orderedDays(), correctedDays);
+            yield* restarted.awaitPersisted;
+          } finally {
+            db.close();
+          }
+          const cold = yield* UsageService.make;
+          const exact = yield* cold.readSummary(wideWindow);
+          assert.strictEqual(totalOutputTokens(exact), 44);
+          const fresh = yield* service.readSummary({ ...wideWindow, awaitRefresh: true });
+          assert.deepStrictEqual(fresh.buckets, exact.buckets);
+          assert.strictEqual(fresh.revision, exact.revision);
+          assert.strictEqual(
+            withFork.sources[0]?.distinctSessions,
+            exact.sources[0]?.distinctSessions,
+          );
+          assert.strictEqual(withFork.sources[0]?.scannedFiles, exact.sources[0]?.scannedFiles);
+        });
+        yield* runParity.pipe(
+          Effect.scoped,
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-frozen-parity",
+              home,
+              settings: { ...settings, usageHistoryRetentionDays: "unlimited" },
+              ratesDocument: {
+                "claude-fable-5": { input_cost_per_token: 0, output_cost_per_token: 1 },
+              },
+            }),
+          ),
+        );
+      }),
   );
 });

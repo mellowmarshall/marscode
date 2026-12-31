@@ -101,6 +101,7 @@ import {
 import { boundedRealPath, probeArchiveRoot } from "./usageArchiveWalk.ts";
 import type { ArchiveDirState, ArchiveRootState, UsageSqliteIndex } from "./usageSqliteIndex.ts";
 import { acquireUsageSqliteIndex, type SharedUsageSqliteHandle } from "./usageSqlitePool.ts";
+import { DailyUsage, usageViewKey } from "./usageDaily.ts";
 import { glmRateModel, makeGlmUsageCache, readGlmUsage } from "./glmUsageReader.ts";
 
 const LITELLM_RATES_URL =
@@ -508,6 +509,7 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => hostname),
     ));
   let rates: RateTable = new Map();
+  let ratesDigest: string | undefined;
   let ratesFetchedAtMs: number | null = null;
   let ratesLastFailedAtMs: number | null = null;
   let ratesStatus: UsagePricing["status"] = "unavailable";
@@ -541,6 +543,7 @@ export const make = Effect.gen(function* () {
         const parsed = parseRateTable(saved.document);
         if (parsed.size === 0) return;
         rates = parsed;
+        ratesDigest = usageDigest(encodeRevisionPayload([...parsed]));
         ratesFetchedAtMs = saved.fetchedAtMs;
         ratesStatus = "cached";
       }),
@@ -566,6 +569,7 @@ export const make = Effect.gen(function* () {
     }
 
     rates = fetched.parsed;
+    ratesDigest = usageDigest(encodeRevisionPayload([...rates]));
     ratesFetchedAtMs = now;
     ratesLastFailedAtMs = null;
     ratesStatus = "fresh";
@@ -1893,10 +1897,10 @@ export const make = Effect.gen(function* () {
     // A saved answer prices with saved rates and the full scan after it refetches.
     if (!fromMemory) yield* refreshForUnlistedModels(rateModels);
 
-    const summaryPricing = pricing();
-
     const t3SessionOptions = yield* readT3Sessions;
-    const aggregator = new UsageAggregator({
+    const summaryPricing = pricing();
+    const summaryRatesDigest = ratesDigest;
+    const aggregateOptions = {
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
       untilDay: input.untilDay,
@@ -1909,7 +1913,12 @@ export const make = Effect.gen(function* () {
       rateModel: (provider, model) => providerRateModels.get(provider)?.(model),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       ...t3SessionOptions,
-    });
+    } satisfies ConstructorParameters<typeof UsageAggregator>[0];
+    const daily =
+      hourlyWindow === null
+        ? new DailyUsage(aggregateOptions, getSqliteIndex(startedAtMs)?.daily, usageDigest)
+        : null;
+    const aggregator = daily ?? new UsageAggregator(aggregateOptions);
 
     let resolvedAny = false;
     for (const { reader } of transcriptReaders) {
@@ -1987,7 +1996,11 @@ export const make = Effect.gen(function* () {
           const rawRecord = file.records[i]!;
           // A shared request at the same position in the previous fork has
           // already been merged. A partial or different copy has its own object.
-          if (rawRecord === previousClaude[i] && rawRecord.dedupeKey !== null) {
+          if (
+            aggregator instanceof UsageAggregator &&
+            rawRecord === previousClaude[i] &&
+            rawRecord.dedupeKey !== null
+          ) {
             aggregator.addCopy(rawRecord.dedupeKey, file.cached?.sessionId ?? rawRecord.sessionId);
             continue;
           }
@@ -2129,6 +2142,14 @@ export const make = Effect.gen(function* () {
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
       revision,
     } satisfies UsageSummary;
+    if (!fromMemory && !sources.some((source) => source.refreshing || source.status === "failed")) {
+      daily?.commit(
+        summary,
+        usageViewKey(input, settings, hostId, hostEnvironment, usageDigest),
+        startedAtMs,
+        summaryRatesDigest,
+      );
+    }
     return { summary, fromMemory };
   });
 
@@ -2173,6 +2194,29 @@ export const make = Effect.gen(function* () {
     const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
     const settings = yield* readSettings;
     const provisional = input.provisional === true && input.awaitRefresh !== true;
+    if (
+      (provisional || (input.maxStaleMs ?? 0) > 0) &&
+      input.awaitRefresh !== true &&
+      input.resolution !== "hour" &&
+      input.sinceDay <= input.untilDay &&
+      settings.usageHistoryRetentionDays === "unlimited"
+    ) {
+      if (!provisional) yield* loadSavedRates;
+      const now = yield* Clock.currentTimeMillis;
+      const saved = getSqliteIndex(now)?.daily.readView(
+        usageViewKey(input, settings, hostId, hostEnvironment, usageDigest),
+        input,
+        usageDigest,
+        now,
+        ratesDigest,
+        pricing().fetchedAt,
+      );
+      if (saved !== undefined) {
+        return ifRevision !== undefined && saved.revision === ifRevision
+          ? { ...saved, buckets: [], notModified: true as const }
+          : saved;
+      }
+    }
     const key = scanKey(input, settings, provisional);
     const deferred = yield* Effect.uninterruptible(
       Effect.gen(function* () {
@@ -2211,6 +2255,10 @@ export const make = Effect.gen(function* () {
 });
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+function usageDigest(value: string) {
+  return NodeCrypto.createHash("sha256").update(value).digest("base64url");
+}
 
 function computeUsageSummaryRevision(input: UsageSummaryInput, buckets: unknown): string {
   return NodeCrypto.createHash("sha256")

@@ -5,6 +5,7 @@ import type * as NodeSqlite from "node:sqlite";
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/server/usage";
 
+import { UsageDailyStore } from "./usageDailyStore.ts";
 import type { CachedFile } from "./usageScanCache.ts";
 import {
   loadAcpUsageTurns,
@@ -40,9 +41,11 @@ export {
 export class UsageSqliteIndex {
   readonly #db: NodeSqlite.DatabaseSync;
   #closed = false;
+  readonly daily: UsageDailyStore;
 
   constructor(stateDir: string) {
     this.#db = openUsageSqliteDatabase(NodePath.join(stateDir, USAGE_SQLITE_INDEX_FILE));
+    this.daily = new UsageDailyStore(this.#db);
   }
 
   close(): void {
@@ -343,6 +346,7 @@ export class UsageSqliteIndex {
         .run(retentionCutoffMs);
       const removed =
         Number(result.changes) + pruneAcpUsageTurnsBefore(this.#db, retentionCutoffMs);
+      if (removed > 0) this.daily.prune();
       // Raise archive coverage floors to match pruned files so widening retention re-scans them.
       this.#db
         .prepare("UPDATE usage_archive_roots SET covered_since_ms = ? WHERE covered_since_ms < ?")
@@ -353,11 +357,7 @@ export class UsageSqliteIndex {
       this.#db.exec("COMMIT");
       return removed;
     } catch (error) {
-      try {
-        this.#db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback errors.
-      }
+      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
       throw error;
     }
   }
