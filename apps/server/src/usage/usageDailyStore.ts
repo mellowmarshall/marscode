@@ -152,9 +152,22 @@ export class UsageDailyStore {
            ON CONFLICT(scope,day) DO UPDATE SET signature=excluded.signature,payload=excluded.payload`,
         );
         for (const row of days) upsert.run(scope, row.day, row.signature, row.payload);
-        this.db.exec(`DELETE FROM usage_daily_views WHERE key IN
-          (SELECT key FROM usage_daily_views ORDER BY started_ms DESC, rowid DESC LIMIT -1 OFFSET 12);
-          DELETE FROM usage_daily WHERE scope NOT IN (SELECT scope FROM usage_daily_views)`);
+        const evicted = this.db
+          .prepare(
+            `DELETE FROM usage_daily_views WHERE key IN
+              (SELECT key FROM usage_daily_views ORDER BY started_ms DESC, rowid DESC LIMIT -1 OFFSET 12)
+             RETURNING scope`,
+          )
+          .all();
+        for (const row of evicted) {
+          if (typeof row.scope !== "string") continue;
+          this.db
+            .prepare(
+              `DELETE FROM usage_daily WHERE scope = ?
+               AND NOT EXISTS (SELECT 1 FROM usage_daily_views WHERE scope = ?)`,
+            )
+            .run(row.scope, row.scope);
+        }
       }
       this.db.exec("COMMIT");
     } catch {
