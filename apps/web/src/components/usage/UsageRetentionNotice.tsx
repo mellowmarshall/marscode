@@ -173,31 +173,32 @@ export function UsageRetentionNotice({
   if (limited.length === 0) return null;
 
   const writable = limited.filter((entry) => entry.canWrite);
-  const keepAllHistory = async () => {
+  const keepAllHistory = () => {
     if (saving || writable.length === 0) return;
     setSaving(true);
-    try {
-      const results = await Promise.all(
-        writable.map(async (entry) => ({
-          label: entry.label,
-          result: await updateSettings({
-            environmentId: entry.environmentId,
-            input: { patch: { usageHistoryRetentionDays: "unlimited" } },
-          }),
-        })),
-      );
-      const { succeeded, failedLabels } = classifyKeepAllResults(results);
-      if (failedLabels.length > 0) {
-        toastManager.add({
-          type: "error",
-          title: gt`Could not update usage history retention`,
-          description: gt`Failed on ${{ machines: failedLabels.join(", ") }}.`,
-        });
-      }
-      if (succeeded) onRefresh();
-    } finally {
-      setSaving(false);
-    }
+    void Promise.all(
+      writable.map(async (entry) => ({
+        label: entry.label,
+        result: await updateSettings({
+          environmentId: entry.environmentId,
+          input: { patch: { usageHistoryRetentionDays: "unlimited" } },
+        }),
+      })),
+    )
+      .then((results) => {
+        const { succeeded, failedLabels } = classifyKeepAllResults(results);
+        if (failedLabels.length > 0) {
+          toastManager.add({
+            type: "error",
+            title: gt`Could not update usage history retention`,
+            description: gt`Failed on ${{ machines: failedLabels.join(", ") }}.`,
+          });
+        }
+        if (succeeded) onRefresh();
+      })
+      .finally(() => {
+        setSaving(false);
+      });
   };
 
   return (
@@ -205,7 +206,7 @@ export function UsageRetentionNotice({
       limited={limited}
       isSingleEnvironment={selectedEnvironments.length === 1}
       saving={saving}
-      onKeepAll={() => void keepAllHistory()}
+      onKeepAll={keepAllHistory}
       settingsAction={
         <Link
           to="/settings/maintenance"
