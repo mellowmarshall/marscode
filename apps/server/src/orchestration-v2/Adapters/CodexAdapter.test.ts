@@ -944,7 +944,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
             Effect.tap(() =>
               Effect.sync(() => {
                 assert.equal(runningAgents, 1);
-                assert.deepEqual(trustedRegistry.snapshotCodexAppServers(), [
+                assert.deepEqual(trustedRegistry.snapshotSharedProviders(), [
                   { pid: 999_999_999, startTime: "424242" },
                 ]);
               }),
@@ -952,7 +952,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
           ),
       );
       assert.equal(runningAgents, 0);
-      assert.deepEqual(trustedRegistry.snapshotCodexAppServers(), []);
+      assert.deepEqual(trustedRegistry.snapshotSharedProviders(), []);
     }).pipe(Effect.provide(factoryLayer));
   });
 

@@ -150,11 +150,11 @@ export class GuardGrantBroker {
       finishPending: (entry, decision, payload, reason) =>
         this.finishPending(entry, decision, payload, reason),
     });
-    const getTrustedCodexAppServers = options.getTrustedCodexAppServers;
+    const getTrustedSharedProviders = options.getTrustedSharedProviders;
     this.resolvePeerThreadId =
       options.resolvePeerThreadId ??
       ((socket, platform) =>
-        defaultResolvePeerThreadId(socket, platform, getTrustedCodexAppServers?.()));
+        defaultResolvePeerThreadId(socket, platform, getTrustedSharedProviders?.()));
     if (options.secretGrants?.subscribeGrants) {
       this.unsubscribeSecrets = options.secretGrants.subscribeGrants(() => {
         void this.broadcastGrantsChanged();

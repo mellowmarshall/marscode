@@ -58,30 +58,42 @@ describe("TrustedProviderRegistry", () => {
     }
   });
 
-  it("tracks active Codex app-server (pid, startTime) pairs and guards against stale releases", () => {
-    const startTimes = new Map<number, string>([[5001, "11111"]]);
+  it("tracks active shared provider (pid, startTime) pairs and guards against stale releases", () => {
+    const startTimes = new Map<number, string>([
+      [5001, "11111"],
+      [5002, "33333"],
+    ]);
     const registry = makeTrustedProviderRegistry((pid) => startTimes.get(pid));
 
-    // Unreadable PID becomes a no-op registration.
-    const noopRelease = registry.registerCodexAppServer(9999);
-    expect(registry.snapshotCodexAppServers()).toEqual([]);
+    const noopRelease = registry.registerSharedProvider(9999);
+    expect(registry.snapshotSharedProviders()).toEqual([]);
     noopRelease();
 
-    const releaseFirst = registry.registerCodexAppServer(5001);
-    expect(registry.snapshotCodexAppServers()).toEqual([{ pid: 5001, startTime: "11111" }]);
+    const releaseFirst = registry.registerSharedProvider(5001);
+    const releaseOther = registry.registerSharedProvider(5002);
+    expect(registry.snapshotSharedProviders()).toEqual([
+      { pid: 5001, startTime: "11111" },
+      { pid: 5002, startTime: "33333" },
+    ]);
 
-    // Simulate OS PID reuse with a new starttime before old release runs.
     startTimes.set(5001, "22222");
-    const releaseSecond = registry.registerCodexAppServer(5001);
-    expect(registry.snapshotCodexAppServers()).toEqual([{ pid: 5001, startTime: "22222" }]);
+    const releaseSecond = registry.registerSharedProvider(5001);
+    expect(registry.snapshotSharedProviders()).toEqual([
+      { pid: 5001, startTime: "22222" },
+      { pid: 5002, startTime: "33333" },
+    ]);
 
-    // Stale release must NOT evict the newer registration.
     releaseFirst();
-    expect(registry.snapshotCodexAppServers()).toEqual([{ pid: 5001, startTime: "22222" }]);
+    expect(registry.snapshotSharedProviders()).toEqual([
+      { pid: 5001, startTime: "22222" },
+      { pid: 5002, startTime: "33333" },
+    ]);
 
-    // Current release evicts it cleanly and is idempotent.
     releaseSecond();
     releaseSecond();
-    expect(registry.snapshotCodexAppServers()).toEqual([]);
+    expect(registry.snapshotSharedProviders()).toEqual([{ pid: 5002, startTime: "33333" }]);
+
+    releaseOther();
+    expect(registry.snapshotSharedProviders()).toEqual([]);
   });
 });

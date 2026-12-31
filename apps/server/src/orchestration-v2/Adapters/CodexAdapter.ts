@@ -2519,7 +2519,7 @@ export const openCodexAppServerClient: (
   // without relying solely on external exe/cmdline/cgroup heuristics.
   if (Option.isSome(trustedProviders)) {
     yield* Effect.acquireRelease(
-      Effect.sync(() => trustedProviders.value.registerCodexAppServer(Number(handle.pid))),
+      Effect.sync(() => trustedProviders.value.registerSharedProvider(Number(handle.pid))),
       (release) => Effect.sync(release),
     );
   }

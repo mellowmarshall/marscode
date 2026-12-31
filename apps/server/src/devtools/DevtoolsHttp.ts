@@ -326,7 +326,7 @@ export function makeLayer(deps: DevtoolsDeps = {}) {
         (Option.isSome(sharedBrokerOpt)
           ? sharedBrokerOpt.value.broker
           : new GuardGrantBroker({
-              getTrustedCodexAppServers: trustedProviders.snapshotCodexAppServers,
+              getTrustedSharedProviders: trustedProviders.snapshotSharedProviders,
               bundlePersistence,
               secretGrants,
               signingStateDir,

@@ -5,7 +5,7 @@ import type * as NodeNet from "node:net";
 import { sanitizeText } from "@t3tools/guard-protocol/protocol";
 import * as ProcessLauncher from "../process/ProcessLauncher.ts";
 import { runServerProcess } from "../process/serverChildProcess.ts";
-import type { TrustedCodexAppServer } from "./TrustedProviderRegistry.ts";
+import type { TrustedSharedProvider } from "./TrustedProviderRegistry.ts";
 
 export type PeerThreadResolution =
   | { readonly verified: true; readonly threadId: string; readonly peerPid?: number | undefined }
@@ -16,13 +16,13 @@ import os, re, socket, struct, sys
 
 ino = int(sys.argv[1])
 srv = int(sys.argv[2])
-trusted_codex = {}
+trusted_providers = {}
 if len(sys.argv) > 3 and sys.argv[3]:
     for pair in sys.argv[3].split(","):
         if ":" in pair:
             k, v = pair.split(":", 1)
             if k.isdigit() and v.isdigit():
-                trusted_codex[int(k)] = v
+                trusted_providers[int(k)] = v
 trusted_launchers = {int(x) for x in sys.argv[4].split(",") if x.isdigit()} if len(sys.argv) > 4 and sys.argv[4] else set()
 s = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 4)
 s.settimeout(1.0)
@@ -109,11 +109,11 @@ CODEX_SLICE_SCOPE_RE = re.compile(
     r"/app-t3code-agents(?:-[0-9a-f]+)?\\.slice/t3code-codex-[A-Za-z0-9_.-]+\\.scope(?:\\s|$)"
 )
 
-def is_codex_app_server(p):
+def is_trusted_shared_provider(p):
     try:
         if os.stat(f"/proc/{p}").st_uid != os.getuid():
             return False
-        expected_start = trusted_codex.get(p)
+        expected_start = trusted_providers.get(p)
         if expected_start and starttime_of(p) == expected_start:
             return True
         exe = os.readlink(f"/proc/{p}/exe").removesuffix(" (deleted)")
@@ -192,7 +192,7 @@ def resolve_pid(p):
     tid = env_tid(chain[top])
     if tid:
         return tid
-    if top >= 1 and is_codex_app_server(chain[top]):
+    if top >= 1 and is_trusted_shared_provider(chain[top]):
         return env_tid(chain[top - 1])
     return ""
 
@@ -205,13 +205,13 @@ import ctypes, os, socket, struct, sys
 
 srv_fd = int(sys.argv[1])
 srv = int(sys.argv[2])
-trusted_codex = {}
+trusted_providers = {}
 if len(sys.argv) > 3 and sys.argv[3]:
     for pair in sys.argv[3].split(","):
         if ":" in pair:
             k, v = pair.split(":", 1)
             if k.isdigit() and v.isdigit():
-                trusted_codex[int(k)] = v
+                trusted_providers[int(k)] = v
 trusted_launchers = {int(x) for x in sys.argv[4].split(",") if x.isdigit()} if len(sys.argv) > 4 and sys.argv[4] else set()
 
 libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
@@ -359,11 +359,11 @@ def is_t3_process_launcher(p, server_exe):
         return True
     return False
 
-def is_codex_app_server(p):
+def is_trusted_shared_provider(p):
     bsd = read_bsd(p)
     if not bsd or bsd[1] != me_uid:
         return False
-    expected_start = trusted_codex.get(p)
+    expected_start = trusted_providers.get(p)
     if expected_start and bsd[2] == expected_start:
         return True
     exe = read_pidpath(p)
@@ -404,7 +404,7 @@ def resolve_pid(p):
     tid = env_tid(chain[top])
     if tid:
         return tid
-    if top >= 1 and is_codex_app_server(chain[top]):
+    if top >= 1 and is_trusted_shared_provider(chain[top]):
         return env_tid(chain[top - 1])
     return ""
 
@@ -412,7 +412,9 @@ peer_pid = pids[0]
 print(f"OK:{peer_pid}:{resolve_pid(peer_pid)}")
 `.trim();
 
-function formatTrustedCodexArg(entries: ReadonlyArray<TrustedCodexAppServer> | undefined): string {
+function formatTrustedProvidersArg(
+  entries: ReadonlyArray<TrustedSharedProvider> | undefined,
+): string {
   if (!entries || entries.length === 0) return "";
   const encoded: string[] = [];
   for (const entry of entries) {
@@ -431,7 +433,7 @@ function formatTrustedCodexArg(entries: ReadonlyArray<TrustedCodexAppServer> | u
 export function defaultResolvePeerThreadId(
   socket: NodeNet.Socket,
   platform: NodeJS.Platform,
-  trustedCodexAppServers?: ReadonlyArray<TrustedCodexAppServer>,
+  trustedSharedProviders?: ReadonlyArray<TrustedSharedProvider>,
 ): Promise<PeerThreadResolution> {
   if (platform !== "linux" && platform !== "darwin") {
     return Promise.resolve({
@@ -462,7 +464,7 @@ export function defaultResolvePeerThreadId(
     probeFirstArg = String(fd);
   }
   const pythonBin = NodeFS.existsSync("/usr/bin/python3") ? "/usr/bin/python3" : "python3";
-  const trustedArg = formatTrustedCodexArg(trustedCodexAppServers);
+  const trustedArg = formatTrustedProvidersArg(trustedSharedProviders);
   const launchersArg = [...ProcessLauncher.activeLauncherPids()].join(",");
   return runServerProcess(
     pythonBin,

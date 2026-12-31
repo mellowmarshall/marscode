@@ -33,7 +33,7 @@ import type { PlaybookDiscoveryRoots } from "./PlaybookRepoDiscovery.ts";
 import type { QueueWorkerTrust } from "./GuardQueueWorker.ts";
 import type { GuardThreadNotice } from "./GuardThreadNotice.ts";
 import { canonicalCwd } from "./GuardSocketPath.ts";
-import type { TrustedCodexAppServer } from "./TrustedProviderRegistry.ts";
+import type { TrustedSharedProvider } from "./TrustedProviderRegistry.ts";
 
 export interface GuardBundlePersistence {
   readonly createBundleGrant: (input: CreateGuardBundleGrantInput) => Promise<number>;
@@ -84,7 +84,7 @@ export interface GuardGrantBrokerOptions {
   readonly deployAutoPath?: string | undefined;
   readonly bundlePersistence?: GuardBundlePersistence | undefined;
   readonly secretGrants?: SecretGrantProvider | undefined;
-  readonly getTrustedCodexAppServers?: (() => ReadonlyArray<TrustedCodexAppServer>) | undefined;
+  readonly getTrustedSharedProviders?: (() => ReadonlyArray<TrustedSharedProvider>) | undefined;
   readonly resolvePeerThreadId?:
     | ((socket: NodeNet.Socket) => Promise<PeerThreadResolution>)
     | undefined;
