@@ -2,15 +2,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { clearToolPathCache, execJsonTool } from "../devtools/CliProcessExec.ts";
 import { execFileSafe } from "../devtools/fleet/LocalProcessInspect.ts";
+import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 import * as ProcessLauncher from "./ProcessLauncher.ts";
 import { runServerProcess, spawnServerChild } from "./serverChildProcess.ts";
 import * as SpawnWorker from "./SpawnWorker.ts";
@@ -70,7 +73,7 @@ describe("serverChildProcess", () => {
   );
 
   it.live(
-    "enforces timeout, abort, stdin, stdout overflow, ENOENT, sync spawn error, and execFileSafe exitCode",
+    "enforces timeout, abort, stdin, EPIPE safety, stdout overflow, ENOENT, sync spawn error, and execFileSafe exitCode",
     () =>
       Effect.gen(function* () {
         const platform = yield* HostProcess.Platform;
@@ -89,6 +92,15 @@ describe("serverChildProcess", () => {
         );
         expect(stdinRes.exitCode).toBe(0);
         expect(stdinRes.stdout).toBe("HELLO-LAUNCHER");
+
+        // Regression (R2 HIGH #1): large stdin to an immediately-exiting child must not crash on EPIPE
+        const epipeRes = yield* Effect.promise(() =>
+          runServerProcess(process.execPath, ["-e", "process.exit(0)"], {
+            env,
+            stdin: "x".repeat(256 * 1024),
+          }),
+        );
+        expect(epipeRes.exitCode).toBe(0);
 
         const timeoutRes = yield* Effect.promise(() =>
           runServerProcess(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
@@ -132,7 +144,7 @@ describe("serverChildProcess", () => {
   );
 
   it.live(
-    "routes runServerProcess, CliProcessExec, execFileSafe, and spawnServerChild through the Linux ProcessLauncher helper and cleans up detached groups and hung pipes",
+    "routes runServerProcess, CliProcessExec, execFileSafe, and spawnServerChild through the Linux ProcessLauncher helper and cleans up detached groups, hung pipes, and late spawns",
     () =>
       Effect.gen(function* () {
         const platform = yield* HostProcess.Platform;
@@ -151,6 +163,7 @@ describe("serverChildProcess", () => {
             );
             const ctx = yield* Layer.buildWithScope(layer, scope);
             const launcher = Context.get(ctx, ProcessLauncher.ProcessLauncher);
+            const realSpawner = Context.get(ctx, ChildProcessSpawner.ChildProcessSpawner);
             const launcherPid = yield* launcher.currentPid;
             expect(launcherPid).toBeTypeOf("number");
             expect(launcherPid).not.toBe(process.pid);
@@ -219,7 +232,7 @@ describe("serverChildProcess", () => {
             );
             expect(spawnedPpid).toBe(launcherPid);
 
-            // 5. Timeout, abort, stdin, and ENOENT through ProcessLauncher
+            // 5. Timeout, abort, stdin, EPIPE, and ENOENT through ProcessLauncher
             const stdinThroughLauncher = yield* Effect.promise(() =>
               runServerProcess(
                 process.execPath,
@@ -232,6 +245,14 @@ describe("serverChildProcess", () => {
             );
             expect(stdinThroughLauncher.exitCode).toBe(0);
             expect(stdinThroughLauncher.stdout).toBe("via-proxy");
+
+            const epipeThroughLauncher = yield* Effect.promise(() =>
+              runServerProcess(process.execPath, ["-e", "process.exit(0)"], {
+                env,
+                stdin: "x".repeat(256 * 1024),
+              }),
+            );
+            expect(epipeThroughLauncher.exitCode).toBe(0);
 
             const timeoutThroughLauncher = yield* Effect.promise(() =>
               runServerProcess(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
@@ -250,7 +271,7 @@ describe("serverChildProcess", () => {
             );
             expect(missingThroughLauncher.errnoCode).toBe("ENOENT");
 
-            // 6. Regression (#2 & #3): detached leader exits on SIGTERM while a SIGTERM-ignoring
+            // 6. Regression (R1 #2 & #3): detached leader exits on SIGTERM while a SIGTERM-ignoring
             // grandchild holds stdout open -> runServerProcess settles cleanly AND SIGKILL kills the grandchild
             const gcPidFile = path.join(tmpDir, "grandchild.pid");
             const gcRes = yield* Effect.promise(() =>
@@ -269,6 +290,43 @@ describe("serverChildProcess", () => {
             expect(Number.isInteger(gcPid) && gcPid > 1).toBe(true);
             yield* Effect.promise(() =>
               expect.poll(() => isPidAlive(gcPid), { timeout: 4_000 }).toBe(false),
+            );
+
+            // 7. Regression (R2 HIGH #2): spawn completes AFTER finish() (drainGraceTimer) ->
+            // post-finish cleanup must still escalate to SIGKILL on a SIGTERM-ignoring process
+            const releaseSpawn = yield* Deferred.make<void>();
+            const latePidRef: { pid: number | undefined } = { pid: undefined };
+            const gatedSpawner = ChildProcessSpawner.make((command) =>
+              Effect.uninterruptible(
+                Effect.gen(function* () {
+                  yield* Deferred.await(releaseSpawn);
+                  const handle = yield* Effect.provideService(
+                    realSpawner.spawn(command),
+                    NonBlockingSpawner.InterruptiblePathChecks,
+                    false,
+                  );
+                  latePidRef.pid = handle.pid;
+                  return handle;
+                }),
+              ),
+            );
+            const lateRes = yield* Effect.promise(() =>
+              runServerProcess("/bin/sh", ["-c", 'trap "" TERM; sleep 30'], {
+                env,
+                detached: true,
+                timeoutMs: 50,
+                spawner: gatedSpawner,
+              }),
+            );
+            expect(lateRes.timedOut).toBe(true);
+            expect(latePidRef.pid).toBeUndefined();
+            yield* Deferred.succeed(releaseSpawn, undefined);
+            yield* Effect.promise(() =>
+              expect.poll(() => latePidRef.pid !== undefined, { timeout: 4_000 }).toBe(true),
+            );
+            const latePid = latePidRef.pid!;
+            yield* Effect.promise(() =>
+              expect.poll(() => isPidAlive(latePid), { timeout: 5_000 }).toBe(false),
             );
           }),
           Effect.gen(function* () {
