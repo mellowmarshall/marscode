@@ -73,6 +73,19 @@ CREATE INDEX IF NOT EXISTS idx_usage_files_mtime ON usage_files(mtime_ms);
 CREATE INDEX IF NOT EXISTS idx_usage_files_provider_mtime ON usage_files(provider, mtime_ms);
 CREATE INDEX IF NOT EXISTS idx_usage_files_order ON usage_files(order_idx);
 
+CREATE TABLE IF NOT EXISTS usage_daily (
+  scope TEXT NOT NULL,
+  day TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (scope, day)
+);
+CREATE TABLE IF NOT EXISTS usage_daily_views (
+  key TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  started_ms INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage_meta (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL

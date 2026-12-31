@@ -17,6 +17,7 @@ import {
   lazy,
   startTransition,
   Suspense,
+  useDeferredValue,
   useEffect,
   useEffectEvent,
   useRef,
@@ -57,6 +58,7 @@ import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
 import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage-selection";
 import { useUsage } from "../../state/usage";
+import { useUsageDayRollover } from "./useUsageDayRollover";
 import { UsageRetentionNotice } from "./UsageRetentionNotice";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -268,6 +270,9 @@ export function UsagePage() {
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const hiddenProviders = new Set(preferences.hiddenProviders);
   const { days: windowDays, window } = windowSelection;
+  if (useUsageDayRollover(window)) {
+    setWindowSelection({ days: windowDays, window: makeWindow(windowDays) });
+  }
   const isPast24Hours = windowDays === 1;
   const {
     merged: answeredUsage,
@@ -760,6 +765,7 @@ export function UsageOverview({
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
+  const chartReady = useDeferredValue(true, false);
   const [breakdown, setBreakdown] = useState<"model" | "time">("model");
   const shownHourly = shownWindow.resolution === "hour";
   const loading = usageLoading(showingKept, selectedEnvironments, refreshingUsage, hiddenProviders);
@@ -952,19 +958,23 @@ export function UsageOverview({
                 ? gt`Daily processed tokens`
                 : gt`Daily cost`}
           </h2>
-          <UsageProviderChart
-            providers={activeProviders}
-            loadingProviders={chartLoadingProviders}
-            days={days}
-            daily={merged.daily}
-            hours={hours}
-            hourly={merged.hourly}
-            metric={metric}
-            referenceTime={shownWindow.untilTime}
-            resolution={shownHourly ? "hour" : "day"}
-            timeZone={shownWindow.timeZone}
-            hour12={hour12}
-          />
+          {chartReady ? (
+            <UsageProviderChart
+              providers={activeProviders}
+              loadingProviders={chartLoadingProviders}
+              days={days}
+              daily={merged.daily}
+              hours={hours}
+              hourly={merged.hourly}
+              metric={metric}
+              referenceTime={shownWindow.untilTime}
+              resolution={shownHourly ? "hour" : "day"}
+              timeZone={shownWindow.timeZone}
+              hour12={hour12}
+            />
+          ) : (
+            <div className="h-60" aria-hidden />
+          )}
         </div>
       </section>
 
