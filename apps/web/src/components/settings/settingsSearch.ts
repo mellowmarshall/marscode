@@ -344,6 +344,17 @@ const SETTINGS_ROWS = [
     ],
   },
   {
+    id: "storage-usage-history",
+    title: msg("Usage history"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("Limit usage history"),
+      msg("Keep all"),
+      msg("usage history retention unlimited 92 days token cost archive"),
+    ],
+  },
+  {
     id: "project-defaults",
     title: msg("Project defaults and overrides"),
     to: "/settings/threads",

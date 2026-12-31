@@ -48,6 +48,7 @@ import {
 } from "../ui/number-field";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { DatabaseStorageNotice } from "./DatabaseStorageNotice";
+import { UsageHistoryRetentionSection } from "./UsageHistoryRetentionRow";
 import { AdvancedSettings } from "./AdvancedSettings";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
@@ -996,6 +997,7 @@ export function StorageCleanupSections() {
         <SettingsSection id="storage-artifacts" title={gt`Artifacts and logs`} variant="plain">
           <StorageCleanupScopeNotice />
         </SettingsSection>
+        <UsageHistoryRetentionSection />
         {databaseStorageNotice}
       </>
     );
@@ -1040,6 +1042,7 @@ export function StorageCleanupSections() {
           />
         </AnimatedHeight>
       </SettingsSection>
+      <UsageHistoryRetentionSection />
       <CleanupSection />
       {databaseStorageNotice}
     </>
