@@ -225,13 +225,25 @@ const WARM_WORKTREE_CLEAN_EXCLUDES: ReadonlyArray<string> = [
   ".vite-plus",
   "native/resource-monitor/target",
   "apps/mobile-nitro/.nitro",
-  "apps/mobile-nitro/Modules/*/nitrogen",
+  "apps/mobile-nitro/Modules/*/nitrogen/generated",
   "apps/mobile-nitro/Modules/T3Markdown/vendor",
   "apps/mobile-nitro/android/.gradle",
   "apps/mobile-nitro/android/.kotlin",
   "apps/mobile-nitro/android/build",
   "apps/mobile-nitro/android/app/build",
 ];
+
+function pruneOrphanedMobileModuleCaches(syncWorktree: string): void {
+  const modulesDir = NodePath.join(syncWorktree, "apps", "mobile-nitro", "Modules");
+  if (!NodeFS.existsSync(modulesDir)) return;
+  for (const entry of NodeFS.readdirSync(modulesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const moduleDir = NodePath.join(modulesDir, entry.name);
+    if (!NodeFS.existsSync(NodePath.join(moduleDir, "nitro.json"))) {
+      NodeFS.rmSync(moduleDir, { recursive: true, force: true });
+    }
+  }
+}
 
 export function ensureWarmWorktree(primary: string, syncWorktree: string, headSha: string): void {
   const gitMarker = NodePath.join(syncWorktree, ".git");
@@ -270,6 +282,7 @@ export function ensureWarmWorktree(primary: string, syncWorktree: string, headSh
     ],
     { cwd: syncWorktree },
   );
+  pruneOrphanedMobileModuleCaches(syncWorktree);
 }
 
 export function validateAndSwapAppImage(input: {

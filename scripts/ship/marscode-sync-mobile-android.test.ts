@@ -814,4 +814,156 @@ describe("runMobileAndroidSync Nitro APK publishing, signing checks, and secret 
     ).toThrow(/expected signed release APK/);
     expect(sawApkRemovedBeforeGradle).toBe(true);
   });
+
+  it("forces JS re-bundling while preserving NitroUIFramework.c and invalidates cxx/runtime-build when framework paths change", () => {
+    const root = makeTempDir("marscode-mobile-cache-invalidation-");
+    const { updateFeed, config, worktree, dataRoot } = makeFixtureEnv(root);
+    const nitroAndroidDir = NodePath.join(worktree, "apps", "mobile-nitro", ".nitro", "android");
+    const cxxFile = NodePath.join(nitroAndroidDir, "cxx", "RelWithDebInfo", "libhermes.a");
+    const runtimeBuildDir = NodePath.join(nitroAndroidDir, "runtime-build");
+    const mainJsPath = NodePath.join(
+      runtimeBuildDir,
+      "generated",
+      "nitroUI",
+      "assets",
+      "release",
+      "main.js",
+    );
+    const sourceMapPath = NodePath.join(
+      runtimeBuildDir,
+      "generated",
+      "nitroUI",
+      "sourcemaps",
+      "release",
+      "main.hbc.map",
+    );
+    const frameworkCPath = NodePath.join(
+      runtimeBuildDir,
+      "generated",
+      "nitroUI",
+      "framework",
+      "release",
+      "NitroUIFramework.c",
+    );
+    const pathsPropsPath = NodePath.join(nitroAndroidDir, "paths.properties");
+    const configCmakePath = NodePath.join(nitroAndroidDir, "config.cmake");
+
+    const seedWarmCache = (configCmakeBody: string) => {
+      for (const [filePath, body] of [
+        [cxxFile, "hermes"],
+        [mainJsPath, "stale-js"],
+        [sourceMapPath, "stale-map"],
+        [frameworkCPath, "/* framework */"],
+        [pathsPropsPath, "runtimeDirectory=/store/v1/android\n"],
+        [configCmakePath, configCmakeBody],
+      ] as const) {
+        NodeFS.mkdirSync(NodePath.dirname(filePath), { recursive: true });
+        NodeFS.writeFileSync(filePath, body);
+      }
+    };
+
+    const observations: Array<{
+      readonly cxxExists: boolean;
+      readonly mainJsExists: boolean;
+      readonly sourceMapExists: boolean;
+      readonly frameworkCExists: boolean;
+    }> = [];
+    let nextConfigCmake = 'set(NITRO_CORE "/store/v1")\n';
+    const logs: string[] = [];
+
+    const makeRunner = (): CommandRunner => ({
+      runCmd: (cmd, args) => {
+        if (cmd === "node" && args[0] === "scripts/native-fingerprint.ts") {
+          return { status: 0, stdout: `${SAMPLE_FP_A}\n`, stderr: "" };
+        }
+        if (cmd.endsWith("apksigner")) {
+          return {
+            status: 0,
+            stdout: [
+              "V3.0 Signer: certificate DN: CN=MarsCode Release, O=Example",
+              `V3.0 Signer: certificate SHA-256 digest: ${"ab".repeat(32)}`,
+              "",
+            ].join("\n"),
+            stderr: "",
+          };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      runChecked: (cmd, args) => {
+        if (cmd === "vp" && args[3] === "prepare:native") {
+          NodeFS.writeFileSync(configCmakePath, nextConfigCmake);
+          return "";
+        }
+        if (cmd.endsWith("gradlew")) {
+          observations.push({
+            cxxExists: NodeFS.existsSync(cxxFile),
+            mainJsExists: NodeFS.existsSync(mainJsPath),
+            sourceMapExists: NodeFS.existsSync(sourceMapPath),
+            frameworkCExists: NodeFS.existsSync(frameworkCPath),
+          });
+          const outApk = NodePath.join(
+            worktree,
+            "apps",
+            "mobile-nitro",
+            "android",
+            "app",
+            "build",
+            "outputs",
+            "apk",
+            "release",
+            "app-release.apk",
+          );
+          NodeFS.mkdirSync(NodePath.dirname(outApk), { recursive: true });
+          NodeFS.writeFileSync(outApk, Buffer.from("signed-apk"));
+          return "";
+        }
+        return "";
+      },
+    });
+
+    // Case 1: Framework paths unchanged -> preserves cxx & NitroUIFramework.c, removes main.js & sourcemap.
+    seedWarmCache('set(NITRO_CORE "/store/v1")\n');
+    runMobileAndroidSync({
+      updateFeed,
+      config,
+      worktree,
+      dataRoot,
+      headSha: "1111111111111111111111111111111111111111",
+      force: false,
+      env: { PATH: "/usr/bin" },
+      log: (msg) => logs.push(msg),
+      date: "20261211",
+      runner: makeRunner(),
+    });
+    expect(observations[0]).toEqual({
+      cxxExists: true,
+      mainJsExists: false,
+      sourceMapExists: false,
+      frameworkCExists: true,
+    });
+    expect(logs.some((line) => line.includes("invalidated Android native cache"))).toBe(false);
+
+    // Case 2: Framework paths changed during prepare:native -> invalidates cxx & runtime-build.
+    seedWarmCache('set(NITRO_CORE "/store/v1")\n');
+    nextConfigCmake = 'set(NITRO_CORE "/store/v2")\n';
+    runMobileAndroidSync({
+      updateFeed,
+      config,
+      worktree,
+      dataRoot,
+      headSha: "2222222222222222222222222222222222222222",
+      force: false,
+      env: { PATH: "/usr/bin" },
+      log: (msg) => logs.push(msg),
+      date: "20261211",
+      runner: makeRunner(),
+    });
+    expect(observations[1]).toEqual({
+      cxxExists: false,
+      mainJsExists: false,
+      sourceMapExists: false,
+      frameworkCExists: false,
+    });
+    expect(logs.some((line) => line.includes("invalidated Android native cache"))).toBe(true);
+  });
 });

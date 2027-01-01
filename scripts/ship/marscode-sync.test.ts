@@ -557,7 +557,7 @@ describe("desktop build env & atomic AppImage swap", () => {
     ).toThrow("EIO");
   });
 
-  it("preserves warm Android/Nitro build caches in ensureWarmWorktree while cleaning stale JS dist outputs", () => {
+  it("preserves warm Android/Nitro build caches in ensureWarmWorktree while cleaning stale JS dist outputs and orphaned module caches", () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "marscode-sync-warm-wt-"));
     cleanups.push(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
     const primary = NodePath.join(dir, "primary");
@@ -573,7 +573,17 @@ describe("desktop build env & atomic AppImage swap", () => {
     };
     runChecked("git", ["init", "-q", "-b", "main"], { cwd: primary, env: gitEnv });
     NodeFS.writeFileSync(NodePath.join(primary, "README.md"), "v1\n");
-    runChecked("git", ["add", "README.md"], { cwd: primary, env: gitEnv });
+    for (const [rel, body] of [
+      ["apps/mobile-nitro/Modules/T3Markdown/nitro.json", "{}\n"],
+      ["apps/mobile-nitro/Modules/T3Markdown/.gitignore", "nitrogen/generated/\nvendor/\n"],
+      ["apps/mobile-nitro/Modules/T3Deleted/nitro.json", "{}\n"],
+      ["apps/mobile-nitro/Modules/T3Deleted/.gitignore", "nitrogen/generated/\n"],
+    ] as const) {
+      const full = NodePath.join(primary, rel);
+      NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+      NodeFS.writeFileSync(full, body);
+    }
+    runChecked("git", ["add", "."], { cwd: primary, env: gitEnv });
     runChecked("git", ["commit", "-q", "-m", "v1"], { cwd: primary, env: gitEnv });
     const sha1 = runChecked("git", ["rev-parse", "HEAD"], { cwd: primary, env: gitEnv }).trim();
 
@@ -595,6 +605,8 @@ describe("desktop build env & atomic AppImage swap", () => {
       "apps/server/dist/index.js",
       "apps/web/dist/app.js",
       "apps/mobile-nitro/src/features/browser/previewStream.generated.ts",
+      "apps/mobile-nitro/Modules/T3Markdown/nitrogen/stray.txt",
+      "apps/mobile-nitro/Modules/T3Deleted/nitrogen/generated/android/T3Deleted.cmake",
     ];
     for (const rel of [...preservedFiles, ...cleanedFiles]) {
       const full = NodePath.join(syncWorktree, rel);
@@ -603,7 +615,11 @@ describe("desktop build env & atomic AppImage swap", () => {
     }
 
     NodeFS.writeFileSync(NodePath.join(primary, "README.md"), "v2\n");
-    runChecked("git", ["add", "README.md"], { cwd: primary, env: gitEnv });
+    NodeFS.rmSync(NodePath.join(primary, "apps/mobile-nitro/Modules/T3Deleted"), {
+      recursive: true,
+      force: true,
+    });
+    runChecked("git", ["add", "-A"], { cwd: primary, env: gitEnv });
     runChecked("git", ["commit", "-q", "-m", "v2"], { cwd: primary, env: gitEnv });
     const sha2 = runChecked("git", ["rev-parse", "HEAD"], { cwd: primary, env: gitEnv }).trim();
 
@@ -616,5 +632,14 @@ describe("desktop build env & atomic AppImage swap", () => {
     for (const rel of cleanedFiles) {
       expect(NodeFS.existsSync(NodePath.join(syncWorktree, rel)), rel).toBe(false);
     }
+    expect(
+      NodeFS.existsSync(NodePath.join(syncWorktree, "apps/mobile-nitro/Modules/T3Deleted")),
+    ).toBe(false);
+    const untrackedModules = runChecked(
+      "git",
+      ["ls-files", "--others", "--exclude-standard", "--", "apps/mobile-nitro/Modules"],
+      { cwd: syncWorktree, env: gitEnv },
+    ).trim();
+    expect(untrackedModules).toBe("");
   });
 });

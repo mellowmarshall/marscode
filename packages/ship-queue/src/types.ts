@@ -398,7 +398,7 @@ export interface ShipQueueDeps {
     | undefined;
   /** SSH runner for remote CI hosts (tests inject one). */
   readonly runRemote?: RemoteCommandRunner | undefined;
-  /** Optional bounded timeout for `ship_post_merge` steps (defaults to 10 minutes). */
+  /** Optional bounded timeout for `ship_post_merge` steps (defaults to 25 minutes). */
   readonly postMergeTimeoutMs?: number | undefined;
   /** Runtime version identity of this worker, enabling version-pinned execution without global drain locks. */
   readonly workerVersion?: WorkerRuntimeVersion | undefined;
