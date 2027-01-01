@@ -75,4 +75,31 @@ describe("PreviewVideoPacer", () => {
     pacer.onPaused();
     expect(pacer.admit({ key: false, writableLength: 0, now: 500 }).decision).toBe("drop");
   });
+
+  it("bounds in-flight frames and suppresses keyframe storms when viewer acks stall", () => {
+    const pacer = makePreviewVideoPacer();
+    // Fill up to the hard cap (16) without any viewer acks, alternating keyframes and deltas.
+    let now = 0;
+    for (let i = 0; i < 40; i += 1) {
+      now += 350;
+      pacer.admit({ key: i % 2 === 0, writableLength: 0, now });
+      expect(pacer.state().inFlight).toBeLessThanOrEqual(16);
+    }
+    expect(pacer.state().inFlight).toBe(16);
+    expect(pacer.state().awaitingKeyframe).toBe(true);
+
+    // At hard cap, both keyframes and deltas are dropped without requesting new keyframes.
+    const cappedKey = pacer.admit({ key: true, writableLength: 0, now: now + 1_000 });
+    expect(cappedKey.decision).toBe("drop");
+    expect(cappedKey.requestKeyframe).toBe(false);
+    const cappedDelta = pacer.admit({ key: false, writableLength: 0, now: now + 2_000 });
+    expect(cappedDelta.decision).toBe("drop");
+    expect(cappedDelta.requestKeyframe).toBe(false);
+
+    // When an ack brings inFlight below cap while awaitingKeyframe, recovery requests a keyframe.
+    const acked = pacer.onAck(0, now + 2_500);
+    expect(acked.requestKeyframe).toBe(true);
+    expect(pacer.state().inFlight).toBe(15);
+    expect(pacer.admit({ key: true, writableLength: 0, now: now + 2_550 }).decision).toBe("send");
+  });
 });

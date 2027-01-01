@@ -331,8 +331,8 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         if (entry === undefined) return;
         if (entry.kind === "video") {
           entry.onReceived?.();
-          const { nextBitrate } = videoPacer.onAck(entry.sentAt, now);
-          return yield* applyVideoHints(false, nextBitrate);
+          const { nextBitrate, requestKeyframe } = videoPacer.onAck(entry.sentAt, now);
+          return yield* applyVideoHints(requestKeyframe, nextBitrate);
         }
         window.acked(now);
         if (entry.kind === "probe") return;

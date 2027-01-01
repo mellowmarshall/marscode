@@ -191,60 +191,65 @@
       return Promise.resolve(true);
     }
     configuring = configuring.then(async () => {
-      if (stopped) return false;
-      const chosen = await selectEncoderConfig(width, height);
-      if (!chosen) {
-        fail("No supported WebCodecs video encoder found.");
+      try {
+        if (stopped) return false;
+        const chosen = await selectEncoderConfig(width, height);
+        if (!chosen) {
+          fail("No supported WebCodecs video encoder found.");
+          return false;
+        }
+        if (stopped) return false;
+        const dimensionsChanged =
+          activeWidth !== width || activeHeight !== height || activeCodecString !== chosen.codec;
+        if (encoder && encoder.state === "configured" && !dimensionsChanged) {
+          try {
+            encoder.configure(chosen.cfg);
+            activeBitrate = chosen.cfg.bitrate;
+            return true;
+          } catch {}
+        }
+        closeEncoder();
+        const myGen = ++generation;
+        const codecId = chosen.name === "h264" ? CODEC_ID_H264 : CODEC_ID_VP8;
+        const next = new VideoEncoder({
+          output: (chunk) => {
+            if (stopped || myGen !== generation || ws.readyState !== WebSocket.OPEN) return;
+            const out = new Uint8Array(HEADER_BYTES + chunk.byteLength);
+            out[0] = MAGIC_0;
+            out[1] = MAGIC_1;
+            out[2] = MAGIC_2;
+            out[3] = MAGIC_3;
+            out[4] = chunk.type === "key" ? FLAG_KEY : 0;
+            out[5] = codecId;
+            const view = new DataView(out.buffer);
+            view.setUint16(6, myGen & 0xffff, false);
+            view.setFloat64(8, chunk.timestamp, false);
+            chunk.copyTo(out.subarray(HEADER_BYTES));
+            ws.send(out);
+          },
+          error: (err) => {
+            fail(err instanceof Error ? err.message : String(err));
+          },
+        });
+        next.configure(chosen.cfg);
+        encoder = next;
+        activeCodecString = chosen.codec;
+        activeWidth = width;
+        activeHeight = height;
+        activeBitrate = chosen.cfg.bitrate;
+        forceKeyframe = true;
+        sendJson({
+          type: "videoConfig",
+          codec: chosen.codec,
+          width,
+          height,
+          generation: myGen,
+        });
+        return true;
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
         return false;
       }
-      if (stopped) return false;
-      const dimensionsChanged =
-        activeWidth !== width || activeHeight !== height || activeCodecString !== chosen.codec;
-      if (encoder && encoder.state === "configured" && !dimensionsChanged) {
-        try {
-          encoder.configure(chosen.cfg);
-          activeBitrate = chosen.cfg.bitrate;
-          return true;
-        } catch {}
-      }
-      closeEncoder();
-      const myGen = ++generation;
-      const codecId = chosen.name === "h264" ? CODEC_ID_H264 : CODEC_ID_VP8;
-      const next = new VideoEncoder({
-        output: (chunk) => {
-          if (stopped || myGen !== generation || ws.readyState !== WebSocket.OPEN) return;
-          const out = new Uint8Array(HEADER_BYTES + chunk.byteLength);
-          out[0] = MAGIC_0;
-          out[1] = MAGIC_1;
-          out[2] = MAGIC_2;
-          out[3] = MAGIC_3;
-          out[4] = chunk.type === "key" ? FLAG_KEY : 0;
-          out[5] = codecId;
-          const view = new DataView(out.buffer);
-          view.setUint16(6, myGen & 0xffff, false);
-          view.setFloat64(8, chunk.timestamp, false);
-          chunk.copyTo(out.subarray(HEADER_BYTES));
-          ws.send(out);
-        },
-        error: (err) => {
-          fail(err instanceof Error ? err.message : String(err));
-        },
-      });
-      next.configure(chosen.cfg);
-      encoder = next;
-      activeCodecString = chosen.codec;
-      activeWidth = width;
-      activeHeight = height;
-      activeBitrate = chosen.cfg.bitrate;
-      forceKeyframe = true;
-      sendJson({
-        type: "videoConfig",
-        codec: chosen.codec,
-        width,
-        height,
-        generation: myGen,
-      });
-      return true;
     });
     return configuring;
   };
@@ -336,7 +341,13 @@
   const drainJpeg = async (buffer) => {
     decodingFrame = true;
     try {
-      const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/jpeg" }));
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(new Blob([buffer], { type: "image/jpeg" }));
+      } catch {
+        // Ignore corrupt JPEG input frame and wait for next.
+        return;
+      }
       if (stopped) {
         bitmap.close();
         return;
@@ -345,8 +356,6 @@
       lastBitmap = bitmap;
       const ts = ++frameIndex * 33_333;
       await encodeDrawable(bitmap, bitmap.width, bitmap.height, ts);
-    } catch {
-      // Ignore corrupt JPEG input frame and wait for next.
     } finally {
       finishFrameStep();
     }
@@ -397,6 +406,9 @@
         } finally {
           frame.close();
         }
+      }
+      if (!stopped) {
+        fail("Display capture stream ended.");
       }
     } catch (err) {
       fail(err instanceof Error ? err.message : String(err));

@@ -73,6 +73,7 @@ export function createPreviewVideoPainter(
   let configuring = false;
   let pendingPackets: Array<PreviewVideoFramePacket> = [];
   let awaitingKeyframe = true;
+  let pendingOverflow = false;
   let consecutiveErrors = 0;
   let lastKeyframeRequestAt = 0;
 
@@ -89,6 +90,7 @@ export function createPreviewVideoPainter(
     decoder = null;
     configuring = false;
     pendingPackets = [];
+    pendingOverflow = false;
     awaitingKeyframe = true;
     if (!current) return;
     try {
@@ -213,7 +215,9 @@ export function createPreviewVideoPainter(
           return;
         }
         const buffered = pendingPackets;
+        const hadOverflow = pendingOverflow;
         pendingPackets = [];
+        pendingOverflow = false;
         configuring = false;
         try {
           const next = makeDecoder();
@@ -223,6 +227,9 @@ export function createPreviewVideoPainter(
           for (const packet of buffered) {
             if (stopped || fellBack || epoch !== configEpoch) break;
             decodePacket(packet);
+          }
+          if (hadOverflow && awaitingKeyframe) {
+            requestKeyframe();
           }
         } catch {
           handleDecodeError();
@@ -241,11 +248,14 @@ export function createPreviewVideoPainter(
       if (configuring) {
         if (packet.key) {
           pendingPackets = [packet];
-        } else if (
-          pendingPackets.length > 0 &&
-          pendingPackets.length < MAX_PENDING_CONFIG_PACKETS
-        ) {
-          pendingPackets.push(packet);
+          pendingOverflow = false;
+        } else if (pendingPackets.length > 0) {
+          if (pendingPackets.length < MAX_PENDING_CONFIG_PACKETS) {
+            pendingPackets.push(packet);
+          } else {
+            pendingPackets = [];
+            pendingOverflow = true;
+          }
         }
         return;
       }
@@ -258,6 +268,7 @@ export function createPreviewVideoPainter(
     reset: () => {
       awaitingKeyframe = true;
       pendingPackets = [];
+      pendingOverflow = false;
       if (activeConfig !== null && !stopped && !fellBack) {
         requestKeyframe();
       }

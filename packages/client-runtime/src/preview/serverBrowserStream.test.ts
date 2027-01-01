@@ -468,4 +468,72 @@ describe("preview stream downloads", () => {
     expect(onFallback).toHaveBeenCalledTimes(2);
     painter.stop();
   });
+
+  it("drops broken GOP prefix and requests a keyframe if packets overflow while configuring VideoDecoder", async () => {
+    const decoded: Array<{ type: string; timestamp: number }> = [];
+    const onRequestKeyframe = vi.fn();
+    let resolveSupport!: (value: { supported: boolean }) => void;
+    class FakeEncodedVideoChunk {
+      readonly type: string;
+      readonly timestamp: number;
+      constructor(init: { type: string; timestamp: number }) {
+        this.type = init.type;
+        this.timestamp = init.timestamp;
+      }
+    }
+    class FakeVideoDecoder {
+      static isConfigSupported = () =>
+        new Promise<{ supported: boolean }>((resolve) => {
+          resolveSupport = resolve;
+        });
+      state = "unconfigured";
+      decodeQueueSize = 0;
+      configure() {
+        this.state = "configured";
+      }
+      decode(chunk: FakeEncodedVideoChunk) {
+        decoded.push({ type: chunk.type, timestamp: chunk.timestamp });
+      }
+      close() {
+        this.state = "closed";
+      }
+    }
+    vi.stubGlobal("VideoDecoder", FakeVideoDecoder);
+    vi.stubGlobal("EncodedVideoChunk", FakeEncodedVideoChunk);
+
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage: vi.fn() }),
+    } as unknown as HTMLCanvasElement;
+    const painter = createPreviewVideoPainter(fakeCanvas, { onRequestKeyframe });
+    painter.configure({ codec: "avc1.42E028", width: 640, height: 360, generation: 1 });
+
+    // Send 1 keyframe + 8 deltas (> MAX_PENDING_CONFIG_PACKETS=8) before isConfigSupported resolves.
+    painter.paint({
+      key: true,
+      codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+      generation: 1,
+      timestampUs: 1000,
+      payload: new Uint8Array([1]),
+    });
+    for (let i = 1; i <= 8; i += 1) {
+      painter.paint({
+        key: false,
+        codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+        generation: 1,
+        timestampUs: 1000 + i * 33_333,
+        payload: new Uint8Array([2]),
+      });
+    }
+
+    resolveSupport({ supported: true });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Overflowed GOP prefix must NOT be decoded; painter requests a fresh keyframe instead.
+    expect(decoded).toEqual([]);
+    expect(onRequestKeyframe).toHaveBeenCalledTimes(1);
+    painter.stop();
+  });
 });

@@ -2,6 +2,7 @@ const INITIAL_BITRATE = 3_500_000;
 const MIN_BITRATE = 800_000;
 const MAX_BITRATE = 8_000_000;
 const MAX_IN_FLIGHT_VIDEO_FRAMES = 8;
+const MAX_IN_FLIGHT_KEYFRAME_LIMIT = MAX_IN_FLIGHT_VIDEO_FRAMES * 2;
 const SOFT_BUFFER_BYTES = 256 * 1024;
 const HARD_BUFFER_BYTES = 1024 * 1024;
 const KEYFRAME_COOLDOWN_MS = 300;
@@ -66,15 +67,15 @@ export const makePreviewVideoPacer = () => {
         if (!key) {
           return {
             decision: "drop",
-            requestKeyframe: shouldRequestKeyframe(now),
+            requestKeyframe: inFlight < MAX_IN_FLIGHT_KEYFRAME_LIMIT && shouldRequestKeyframe(now),
             nextBitrate: null,
           };
         }
-        if (writableLength > HARD_BUFFER_BYTES) {
+        if (writableLength > HARD_BUFFER_BYTES || inFlight >= MAX_IN_FLIGHT_KEYFRAME_LIMIT) {
           lastCongestionAt = now;
           return {
             decision: "drop",
-            requestKeyframe: shouldRequestKeyframe(now),
+            requestKeyframe: inFlight < MAX_IN_FLIGHT_KEYFRAME_LIMIT && shouldRequestKeyframe(now),
             nextBitrate: maybeStepDown(now),
           };
         }
@@ -84,28 +85,37 @@ export const makePreviewVideoPacer = () => {
       }
 
       const congested = key
-        ? writableLength > HARD_BUFFER_BYTES || inFlight >= MAX_IN_FLIGHT_VIDEO_FRAMES * 2
+        ? writableLength > HARD_BUFFER_BYTES || inFlight >= MAX_IN_FLIGHT_KEYFRAME_LIMIT
         : writableLength > SOFT_BUFFER_BYTES || inFlight >= MAX_IN_FLIGHT_VIDEO_FRAMES;
       if (congested) {
         awaitingKeyframe = true;
         lastCongestionAt = now;
         return {
           decision: "drop",
-          requestKeyframe: shouldRequestKeyframe(now),
+          requestKeyframe: inFlight < MAX_IN_FLIGHT_KEYFRAME_LIMIT && shouldRequestKeyframe(now),
           nextBitrate: maybeStepDown(now),
         };
       }
       inFlight += 1;
       return { decision: "send", requestKeyframe: false, nextBitrate: null };
     },
-    onAck: (sentAt: number, now: number): { readonly nextBitrate: number | null } => {
+    onAck: (
+      sentAt: number,
+      now: number,
+    ): { readonly nextBitrate: number | null; readonly requestKeyframe: boolean } => {
+      const wasAtCap = inFlight >= MAX_IN_FLIGHT_KEYFRAME_LIMIT;
       inFlight = Math.max(0, inFlight - 1);
+      const requestKeyframe =
+        awaitingKeyframe &&
+        wasAtCap &&
+        inFlight < MAX_IN_FLIGHT_KEYFRAME_LIMIT &&
+        shouldRequestKeyframe(now);
       const rtt = Math.max(0, now - sentAt);
       ewmaRttMs = hasRtt ? ewmaRttMs * (1 - RTT_EWMA_ALPHA) + rtt * RTT_EWMA_ALPHA : rtt;
       hasRtt = true;
       if (ewmaRttMs > HIGH_RTT_MS) {
         lastCongestionAt = now;
-        return { nextBitrate: maybeStepDown(now) };
+        return { nextBitrate: maybeStepDown(now), requestKeyframe };
       }
       if (
         ewmaRttMs < LOW_RTT_MS &&
@@ -116,9 +126,9 @@ export const makePreviewVideoPacer = () => {
       ) {
         bitrate = Math.min(MAX_BITRATE, Math.round(bitrate * 1.25));
         lastBitrateReportAt = now;
-        return { nextBitrate: bitrate };
+        return { nextBitrate: bitrate, requestKeyframe };
       }
-      return { nextBitrate: null };
+      return { nextBitrate: null, requestKeyframe };
     },
     state: () => ({ awaitingKeyframe, inFlight, bitrate, ewmaRttMs }),
   };
