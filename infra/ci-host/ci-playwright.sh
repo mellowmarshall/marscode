@@ -53,21 +53,31 @@ older() {
 
 latest() {
   local meta v
-  meta=$(npm view playwright-core time dist-tags --json 2>/dev/null) || die "npm cannot read playwright-core release timestamps"
+  meta=$(npm view playwright-core versions time dist-tags --json --fetch-retries=1 --fetch-timeout=15000 2>/dev/null) || die "npm cannot read playwright-core release metadata"
   v=$(node -e '
 const fs = require("node:fs");
+const os = require("node:os");
 const minAgeMs = Number(process.argv[1]) * 86400 * 1000;
-const nowMs =
-  process.env.DEVTOOLS_INSTALL_SANDBOX === "1" && process.env.CI_PLAYWRIGHT_NOW_MS
-    ? Number(process.env.CI_PLAYWRIGHT_NOW_MS)
-    : Date.now();
+const sandboxHomeOk = (() => {
+  if (process.env.DEVTOOLS_INSTALL_SANDBOX !== "1" || !process.env.CI_PLAYWRIGHT_NOW_MS) return false;
+  try {
+    const envHome = fs.realpathSync(process.env.HOME || "");
+    const realHome = fs.realpathSync(os.userInfo().homedir);
+    return envHome.length > 0 && envHome !== realHome;
+  } catch {
+    return false;
+  }
+})();
+const nowMs = sandboxHomeOk ? Number(process.env.CI_PLAYWRIGHT_NOW_MS) : Date.now();
 if (!Number.isFinite(nowMs) || !Number.isFinite(minAgeMs)) process.exit(2);
 const meta = JSON.parse(fs.readFileSync(0, "utf8"));
 const times = meta && typeof meta === "object" ? meta.time : null;
+const versions = meta && typeof meta === "object" ? meta.versions : null;
 const latestTag = meta && typeof meta === "object" && meta["dist-tags"] ? meta["dist-tags"].latest : null;
-if (!times || typeof times !== "object" || Array.isArray(times)) process.exit(2);
+if (!times || typeof times !== "object" || Array.isArray(times) || !Array.isArray(versions)) process.exit(2);
+const publishedSet = new Set(versions.filter((item) => typeof item === "string"));
 const parseSemver = (ver) => {
-  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(ver);
+  const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(ver);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 };
 const cmp = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
@@ -76,6 +86,7 @@ if (!capParts) process.exit(2);
 let best = null;
 let bestParts = null;
 for (const [ver, rawTs] of Object.entries(times)) {
+  if (!publishedSet.has(ver)) continue;
   const parts = parseSemver(ver);
   if (!parts || typeof rawTs !== "string") continue;
   if (cmp(parts, capParts) > 0) continue;
@@ -90,7 +101,7 @@ for (const [ver, rawTs] of Object.entries(times)) {
 if (!best) process.exit(1);
 process.stdout.write(best);
 ' "$MIN_RELEASE_AGE_DAYS" <<<"$meta") || die "npm has no stable playwright-core release at least ${MIN_RELEASE_AGE_DAYS} days old"
-  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "resolved playwright-core '$v' is not a stable release"
+  [[ "$v" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die "resolved playwright-core '$v' is not a stable release"
   echo "$v"
 }
 

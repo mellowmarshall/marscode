@@ -407,10 +407,14 @@ async function runRepoDepAutoUpdateUnlocked(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await cleanupWorktreeAndBranch(run, primary, worktree, branch);
+    const prevEntry = state.repos[repoKey];
     state.repos[repoKey] = {
-      ...state.repos[repoKey],
+      ...prevEntry,
       lastRunAt: now,
       lastStatus: "error",
+      ...(prevEntry?.failedDiffSha && prevEntry.failedReason === undefined && prevEntry.lastError
+        ? { failedReason: prevEntry.lastError }
+        : {}),
       lastError: message.slice(0, 400),
     };
     writeAutoDepsState(options.queueRoot, state);

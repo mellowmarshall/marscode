@@ -73,7 +73,10 @@ function makeTestShipDeps(queueRoot: string): ShipQueueDeps {
   return {
     root: queueRoot,
     run: async (spec) => {
-      if (spec.command === "git" && spec.args.includes("fetch")) {
+      if (
+        spec.command === "git" &&
+        (spec.args.includes("fetch") || spec.args.includes("ls-remote"))
+      ) {
         return { exitCode: 0, stdout: "", stderr: "" };
       }
       return nodeProcessRunner(spec);
@@ -643,22 +646,31 @@ describe("single-pass non-blocking dependency auto-updater", () => {
     expect(savedState?.lastJobId).toBe(launchFailSubmit.jobId);
   });
 
-  it("enables pnpm-workspace.yaml catalogs while disabling overrides and patchedDependencies packages", async () => {
+  it("enables pnpm-workspace.yaml catalogs while ignoring overrides and patchedDependencies packages", async () => {
     const yaml = [
-      "catalog:",
+      "\uFEFFcatalog:",
       "  effect: 4.2.2",
-      "patchedDependencies:",
+      '"patchedDependencies":',
       '  "@clerk/expo-native-components@1.1.3": patches/@clerk__expo-native-components@1.1.3.patch',
       "  playwright-core@1.66.1: patches/playwright-core@1.66.1.patch",
       "  foo@1.0.0(bar@2.0.0): patches/foo.patch",
+      "  bar@>=1.0.0 <2.0.0: patches/bar.patch",
+      "    continuation: ignored-nested-value",
       "overrides:",
       "  playwright-core: 1.66.1",
-    ].join("\n");
+    ].join("\r\n");
     expect(extractPnpmPatchedPackages(yaml)).toEqual([
       "@clerk/expo-native-components",
+      "bar",
       "foo",
+      "playwright",
       "playwright-core",
     ]);
+    expect(
+      extractPnpmPatchedPackages(
+        'patchedDependencies: { "@scope/a@1.0.0": "patches/a.patch", "b@2.0.0": "patches/b.patch" }\n',
+      ),
+    ).toEqual(["@scope/a", "b"]);
     expect(
       extractPackageJsonPatchedPackages(
         JSON.stringify({ pnpm: { patchedDependencies: { "ws@8.22.0": "patches/ws.patch" } } }),
@@ -675,7 +687,7 @@ describe("single-pass non-blocking dependency auto-updater", () => {
       repoSlug: "acme/mono",
       baseBranch: "main",
       paths: ["package.json", "pnpm-workspace.yaml"],
-      patchedPackages: ["@clerk/expo-native-components", "playwright-core"],
+      patchedPackages: ["@clerk/expo-native-components", "playwright", "playwright-core"],
       renovateBin: fakeRenovate,
       shipQueueBin: "ship-queue",
       run: async (spec) => {
@@ -699,14 +711,17 @@ describe("single-pass non-blocking dependency auto-updater", () => {
       matchDepTypes: ["pnpm-workspace.overrides", "pnpm.overrides", "overrides"],
       enabled: false,
     });
+    expect(capturedConfig?.npm).toEqual({
+      ignoreDeps: ["@clerk/expo-native-components", "playwright", "playwright-core"],
+    });
     expect(rules).toContainEqual({
       matchManagers: ["npm"],
-      matchPackageNames: ["@clerk/expo-native-components", "playwright-core"],
+      matchPackageNames: ["@clerk/expo-native-components", "playwright", "playwright-core"],
       enabled: false,
     });
   });
 
-  it("skips playbook challenge holds and premise gates for auto_deps jobs and retries legacy challenged failures", async () => {
+  it("skips playbook challenge holds and premise gates for auto_deps jobs and handles legacy backoff cleanly", async () => {
     const root = mkTemp("sq-auto-deps-nochallenge-");
     const queueRoot = NodePath.join(root, "queue");
     const { primary, baseSha } = makeRepoWithOrigin(root, "demo");
@@ -733,9 +748,9 @@ describe("single-pass non-blocking dependency auto-updater", () => {
     const patchBytes = Buffer.from(patchText, "utf8");
     const patchSha = NodeCrypto.createHash("sha256").update(patchBytes).digest("hex");
     const branch = `deps-${patchSha.slice(0, 16)}`;
+    const now = 1_798_000_000;
 
-    // Record two prior failed jobs on the same branch with reason="challenged" so both legacy
-    // backoff and premiseProblem would have blocked re-submission before this fix.
+    // 1. Seed two prior failures matching PREMISE_REASONS ("house_secret_scan") to exercise submit.ts !autoDeps.
     for (let i = 0; i < 2; i += 1) {
       const prior = createJob(
         queueRoot,
@@ -753,10 +768,30 @@ describe("single-pass non-blocking dependency auto-updater", () => {
         "Automated dependency update.\n",
         { now: () => `2026-12-2${i}T12:00:00.000Z` },
       );
-      failJob(queueRoot, prior.record.id, "challenged", {
+      failJob(queueRoot, prior.record.id, "house_secret_scan", {
         now: () => `2026-12-2${i}T12:30:00.000Z`,
       });
     }
+
+    // 2. Seed a legacy auto-state.json entry (no failedReason, lastError="challenged"), hit a
+    // transient Renovate error, and verify failedReason="challenged" is preserved so next run still retries.
+    const stateDir = NodePath.join(queueRoot, "dependencies");
+    NodeFS.mkdirSync(stateDir, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "auto-state.json"),
+      JSON.stringify({
+        version: 1,
+        repos: {
+          acme_demo: {
+            lastRunAt: now - 120,
+            lastStatus: "skipped_backoff",
+            failedDiffSha: patchSha,
+            failedAt: now - 60,
+            lastError: "challenged",
+          },
+        },
+      }),
+    );
 
     let challengeCalled = false;
     const shipDeps: ShipQueueDeps = {
@@ -768,10 +803,25 @@ describe("single-pass non-blocking dependency auto-updater", () => {
         return { output: "challenged", report };
       },
     };
+    const transientErr = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        nowEpochSec: () => now,
+        run: shipDeps.run,
+        shipDeps,
+        runRenovate: async () => {
+          throw new Error("transient registry timeout");
+        },
+      },
+      "acme/demo",
+    );
+    expect(transientErr.status).toBe("error");
+    expect(readAutoDepsState(queueRoot).repos.acme_demo?.failedReason).toBe("challenged");
+
     const submitted = await runRepoDepAutoUpdate(
       {
         queueRoot,
-        nowEpochSec: () => 1_798_000_000,
+        nowEpochSec: () => now + 60,
         run: shipDeps.run,
         shipDeps,
         launchWorker: () => undefined,
@@ -802,5 +852,44 @@ describe("single-pass non-blocking dependency auto-updater", () => {
     expect(step).toBe("ended");
     expect(challengeCalled).toBe(false);
     expect(readJob(queueRoot, submitted.jobId!)?.state).toBe("done");
+
+    // 3. A real non-challenged failure preserves failedReason across transient errors and still backs off.
+    NodeFS.writeFileSync(
+      NodePath.join(stateDir, "auto-state.json"),
+      JSON.stringify({
+        version: 1,
+        repos: {
+          acme_demo: {
+            lastRunAt: now,
+            lastStatus: "failed",
+            failedDiffSha: patchSha,
+            failedAt: now,
+            failedReason: "ci step=ship_ci exit=1",
+            lastError: "transient renovate error",
+          },
+        },
+      }),
+    );
+    const backedOff = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        nowEpochSec: () => now + 120,
+        run: shipDeps.run,
+        shipDeps,
+        runRenovate: async () => ({
+          kind: "patch",
+          patchBytes,
+          receipt: {
+            base: baseSha,
+            files: { "package.json": patchedPkgSha },
+            patch: patchSha,
+            updates: [{ depName: "foo", packageFile: "package.json" }],
+          },
+        }),
+      },
+      "acme/demo",
+    );
+    expect(backedOff.status).toBe("skipped_backoff");
+    expect(readAutoDepsState(queueRoot).repos.acme_demo?.lastError).toBe("ci step=ship_ci exit=1");
   });
 });

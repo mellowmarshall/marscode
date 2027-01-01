@@ -33,8 +33,6 @@ function shellQuote(value: string): string {
 }
 
 function defaultRenovateBin(): string {
-  const fromEnv = process.env.SHIP_QUEUE_RENOVATE_BIN?.trim();
-  if (fromEnv) return fromEnv;
   return NodePath.join(
     NodeOS.homedir(),
     ".local",
@@ -169,6 +167,9 @@ export async function runSinglePassRenovate(input: {
       ...(cacheDir ? { cacheDir } : {}),
       enabledManagers,
       customManagers,
+      ...(input.patchedPackages && input.patchedPackages.length > 0
+        ? { npm: { ignoreDeps: [...input.patchedPackages] } }
+        : {}),
       packageRules: [
         ...renovateEcosystemPackageRules(),
         { matchUpdateTypes: ["major"], enabled: false },
