@@ -186,7 +186,7 @@ export const make = Effect.gen(function* () {
         detail:
           operation === "generatePlaybookChallenge"
             ? "Playbook challenges need a coding agent that can read the checkout. None is ready. Pick Codex, Claude, or Antigravity as the playbook challenge model."
-            : "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex, Claude, or Antigravity as the review guide model in Settings → Source control & issues.",
+            : "Review guides need a coding agent that can read the checkout. None is ready. Pick Codex, Claude, Antigravity, or Grok Build as the review guide model in Settings → Source control & issues.",
       });
     }
     if (selectedDisabled && selection.instanceId === selected.instanceId) {

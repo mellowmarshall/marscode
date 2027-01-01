@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure usage summary builder.
 import * as NodeCrypto from "node:crypto";
+import * as NodeBuffer from "node:buffer";
 import {
   ProviderInstanceId,
   type ProviderInstanceConfig,
@@ -11,7 +12,7 @@ import {
   type UsagePricing,
   type UsageSummaryInput,
   USAGE_CONTRACT_VERSION,
-  UsageSummary,
+  type UsageSummary,
   UsageReadError,
 } from "@t3tools/contracts/usage";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
@@ -30,6 +31,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -46,10 +48,12 @@ import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
+import { fillAccountGaps } from "./recordedTurnUsage.ts";
 import {
   pathOrSymlinkExists,
   resolveExtraUsageDirs,
   type ProviderUsageInstance,
+  type ProviderUsageScan,
   type TranscriptUsageFormat,
   type UsageRecord,
 } from "@t3tools/provider-core/server/usage";
@@ -81,6 +85,7 @@ import {
   ownRecords,
   LEGACY_SCAN_CACHE_FILE_NAMES,
   LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES,
+  makeScanCacheReader,
   SCAN_CACHE_FILE_NAME,
   scanCacheBase,
   type CachedFile,
@@ -166,6 +171,7 @@ const RatesCacheFile = Schema.Struct({
 const decodeRatesCache = Schema.decodeUnknownEffect(Schema.fromJsonString(RatesCacheFile));
 const encodeRatesCache = Schema.encodeEffect(Schema.fromJsonString(RatesCacheFile));
 
+const SCAN_CACHE_CHUNK_BYTES = 4 * 1024 * 1024;
 const ScanCacheJson = Schema.fromJsonString(Schema.Unknown);
 const decodeScanCacheFile = Schema.decodeUnknownEffect(ScanCacheJson);
 
@@ -958,12 +964,29 @@ export const make = Effect.gen(function* () {
         return;
       }
 
-      const readDocument = (filePath: string) =>
-        fileSystem.readFileString(filePath).pipe(
-          Effect.flatMap((raw) => decodeScanCacheFile(raw)),
-          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
-          Effect.catchCause(() => Effect.succeed("unreadable" as const)),
-        );
+      const readDocument = Effect.fn("UsageService.readScanCacheDocument")(
+        function* (filePath: string) {
+          const { size } = yield* fileSystem.stat(filePath);
+          if (Number(size) <= NodeBuffer.constants.MAX_STRING_LENGTH) {
+            return yield* decodeScanCacheFile(yield* fileSystem.readFileString(filePath));
+          }
+          const reader = makeScanCacheReader();
+          yield* fileSystem
+            .stream(filePath, { chunkSize: SCAN_CACHE_CHUNK_BYTES })
+            .pipe(Stream.runForEach((chunk) => Effect.sync(() => reader.push(chunk))));
+          return reader.end();
+        },
+        (effect, filePath) =>
+          effect.pipe(
+            Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not load the saved usage scan", cause).pipe(
+                Effect.annotateLogs({ filePath }),
+                Effect.as("unreadable" as const),
+              ),
+            ),
+          ),
+      );
       const saved = yield* readDocument(scanCachePath);
       let document = saved === "unreadable" ? null : saved;
       const current = document !== null;
@@ -1370,6 +1393,10 @@ export const make = Effect.gen(function* () {
     /** Every transcript path the walk listed, in walk order, whatever its mtime. */
     readonly walked?: readonly string[];
     readonly refreshing?: true;
+    readonly accountHistory?: ProviderUsageScan["accountHistory"];
+    readonly accountEvents?: UsageSource["accountEvents"];
+    readonly accountFill?: UsageSource["accountFill"];
+    readonly distinctSessions?: number;
   }
 
   const scanTranscriptDir = Effect.fn("UsageService.scanTranscriptDir")(function* (
@@ -1802,10 +1829,53 @@ export const make = Effect.gen(function* () {
       );
       return { scannedDirs: scanned, fromMemory };
     });
-    const [{ scannedDirs, fromMemory }] = yield* Effect.all(
+    const [{ scannedDirs: collectedDirs, fromMemory }] = yield* Effect.all(
       [collect, indexedPreview ? loadSavedRates : provisional ? Effect.void : ensureRates(false)],
       { concurrency: 2 },
     );
+
+    const scannedDirs: ScannedDir[] = [];
+    for (const collected of collectedDirs) {
+      const { accountHistory, provider, dir } = collected;
+      const owner = scanReaders.find(({ reader }) => reader.provider === provider);
+      if (accountHistory === undefined || owner === undefined) {
+        scannedDirs.push(collected);
+        continue;
+      }
+      const { accountEvents, accountFill, distinctSessions, records } = yield* fillAccountGaps({
+        driver: owner.driver.driverKind,
+        provider,
+        rateModel: owner.reader.rateModel,
+        account: dir,
+        history: accountHistory,
+        events: collected.files?.flatMap((file) => file.records) ?? [],
+        otherEvents: collectedDirs.flatMap((other) =>
+          other !== collected && other.provider === provider && other.accountHistory !== undefined
+            ? (other.files?.flatMap((file) => file.records) ?? [])
+            : [],
+        ),
+        sinceMs: Math.max(windowStartMs, retentionCutoffMs),
+        window: { ...input, ...hourlyWindow },
+        modelFilter: input.modelFilter,
+      }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+      scannedDirs.push({ ...collected, accountEvents });
+      if (records?.length === 0) continue;
+      const fillDir = path.join(config.stateDir, "recorded-turns", collected.volumeId || dir);
+      scannedDirs.push({
+        provider,
+        dir: fillDir,
+        volumeId: yield* Effect.promise(() => readDirectoryVolumeId(config.stateDir)),
+        accountFill,
+        distinctSessions,
+        ...(records === null
+          ? {
+              files: [],
+              status: "failed",
+              message: "Turns recorded on this machine could not be read.",
+            }
+          : { files: [{ path: fillDir, records, malformedRecords: [] }] }),
+      });
+    }
 
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
@@ -2011,6 +2081,9 @@ export const make = Effect.gen(function* () {
         message,
         refreshing,
         hostId: sourceHostId,
+        accountEvents,
+        accountFill,
+        distinctSessions,
       },
     ] of scannedDirs.entries()) {
       let scannedFiles = 0;
@@ -2098,7 +2171,7 @@ export const make = Effect.gen(function* () {
         scannedFiles,
         skippedFiles,
         malformedRecords,
-        distinctSessions: sessionIds.size,
+        distinctSessions: distinctSessions ?? sessionIds.size,
         message:
           malformedRecords > 0
             ? [sourceMessage, formatMalformedUsageWarning(malformedRecords)]
@@ -2110,6 +2183,8 @@ export const make = Effect.gen(function* () {
         ...(refreshing || (fromMemory && counted && transcriptFormats.has(provider))
           ? { refreshing: true }
           : {}),
+        ...(accountEvents === undefined ? {} : { accountEvents }),
+        ...(accountFill === undefined ? {} : { accountFill }),
       });
     }
 

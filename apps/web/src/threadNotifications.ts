@@ -5,6 +5,7 @@ import { msg, type Msg } from "gt-react";
 import approvalUrl from "./assets/notification-approval.mp3";
 import completionUrl from "./assets/notification-completion.mp3";
 import inputUrl from "./assets/notification-input.mp3";
+import { isElectron } from "./env";
 
 export type NotificationSoundKind = "completion" | "input" | "approval";
 
@@ -91,6 +92,7 @@ export function setNotificationBadge(count: number) {
 }
 
 let audioContext: AudioContext | undefined;
+let preloaded = false;
 const buffers = new Map<string, Promise<AudioBuffer>>();
 /** When each sound's current playback ends, on the audio context's clock. */
 const playingUntil = new Map<string, number>();
@@ -99,12 +101,12 @@ const fallbackPlayingUntilMs = new Map<string, number>();
 const FALLBACK_COALESCE_MS = 900;
 const AUDIO_RESUME_TIMEOUT_MS = 300;
 
-function loadNotificationBuffer(context: AudioContext, url: string): Promise<AudioBuffer> {
+function loadNotificationBuffer(url: string): Promise<AudioBuffer> {
   let buffer = buffers.get(url);
   if (!buffer) {
     buffer = fetch(url)
       .then((response) => response.arrayBuffer())
-      .then((data) => context.decodeAudioData(data))
+      .then((data) => (audioContext ?? new OfflineAudioContext(1, 1, 48_000)).decodeAudioData(data))
       .catch((error: unknown) => {
         buffers.delete(url);
         throw error;
@@ -118,13 +120,17 @@ function loadNotificationBuffer(context: AudioContext, url: string): Promise<Aud
 export function unlockNotificationAudio() {
   // Firefox's dom.webaudio.enabled=false removes AudioContext.
   if (typeof AudioContext === "undefined") return;
-  const firstUnlock = audioContext === undefined;
-  audioContext ??= new AudioContext();
-  void audioContext.resume().catch(() => undefined);
-  if (!firstUnlock) return;
+  // Chromium's audio process starts with the first AudioContext and stays until the app quits, so
+  // desktop, which needs no gesture, waits for the first alert.
+  if (!isElectron) {
+    audioContext ??= new AudioContext();
+    void audioContext.resume().catch(() => undefined);
+  }
+  if (preloaded) return;
+  preloaded = true;
   // Fetch and decode during interaction so the first alert is ready when the thread finishes.
   for (const url of Object.values(NOTIFICATION_SOUND_URLS)) {
-    void loadNotificationBuffer(audioContext, url).catch(() => undefined);
+    void loadNotificationBuffer(url).catch(() => undefined);
   }
 }
 
@@ -172,13 +178,13 @@ export async function playNotificationSound(
 ) {
   if (!shouldPlay()) return;
   const url = NOTIFICATION_SOUND_URLS[kind];
-  const context = audioContext;
-  if (context !== undefined && (await tryResumeAudioContext(context))) {
-    if (!shouldPlay()) return;
+  if (typeof AudioContext !== "undefined" && (isElectron || audioContext !== undefined)) {
     try {
-      const decoded = await loadNotificationBuffer(context, url);
+      const decoded = await loadNotificationBuffer(url);
       if (!shouldPlay()) return;
-      if (context.state === "running") {
+      const context = (audioContext ??= new AudioContext());
+      if (await tryResumeAudioContext(context)) {
+        if (!shouldPlay() || context.state !== "running") return;
         // Coalesce same-sound bursts after decode to avoid clipping; each sound kind keeps its own slot.
         if (context.currentTime < (playingUntil.get(url) ?? 0)) return;
         const source = context.createBufferSource();

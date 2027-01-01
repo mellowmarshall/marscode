@@ -154,6 +154,7 @@ function AccessScopeSentence() {
     </p>
   );
 }
+
 function EnvironmentScopeMenu({
   value,
   groups,

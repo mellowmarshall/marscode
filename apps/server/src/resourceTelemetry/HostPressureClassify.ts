@@ -71,6 +71,9 @@ function grade(
 export const cpuPsiLevel = (previous: HostPressureLevel, cpuSome: number) =>
   grade(previous, cpuSome, 25, 60);
 
+export const cpuLoadLevel = (previous: HostPressureLevel, loadPerCpu: number) =>
+  grade(previous, loadPerCpu, 1.5, 3);
+
 /**
  * Waiting work counts as CPU overload only while the CPUs are nearly all busy, with the same
  * hysteresis. Load also counts disk waits, and host PSI also counts a cgroup outside T3 held at
@@ -140,11 +143,7 @@ export function nextPressureLevels(
         ? cpuPsiLevel(previous.cpu, sample.cpuSome)
         : whileCpusBusy(previous.cpu, cpuPsiLevel(previous.cpu, sample.cpuSome), sample.cpuIdle)
       : sample.loadPerCpu !== null && sample.cpuIdle !== null
-        ? whileCpusBusy(
-            previous.cpu,
-            grade(previous.cpu, sample.loadPerCpu, 1.5, 3),
-            sample.cpuIdle,
-          )
+        ? whileCpusBusy(previous.cpu, cpuLoadLevel(previous.cpu, sample.loadPerCpu), sample.cpuIdle)
         : previous.cpu;
   const io = sample.ioFull === null ? previous.io : grade(previous.io, sample.ioFull, 10, 30);
   const disk =

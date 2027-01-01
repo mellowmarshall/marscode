@@ -6,6 +6,7 @@ import {
   MessageId,
   NodeId,
   ProjectId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -1140,5 +1141,239 @@ describe("ProjectionPayloadCompaction integration", () => {
         assert.isTrue(expiredTool.outputExpired);
       }
     }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "compresses settled items across single-event write, writeIfRunCurrent, and provider batch, and deduplicates compressed nodes",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const sink = yield* EventSink.EventSinkV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-zstd-write-paths");
+        const runId = RunId.make("run-zstd-write-paths");
+        const attemptId = RunAttemptId.make("attempt-zstd-write-paths");
+        const nodeId = NodeId.make("node-zstd-write-paths");
+        const userMessageId = MessageId.make("msg-zstd-write-paths");
+        const thread = makeThread(threadId, now);
+        const runningRun: OrchestrationV2Run = {
+          ...makeRun(threadId, runId, nodeId, userMessageId, now),
+          activeAttemptId: attemptId,
+          status: "running",
+          completedAt: null,
+        };
+        const largeNode = makeNode(
+          threadId,
+          runId,
+          nodeId,
+          "completed",
+          `Settled node ${"summary-".repeat(120)}`,
+          now,
+        );
+
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev-zp-thread"),
+              type: "thread.created",
+              threadId,
+              occurredAt: now,
+              payload: thread,
+            },
+            {
+              id: EventId.make("ev-zp-run"),
+              type: "run.created",
+              threadId,
+              occurredAt: now,
+              payload: runningRun,
+            },
+          ],
+        });
+
+        const firstNodeWrite = yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev-zp-node-1"),
+              type: "node.updated",
+              threadId,
+              occurredAt: now,
+              payload: largeNode,
+            },
+          ],
+          skipUnchangedNode: true,
+        });
+        assert.equal(firstNodeWrite.length, 1);
+
+        const duplicateNodeWrite = yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev-zp-node-2"),
+              type: "node.updated",
+              threadId,
+              occurredAt: now,
+              payload: largeNode,
+            },
+          ],
+          skipUnchangedNode: true,
+        });
+        assert.equal(duplicateNodeWrite.length, 0);
+
+        const singleToolId = TurnItemId.make("item-zp-single-tool");
+        const singleToolOutput = { text: "single-write-payload-".repeat(100) };
+        const singleToolItem: OrchestrationV2TurnItem = {
+          id: singleToolId,
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          type: "dynamic_tool",
+          status: "completed",
+          title: "Single write tool",
+          toolName: "read_file",
+          input: { path: "single.ts" },
+          output: singleToolOutput,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        };
+        const singleStored = yield* sink.write({
+          events: [
+            {
+              id: EventId.make("ev-zp-single-tool"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: singleToolItem,
+            },
+          ],
+        });
+        const singleAllocatedOrdinal =
+          singleStored[0]?.event.type === "turn-item.updated"
+            ? singleStored[0].event.payload.ordinal
+            : -1;
+        assert.isAbove(singleAllocatedOrdinal, 0);
+
+        const runCurrentCmdId = TurnItemId.make("item-zp-run-current-cmd");
+        const runCurrentOutput = "run-current-line\n".repeat(120);
+        const runCurrentRes = yield* sink.writeIfRunCurrent({
+          threadId,
+          runId,
+          activeAttemptId: attemptId,
+          expectedStatus: "running",
+          events: [
+            {
+              id: EventId.make("ev-zp-run-current-cmd"),
+              type: "turn-item.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                id: runCurrentCmdId,
+                threadId,
+                runId,
+                nodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 0,
+                type: "command_execution",
+                status: "completed",
+                title: "Run current command",
+                input: "echo current",
+                output: runCurrentOutput,
+                exitCode: 0,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        assert.isTrue(runCurrentRes.committed);
+        const runCurrentAllocatedOrdinal =
+          runCurrentRes.storedEvents[0]?.event.type === "turn-item.updated"
+            ? runCurrentRes.storedEvents[0].event.payload.ordinal
+            : -1;
+        assert.isAbove(runCurrentAllocatedOrdinal, singleAllocatedOrdinal);
+
+        const batchCmdId = TurnItemId.make("item-zp-batch-cmd");
+        const batchOutput = "provider-batch-line\n".repeat(120);
+        yield* sink.withProviderBatch(
+          sink.write({
+            events: [
+              {
+                id: EventId.make("ev-zp-batch-cmd"),
+                type: "turn-item.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  id: batchCmdId,
+                  threadId,
+                  runId,
+                  nodeId,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: 0,
+                  type: "command_execution",
+                  status: "completed",
+                  title: "Provider batch command",
+                  input: "echo batch",
+                  output: batchOutput,
+                  exitCode: 0,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          }),
+        );
+
+        const storedRows = yield* sql<{
+          readonly turn_item_id: string;
+          readonly ordinal: number;
+          readonly has_zstd: number;
+        }>`
+          SELECT turn_item_id, ordinal, CASE WHEN payload_zstd IS NOT NULL THEN 1 ELSE 0 END AS has_zstd
+          FROM orchestration_v2_projection_turn_items
+          WHERE turn_item_id IN (${singleToolId}, ${runCurrentCmdId}, ${batchCmdId})
+          ORDER BY ordinal ASC
+        `;
+        assert.deepEqual(
+          storedRows.map((row) => ({ id: row.turn_item_id, has_zstd: row.has_zstd })),
+          [
+            { id: singleToolId, has_zstd: 1 },
+            { id: runCurrentCmdId, has_zstd: 1 },
+            { id: batchCmdId, has_zstd: 1 },
+          ],
+        );
+
+        const decodedSingle = yield* store.getTurnItem({ threadId, itemId: singleToolId });
+        assert.isNotNull(decodedSingle);
+        assert.equal(decodedSingle.ordinal, singleAllocatedOrdinal);
+        if (decodedSingle.type === "dynamic_tool") {
+          assert.deepEqual(decodedSingle.output, singleToolOutput);
+        }
+
+        const decodedCurrent = yield* store.getTurnItem({ threadId, itemId: runCurrentCmdId });
+        assert.isNotNull(decodedCurrent);
+        assert.equal(decodedCurrent.ordinal, runCurrentAllocatedOrdinal);
+        if (decodedCurrent.type === "command_execution") {
+          assert.equal(decodedCurrent.output, runCurrentOutput);
+        }
+
+        const decodedBatch = yield* store.getTurnItem({ threadId, itemId: batchCmdId });
+        assert.isNotNull(decodedBatch);
+        if (decodedBatch.type === "command_execution") {
+          assert.equal(decodedBatch.output, batchOutput);
+        }
+      }).pipe(Effect.provide(makeTestLayer())),
   );
 });

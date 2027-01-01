@@ -136,8 +136,8 @@ import {
   rankProvidersByMetric,
 } from "./usageProviders";
 import {
-  patchUsagePagePreferences,
   readUsagePagePreferences,
+  saveUsagePagePreferences,
   type UsagePagePreferences,
 } from "./usagePagePreferences";
 
@@ -309,8 +309,8 @@ export function UsagePage() {
   );
 
   const updatePreferences = (patch: Partial<UsagePagePreferences>) => {
-    const nextPreferences = patchUsagePagePreferences(patch);
-    setPreferences(nextPreferences);
+    setPreferences((current) => ({ ...current, ...patch }));
+    saveUsagePagePreferences(patch);
   };
   const selectWindow = (days: number) => {
     if (!isUsageWindowDays(days)) return;
