@@ -760,6 +760,11 @@
       "file": "infra/ci-host/ci-fleet-tools.sh",
       "line": "op",
       "why": "1Password publishes its CLI releases on its own update server, which no Renovate datasource reads; raised by hand with the sums of its downloads"
+    },
+    {
+      "file": "infra/ci-host/ci-hosts.json",
+      "line": "android-sdk",
+      "why": "Google publishes Android commandlinetools and SDK packages in its XML repository, which no Renovate datasource reads; cmdline-tools zip is sha256-pinned in ci-hosts.json and raised by hand when target compileSdk or build-tools advances"
     }
   ],
   "keys": {

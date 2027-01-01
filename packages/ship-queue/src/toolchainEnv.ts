@@ -22,6 +22,8 @@ export const TOOLCHAIN_APPEND_REL_DIRS: ReadonlyArray<string> = [
 ];
 
 export const TOOLCHAIN_VP_HOME_REL_DIR = ".local/share/ship-queue-ci/vite-plus";
+export const TOOLCHAIN_ANDROID_SDK_REL_DIR = ".local/share/ship-queue-ci/android-sdk";
+export const TOOLCHAIN_FALLBACK_ANDROID_SDK_REL_DIR = "Android/Sdk";
 
 /**
  * Tools this module wires into every CI step's environment. Each one must have an entry in the
@@ -114,6 +116,14 @@ function joinHomeRel(homeDir: string, rel: string): string {
   return NodePath.posix.join(homeDir.replaceAll("\\", "/"), rel);
 }
 
+function isDirectory(dir: string): boolean {
+  try {
+    return NodeFS.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Builds the canonical `PATH` string for local execution from the same directory list
  * that `buildToolchainShellSetup` emits for remote shells and host probes.
@@ -169,6 +179,15 @@ export function buildToolchainEnv(
     out[k] = v;
   }
   out.VP_HOME = joinHomeRel(homeDir, TOOLCHAIN_VP_HOME_REL_DIR);
+  const managedAndroidSdk = joinHomeRel(homeDir, TOOLCHAIN_ANDROID_SDK_REL_DIR);
+  const fallbackAndroidSdk = joinHomeRel(homeDir, TOOLCHAIN_FALLBACK_ANDROID_SDK_REL_DIR);
+  if (isDirectory(managedAndroidSdk)) {
+    out.ANDROID_HOME = managedAndroidSdk;
+  } else if (isDirectory(fallbackAndroidSdk)) {
+    out.ANDROID_HOME = fallbackAndroidSdk;
+  } else {
+    delete out.ANDROID_HOME;
+  }
   if (options.dataRoot) {
     const dataRootPosix = options.dataRoot.replaceAll("\\", "/");
     // Pin all shared cache directories onto the declared data root so CI stays off `/`.
@@ -259,6 +278,7 @@ export function buildToolchainShellSetup(options?: {
   parts.push(
     `unset sq_path sq_path_dir sq_gnu sq_pg sq_pg_v sq_pg_vec sq_pg_any sq_pg_dir`,
     `export PATH ${staticExports} VP_HOME="$HOME/${TOOLCHAIN_VP_HOME_REL_DIR}"`,
+    `if [ -d "$HOME/${TOOLCHAIN_ANDROID_SDK_REL_DIR}" ]; then export ANDROID_HOME="$HOME/${TOOLCHAIN_ANDROID_SDK_REL_DIR}"; elif [ -d "$HOME/${TOOLCHAIN_FALLBACK_ANDROID_SDK_REL_DIR}" ]; then export ANDROID_HOME="$HOME/${TOOLCHAIN_FALLBACK_ANDROID_SDK_REL_DIR}"; else unset ANDROID_HOME; fi`,
   );
 
   if (options?.dataRootShell) {

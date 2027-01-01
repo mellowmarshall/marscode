@@ -260,11 +260,12 @@ export function planToolProvides(
       out.push({ kind: "none", tool: name, reason: "it is not a tool of the manifest" });
       continue;
     }
-    if (/\(not on [a-z]+\)$/.test(line)) {
+    const notOn = /\(not on ([^)]+)\)$/.exec(line);
+    if (notOn) {
       out.push({
         kind: "none",
         tool: name,
-        reason: `it is not for ${osName || "this system"}`,
+        reason: `it is not for ${notOn[1] ?? (osName || "this system")}`,
       });
       continue;
     }

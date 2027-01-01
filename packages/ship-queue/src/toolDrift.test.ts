@@ -8,6 +8,7 @@ import type { CiHostsManifest } from "./ciHosts.ts";
 import { runHostsSubcommand } from "./cliSubcommands.ts";
 import { dataRootUnderHome } from "./dataRootPolicy.ts";
 import { setCiHostAvailability, writeProbeFile, type HostExecDeps } from "./hostProbe.ts";
+import { provisionCiHost } from "./hostProvision.ts";
 import { writeRegistration } from "./jobStore.ts";
 import { PAYLOAD_BUNDLE_PATHS, payloadBundleCacheDir } from "./payloadBundles.ts";
 import { collectRepoToolRequirements } from "./repoRequirements.ts";
@@ -1605,5 +1606,112 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     } finally {
       releaseInFlightHost(queueRoot, "ci-x86-1");
     }
+  });
+
+  it("excludes arm64 hosts from drift and provisioning for x86_64-only tools while reconciling missing x86_64 peers", async () => {
+    const tmp = mkTempDir("sq-arch-drift-");
+    const queueRoot = NodePath.join(tmp, "queue");
+    const repoDir = NodePath.join(tmp, "repo-android");
+    NodeFS.mkdirSync(repoDir, { recursive: true });
+    writeRegistration(queueRoot, "android-repo", {
+      primary: repoDir,
+      remoteUrl: "https://example.invalid/acme/android-repo.git",
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".tree-guard.conf"),
+      "ship_repo=android-repo\nship_ci_tool=android-sdk\n",
+    );
+
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        { name: "ci-x86-1", ssh: null, role: "ci", priority: 1, data_root: "/data/Dev" },
+        { name: "ci-x86-2", ssh: "ci-x86-2", role: "ci", priority: 2, data_root: "/srv/ci" },
+        { name: "ci-arm-1", ssh: "ci-arm-1", role: "ci", priority: 1, data_root: "/srv/ci" },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+        "android-sdk": {
+          version: ">=35.0.0",
+          os: ["linux"],
+          arch: ["x86_64"],
+          probe: "echo 35.0.0",
+          install: "install-android-sdk 35.0.0",
+        },
+      },
+    };
+    const manifestPath = NodePath.join(tmp, "ci-hosts.json");
+    NodeFS.writeFileSync(manifestPath, JSON.stringify(manifest), "utf8");
+
+    const hostState: Record<string, Record<string, string>> = {
+      "ci-x86-1": { __os: "linux", __arch: "x86_64", git: "2.45.0", "android-sdk": "35.0.0" },
+      "ci-x86-2": { __os: "linux", __arch: "x86_64", git: "2.45.0", "android-sdk": "missing" },
+      "ci-arm-1": { __os: "linux", __arch: "aarch64", git: "2.45.0", "android-sdk": "missing" },
+    };
+
+    const report = evaluateToolDrift({
+      queueRoot,
+      manifest,
+      probesByHost: hostState,
+      repos: collectRepoToolRequirements({ queueRoot }),
+      at: "2027-01-01T12:00:00.000Z",
+    });
+    expect(report.repos[0]?.eligibleHosts).toEqual(["ci-x86-1", "ci-x86-2"]);
+    expect(report.repos[0]?.satisfyingHosts).toEqual(["ci-x86-1"]);
+    expect(report.repos[0]?.driftedSameArchHosts).toEqual(["ci-x86-2"]);
+    expect(report.hosts.map((h) => h.host)).toEqual(["ci-x86-2"]);
+    expect(report.hosts[0]?.autoProvisionableTools).toEqual(["android-sdk"]);
+
+    // Synthetic fleet-toolchain drift also skips arm64 for x86_64-only android-sdk,
+    // including day-0 rollout when ALL x86_64 hosts lack android-sdk while arm64 is healthy.
+    const synthReport = evaluateToolDrift({
+      queueRoot,
+      manifest,
+      probesByHost: hostState,
+      repos: [],
+      at: "2027-01-01T12:00:00.000Z",
+    });
+    expect(synthReport.hosts.map((h) => h.host)).toEqual(["ci-x86-2"]);
+
+    const dayZeroReport = evaluateToolDrift({
+      queueRoot,
+      manifest,
+      probesByHost: {
+        "ci-x86-1": { __os: "linux", __arch: "x86_64", git: "2.45.0", "android-sdk": "missing" },
+        "ci-x86-2": { __os: "linux", __arch: "x86_64", git: "2.45.0", "android-sdk": "missing" },
+        "ci-arm-1": { __os: "linux", __arch: "aarch64", git: "2.45.0", "android-sdk": "missing" },
+      },
+      repos: [],
+      at: "2027-01-01T12:00:00.000Z",
+    });
+    expect(dayZeroReport.hasDrift).toBe(true);
+    expect(dayZeroReport.hosts.map((h) => h.host)).toEqual(["ci-x86-1", "ci-x86-2"]);
+    expect(dayZeroReport.repos[0]?.strandedOnSingleHost).toBe(false);
+
+    // Provisioning arm64 never attempts to install android-sdk.
+    const armCmds: string[] = [];
+    const armProv = await provisionCiHost({
+      queueRoot,
+      hostName: "ci-arm-1",
+      manifestPath,
+      deps: {
+        homeDir: tmp,
+        runRemote: async (_alias, script) => {
+          armCmds.push(script);
+          if (script.includes("exceptions.json")) {
+            return { exitCode: 0, stdout: "MARSCODE_EXCEPTIONS_SYNC=unchanged\n", stderr: "" };
+          }
+          return {
+            exitCode: 0,
+            stdout:
+              "__os\tlinux\n__arch\taarch64\n__prefix_drift\tok\ngit\t2.45.0\nandroid-sdk\tmissing\n",
+            stderr: "",
+          };
+        },
+      },
+    });
+    expect(armProv.ok, armProv.message).toBe(true);
+    expect(armProv.installedTools).toEqual([]);
+    expect(armCmds.some((c) => c.includes("install-android-sdk"))).toBe(false);
   });
 });

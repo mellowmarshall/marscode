@@ -657,4 +657,175 @@ esac
       NodeFS.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("ci-android-sdk.sh verifies sha256, installs packages on data root, links Android/Sdk safely, and passes the catalog probe", async () => {
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- Linux x86_64 installer behavioral test.
+    if (NodeOS.platform() !== "linux" || NodeOS.arch() !== "x64") return;
+    const repoRoot = NodePath.resolve(import.meta.dirname, "../../..");
+    const scriptPath = NodePath.join(repoRoot, "infra", "ci-host", "ci-android-sdk.sh");
+    const catalog = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(repoRoot, "infra", "ci-host", "ci-hosts.json"), "utf8"),
+    ) as { toolchain: Record<string, CiToolEntry> };
+    const tmp = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "ci-android-")),
+    );
+    const fakeHome = NodePath.join(tmp, "home");
+    const dataRoot = NodePath.join(tmp, "data");
+    const fakeJdkBin = NodePath.join(fakeHome, ".local", "share", "ship-queue-ci", "jdk", "bin");
+    NodeFS.mkdirSync(fakeJdkBin, { recursive: true });
+    NodeFS.mkdirSync(dataRoot, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(fakeJdkBin, "java"),
+      "#!/usr/bin/env bash\necho 'openjdk version \"17.0.21\"' >&2\n",
+      { mode: 0o755 },
+    );
+
+    // Build a real zip archive containing cmdline-tools/bin/sdkmanager via Python zipfile.
+    const zipPath = NodePath.join(tmp, "commandlinetools-linux-17093898_latest.zip");
+    const zipScript = `
+import os, stat, sys, zipfile
+zf_path = sys.argv[1]
+sdkmanager = """#!/usr/bin/env bash
+set -euo pipefail
+root=""
+mode=""
+pkgs=()
+for a in "$@"; do
+  case "$a" in
+    --sdk_root=*) root="\${a#--sdk_root=}" ;;
+    --licenses) mode="licenses" ;;
+    --install) mode="install" ;;
+    *) pkgs+=("$a") ;;
+  esac
+done
+[ -n "$root" ] || exit 2
+[ -n "\${JAVA_HOME:-}" ] || { echo "missing JAVA_HOME" >&2; exit 3; }
+if [ "$mode" = "licenses" ]; then
+  mkdir -p "$root/licenses"
+  echo accepted > "$root/licenses/android-sdk-license"
+  exit 0
+fi
+for p in "\${pkgs[@]}"; do
+  case "$p" in
+    platform-tools)
+      mkdir -p "$root/platform-tools"
+      printf '#!/usr/bin/env bash\\necho adb\\n' > "$root/platform-tools/adb"
+      chmod 0755 "$root/platform-tools/adb"
+      ;;
+    platforms\\;android-*)
+      api="\${p#platforms;android-}"
+      mkdir -p "$root/platforms/android-$api"
+      echo jar > "$root/platforms/android-$api/android.jar"
+      ;;
+    build-tools\\;*)
+      ver="\${p#build-tools;}"
+      mkdir -p "$root/build-tools/$ver"
+      printf '#!/usr/bin/env bash\\necho aapt2\\n' > "$root/build-tools/$ver/aapt2"
+      chmod 0755 "$root/build-tools/$ver/aapt2"
+      ;;
+  esac
+done
+"""
+with zipfile.ZipFile(zf_path, "w") as zf:
+    info = zipfile.ZipInfo("cmdline-tools/bin/sdkmanager")
+    info.external_attr = (stat.S_IFREG | 0o755) << 16
+    zf.writestr(info, sdkmanager)
+`;
+    const mkZip = NodeChildProcess.spawnSync("python3", ["-c", zipScript, zipPath], {
+      encoding: "utf8",
+    });
+    expect(mkZip.status, mkZip.stderr).toBe(0);
+    const zipBytes = NodeFS.readFileSync(zipPath);
+    const goodSum = NodeCrypto.createHash("sha256").update(zipBytes).digest("hex");
+
+    const server = NodeHttp.createServer((req, res) => {
+      if (
+        req.url === "/dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip"
+      ) {
+        res.writeHead(200, { "Content-Type": "application/zip" });
+        res.end(zipBytes);
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("unexpected server address");
+    const mirror = `http://127.0.0.1:${addr.port}`;
+
+    const runScript = (args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) =>
+      new Promise<{ readonly status: number; readonly stdout: string; readonly stderr: string }>(
+        (resolve) => {
+          NodeChildProcess.execFile(
+            "bash",
+            [scriptPath, ...args],
+            { encoding: "utf8", env },
+            (err, stdout, stderr) => {
+              const code =
+                err && typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === "number"
+                  ? ((err as unknown as { code: number }).code ?? 1)
+                  : err
+                    ? 1
+                    : 0;
+              resolve({ status: code, stdout, stderr });
+            },
+          );
+        },
+      );
+
+    try {
+      const env = {
+        ...process.env,
+        HOME: fakeHome,
+        PATH: `${fakeJdkBin}:${process.env.PATH ?? ""}`,
+        SHIP_QUEUE_DATA_ROOT: dataRoot,
+        DEVTOOLS_INSTALL_SANDBOX: "1",
+        SHIP_QUEUE_CI_MIRROR: mirror,
+      };
+      const badRes = await runScript(
+        ["35.0.0", "35", "17093898", `linux-x64=${"0".repeat(64)}`],
+        env,
+      );
+      expect(badRes.status).not.toBe(0);
+      expect(badRes.stderr).toContain("not the pinned");
+
+      const okRes = await runScript(["35.0.0", "35", "17093898", `linux-x64=${goodSum}`], env);
+      expect(okRes.status, okRes.stderr).toBe(0);
+      expect(okRes.stdout).toContain("installed android-sdk: build-tools 35.0.0, android-35");
+      expect(
+        NodeFS.readlinkSync(
+          NodePath.join(fakeHome, ".local", "share", "ship-queue-ci", "android-sdk"),
+        ),
+      ).toBe(NodePath.join(dataRoot, "ship-queue-ci", "android-sdk"));
+      expect(NodeFS.readlinkSync(NodePath.join(fakeHome, "Android", "Sdk"))).toBe(
+        NodePath.join(fakeHome, ".local", "share", "ship-queue-ci", "android-sdk"),
+      );
+
+      // The exact ci-hosts.json probe command passes and prints 35.0.0.
+      const probeRes = NodeChildProcess.spawnSync(
+        "bash",
+        ["-c", catalog.toolchain["android-sdk"]!.probe],
+        { encoding: "utf8", env: { ...env, ANDROID_HOME: "" } },
+      );
+      expect(probeRes.status, probeRes.stderr).toBe(0);
+      expect(probeRes.stdout.trim()).toBe("35.0.0");
+
+      // A real non-symlink ~/Android/Sdk directory is never replaced.
+      NodeFS.rmSync(NodePath.join(fakeHome, "Android", "Sdk"));
+      NodeFS.mkdirSync(NodePath.join(fakeHome, "Android", "Sdk"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(fakeHome, "Android", "Sdk", "keep.txt"), "user");
+      const repeatRes = await runScript(["35.0.0", "35", "17093898", `linux-x64=${goodSum}`], env);
+      expect(repeatRes.status, repeatRes.stderr).toBe(0);
+      expect(NodeFS.lstatSync(NodePath.join(fakeHome, "Android", "Sdk")).isSymbolicLink()).toBe(
+        false,
+      );
+      expect(
+        NodeFS.readFileSync(NodePath.join(fakeHome, "Android", "Sdk", "keep.txt"), "utf8"),
+      ).toBe("user");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

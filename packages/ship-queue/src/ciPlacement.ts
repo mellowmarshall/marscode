@@ -28,6 +28,7 @@ import {
 } from "./ciRouter.ts";
 import { serviceToolSpecs } from "./ciServicesPlan.ts";
 import { unmatchedExactPins } from "./ciToolPins.ts";
+import { effectiveRequiredArches } from "./ciToolVersion.ts";
 import {
   computeCiWorkerBudget,
   computeLocalCiWorkerBudget,
@@ -182,17 +183,32 @@ export function manifestCiPlacer(options: {
           peers: [],
         }));
 
+    const requiredTools = serviceToolSpecs(decl.ciTools, services ?? decl.ciServices);
     let baseManifest: CiHostsManifest | null =
       loaded.ok && loaded.manifest ? loaded.manifest : null;
     let catalogFingerprint = loaded.catalogFingerprint;
     let catalogMtimeMs = loaded.catalogMtimeMs;
     if (!baseManifest) {
       if (discovered.peers.length === 0) {
-        if (decl.ciArch.length > 0) {
+        const catalogRes = resolveLiveToolCatalog({ homeDir: options.deps?.homeDir });
+        const catalogToolchain =
+          catalogRes.catalog &&
+          typeof catalogRes.catalog === "object" &&
+          "toolchain" in catalogRes.catalog
+            ? ((catalogRes.catalog as { toolchain?: CiHostsManifest["toolchain"] }).toolchain ?? {})
+            : {};
+        const fallbackArches = effectiveRequiredArches(
+          decl.ciArch,
+          requiredTools,
+          catalogToolchain,
+        );
+        if (fallbackArches !== null) {
+          if (fallbackArches.size === 0) {
+            return { kind: "fail", reason: "ci_host_wrong_arch conflicting arch constraints" };
+          }
           // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone CLI has no Effect runtime.
           const localArch = normalizeArch(options.localArch ?? NodeOS.arch());
-          const allowed = new Set(decl.ciArch.map(normalizeArch));
-          if (!localArch || !allowed.has(localArch)) {
+          if (!localArch || !fallbackArches.has(localArch)) {
             if (excludeHosts && excludeHosts.length > 0) {
               return {
                 kind: "wait",
@@ -258,7 +274,11 @@ export function manifestCiPlacer(options: {
     ).filter((h) => !excluded?.has(h.name));
     const probesByHost: Record<string, Readonly<Record<string, string>> | null> = {};
     const maintHosts: string[] = [];
-    const allowedArches = new Set((decl.ciArch ?? []).map(normalizeArch));
+    const allowedArches = effectiveRequiredArches(
+      decl.ciArch,
+      requiredTools,
+      baseManifest.toolchain,
+    );
     const probedExistingHostNames = new Set<string>();
     const disabledExistingHostNames = new Set<string>(excludeHosts ?? []);
     await Promise.all(
@@ -271,7 +291,10 @@ export function manifestCiPlacer(options: {
           probesByHost[host.name] = cached;
           if (maint) {
             const arch = normalizeArch(cached?.__arch ?? "");
-            if (allowedArches.size === 0 || !arch || allowedArches.has(arch)) {
+            if (
+              allowedArches === null ||
+              (allowedArches.size > 0 && (!arch || allowedArches.has(arch)))
+            ) {
               maintHosts.push(host.name);
             }
           }
@@ -315,13 +338,15 @@ export function manifestCiPlacer(options: {
       probesByHost[peerHost.name] = probe;
       if (peerOverlay.maintenanceHosts.has(peerHost.name)) {
         const arch = normalizeArch(probe?.__arch ?? "");
-        if (allowedArches.size === 0 || !arch || allowedArches.has(arch)) {
+        if (
+          allowedArches === null ||
+          (allowedArches.size > 0 && (!arch || allowedArches.has(arch)))
+        ) {
           maintHosts.push(peerHost.name);
         }
       }
     }
 
-    const requiredTools = serviceToolSpecs(decl.ciTools, services ?? decl.ciServices);
     // Exact pins are validated against the full manifest on initial placement; skip during failover
     // so excluding an unreachable host does not falsely fail the job. Wait instead of failing while
     // any compatible host is actively upgrading under maintenance.

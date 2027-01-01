@@ -51,6 +51,7 @@ const TOOL_FIELDS = new Set([
   "refresh",
   "optional",
   "os",
+  "arch",
   "needs",
   "root",
   "bins",
@@ -58,6 +59,7 @@ const TOOL_FIELDS = new Set([
 ]);
 const GUARDS_FIELDS = new Set(["install", "note"]);
 const OS_NAMES = new Set(["linux", "darwin"]);
+const ARCH_NAMES = new Set(["x86_64", "aarch64"]);
 
 const ARCH_ALIASES: Readonly<Record<string, string>> = {
   arm64: "aarch64",
@@ -96,6 +98,7 @@ export interface CiToolEntry {
   readonly refresh?: boolean | undefined;
   readonly optional?: boolean | undefined;
   readonly os?: ReadonlyArray<string> | undefined;
+  readonly arch?: ReadonlyArray<string> | undefined;
   readonly needs?: ReadonlyArray<string> | undefined;
   readonly root?: Readonly<Record<string, string>> | undefined;
   readonly bins?: ReadonlyArray<string> | undefined;
@@ -343,6 +346,19 @@ export function validateCiHostsManifest(
         errors.push(`tool ${toolName}: os is a list of the systems it applies to, each once`);
       }
     }
+    if ("arch" in t) {
+      const arches = t.arch;
+      if (
+        !Array.isArray(arches) ||
+        arches.length === 0 ||
+        new Set(arches).size !== arches.length ||
+        !arches.every((a) => typeof a === "string" && ARCH_NAMES.has(a))
+      ) {
+        errors.push(
+          `tool ${toolName}: arch is a list of the CPU architectures it applies to, each once`,
+        );
+      }
+    }
     if ("root" in t) {
       errors.push(
         ...validateToolRootCommands(
@@ -365,6 +381,7 @@ export function validateCiHostsManifest(
       ...(t.refresh === true ? { refresh: true } : {}),
       ...(t.optional === true ? { optional: true } : {}),
       ...(Array.isArray(t.os) ? { os: t.os as string[] } : {}),
+      ...(Array.isArray(t.arch) ? { arch: t.arch as string[] } : {}),
       ...(Array.isArray(t.needs) ? { needs: t.needs as string[] } : {}),
       ...(t.root && typeof t.root === "object" && !Array.isArray(t.root)
         ? { root: t.root as Record<string, string> }

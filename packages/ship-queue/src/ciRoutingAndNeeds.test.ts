@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { validateCiHostsManifest } from "./ciHosts.ts";
+import { validateCiHostsManifest, type CiHostsManifest } from "./ciHosts.ts";
 import { readCiHostPreferences } from "./ciHostPreferences.ts";
 import { HOST_LOAD_SH, manifestCiPlacer, sampleHostTelemetry } from "./ciPlacement.ts";
 import {
@@ -17,6 +17,7 @@ import {
 } from "./ciNeeds.ts";
 import {
   isParkedJobReady,
+  qualifyCiHosts,
   readInMemoryNodeLoads,
   routeCiJob,
   selectRouteTarget,
@@ -1186,5 +1187,64 @@ describe("host probe, availability, and MarsCode payload sync", () => {
       cores: 14,
       workers: 1,
     });
+  });
+
+  it("accounts for per-tool arch requirements when qualifying and routing CI hosts", () => {
+    const queueRoot = mkTempDir("sq-tool-arch-route-");
+    const manifest: CiHostsManifest = {
+      schema: 1,
+      hosts: [
+        { name: "arm-box", ssh: "arm-box", role: "ci", priority: 1, data_root: "/srv/ci" },
+        { name: "x86-box", ssh: null, role: "ci", priority: 2, data_root: "/data/Dev" },
+      ],
+      toolchain: {
+        git: { version: ">=2.40", probe: "git --version", install: null, base: true },
+        "android-sdk": {
+          version: ">=35.0.0",
+          os: ["linux"],
+          arch: ["x86_64"],
+          probe: "echo 35.0.0",
+          install: "install-sdk 35.0.0",
+        },
+      },
+    };
+    const probesByHost = {
+      "arm-box": { __os: "linux", __arch: "aarch64", git: "2.45.0", "android-sdk": "missing" },
+      "x86-box": { __os: "linux", __arch: "x86_64", git: "2.45.0", "android-sdk": "35.0.0" },
+    };
+
+    // Requiring android-sdk alone excludes higher-priority arm-box and routes to x86-box.
+    const qual = qualifyCiHosts({
+      queueRoot,
+      manifest,
+      probesByHost,
+      requiredTools: ["android-sdk"],
+    });
+    expect(qual.qualified.map((h) => h.name)).toEqual(["x86-box"]);
+
+    // When only an arm64 host exists, requiring an x86_64-only tool fails with ci_host_wrong_arch.
+    const armOnly = qualifyCiHosts({
+      queueRoot,
+      manifest: { ...manifest, hosts: [manifest.hosts[0]!] },
+      probesByHost,
+      requiredTools: ["android-sdk"],
+    });
+    expect(armOnly.qualified).toEqual([]);
+    expect(armOnly.reason).toContain("ci_host_wrong_arch");
+    expect(armOnly.reason).toContain("host=arm-box arch=aarch64");
+
+    // Conflicting explicit arm64 + x86_64-only tool fails closed immediately with ci_host_wrong_arch,
+    // even when a host is under maintenance without a cached probe.
+    const conflict = qualifyCiHosts({
+      queueRoot,
+      manifest,
+      probesByHost: { "arm-box": null, "x86-box": null },
+      requiredArch: ["arm64"],
+      requiredTools: ["android-sdk"],
+      maintenanceHosts: new Set(["x86-box"]),
+    });
+    expect(conflict.qualified).toEqual([]);
+    expect(conflict.allOff).toBe(false);
+    expect(conflict.reason).toContain("ci_host_wrong_arch");
   });
 });

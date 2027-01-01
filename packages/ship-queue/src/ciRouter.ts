@@ -16,7 +16,7 @@ import {
   type RankedRouteCandidate,
   type RouteCandidateInput,
 } from "./ciRouteRank.ts";
-import { computeHostLacks } from "./ciToolVersion.ts";
+import { computeHostLacks, effectiveRequiredArches } from "./ciToolVersion.ts";
 import { isHostUnderMaintenance } from "./hostMaintenanceLock.ts";
 import { isHostOff, readProbeFile } from "./hostProbe.ts";
 
@@ -255,9 +255,23 @@ export function qualifyCiHosts(input: {
   let toolMiss = false;
   let archMiss = false;
 
-  const allowedArches = new Set((input.requiredArch ?? []).map(normalizeArch));
+  const allowedArches = effectiveRequiredArches(
+    input.requiredArch,
+    input.requiredTools,
+    input.manifest.toolchain,
+  );
+  if (allowedArches !== null && allowedArches.size === 0) {
+    return {
+      qualified: [],
+      localOk: false,
+      offCandidates: [],
+      allOff: false,
+      reason: "ci_host_wrong_arch conflicting arch constraints",
+      lacksByHost: {},
+    };
+  }
   const checkArch = (hostName: string, probe: Readonly<Record<string, string>>): boolean => {
-    if (allowedArches.size === 0) return true;
+    if (allowedArches === null) return true;
     const arch = normalizeArch(probe.__arch ?? "");
     if (arch && allowedArches.has(arch)) return true;
     missingTokens += ` host=${hostName} arch=${arch || "unknown"}`;
