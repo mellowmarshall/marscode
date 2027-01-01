@@ -8,12 +8,14 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { readAutoDepsState, runDueDepAutoUpdates, runRepoDepAutoUpdate } from "./depsAutoUpdate.ts";
 import { runDepsSubcommand } from "./depsCli.ts";
+import { extractPackageJsonPatchedPackages, extractPnpmPatchedPackages } from "./depsEcosystems.ts";
 import { MINIMUM_RELEASE_AGE, runDepPatchExport } from "./depsExportPatch.ts";
 import { runSinglePassRenovate } from "./depsRenovateRunner.ts";
 import { createJob, endJob, failJob, listJobIds, readJob, writeRegistration } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { processStartTicks } from "./processIdentity.ts";
 import type { ShipQueueDeps } from "./types.ts";
+import { runJob } from "./worker.ts";
 
 const tempDirs: string[] = [];
 const TEST_GIT = NodeFS.existsSync("/usr/bin/git") ? "/usr/bin/git" : "git";
@@ -639,5 +641,166 @@ describe("single-pass non-blocking dependency auto-updater", () => {
     const savedState = readAutoDepsState(queueRoot).repos.acme_demo;
     expect(savedState?.lastStatus).toBe("submitted");
     expect(savedState?.lastJobId).toBe(launchFailSubmit.jobId);
+  });
+
+  it("enables pnpm-workspace.yaml catalogs while disabling overrides and patchedDependencies packages", async () => {
+    const yaml = [
+      "catalog:",
+      "  effect: 4.2.2",
+      "patchedDependencies:",
+      '  "@clerk/expo-native-components@1.1.3": patches/@clerk__expo-native-components@1.1.3.patch',
+      "  playwright-core@1.66.1: patches/playwright-core@1.66.1.patch",
+      "  foo@1.0.0(bar@2.0.0): patches/foo.patch",
+      "overrides:",
+      "  playwright-core: 1.66.1",
+    ].join("\n");
+    expect(extractPnpmPatchedPackages(yaml)).toEqual([
+      "@clerk/expo-native-components",
+      "foo",
+      "playwright-core",
+    ]);
+    expect(
+      extractPackageJsonPatchedPackages(
+        JSON.stringify({ pnpm: { patchedDependencies: { "ws@8.22.0": "patches/ws.patch" } } }),
+      ),
+    ).toEqual(["ws"]);
+
+    const root = mkTemp("sq-renovate-pnpm-");
+    const fakeRenovate = NodePath.join(root, "renovate");
+    NodeFS.writeFileSync(fakeRenovate, "#!/usr/bin/env bash\nexit 0\n", { mode: 0o755 });
+    let capturedConfig: Record<string, unknown> | undefined;
+    await runSinglePassRenovate({
+      queueRoot: NodePath.join(root, "queue"),
+      repoKey: "acme_mono",
+      repoSlug: "acme/mono",
+      baseBranch: "main",
+      paths: ["package.json", "pnpm-workspace.yaml"],
+      patchedPackages: ["@clerk/expo-native-components", "playwright-core"],
+      renovateBin: fakeRenovate,
+      shipQueueBin: "ship-queue",
+      run: async (spec) => {
+        if (spec.command === "gh") return { exitCode: 0, stdout: "test-token\n", stderr: "" };
+        if (spec.command === fakeRenovate) {
+          capturedConfig = JSON.parse(spec.env?.RENOVATE_CONFIG ?? "{}") as Record<string, unknown>;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 1, stdout: "", stderr: "" };
+      },
+    });
+    const rules = (capturedConfig?.packageRules ?? []) as ReadonlyArray<Record<string, unknown>>;
+    expect(
+      rules.some(
+        (rule) =>
+          Array.isArray(rule.matchFileNames) &&
+          rule.matchFileNames.includes("**/pnpm-workspace.yaml"),
+      ),
+    ).toBe(false);
+    expect(rules).toContainEqual({
+      matchDepTypes: ["pnpm-workspace.overrides", "pnpm.overrides", "overrides"],
+      enabled: false,
+    });
+    expect(rules).toContainEqual({
+      matchManagers: ["npm"],
+      matchPackageNames: ["@clerk/expo-native-components", "playwright-core"],
+      enabled: false,
+    });
+  });
+
+  it("skips playbook challenge holds and premise gates for auto_deps jobs and retries legacy challenged failures", async () => {
+    const root = mkTemp("sq-auto-deps-nochallenge-");
+    const queueRoot = NodePath.join(root, "queue");
+    const { primary, baseSha } = makeRepoWithOrigin(root, "demo");
+    writeRegistration(queueRoot, "acme/demo", {
+      primary,
+      remoteUrl: "https://github.com/acme/demo.git",
+    });
+
+    const patchText = [
+      "diff --git a/package.json b/package.json",
+      "--- a/package.json",
+      "+++ a/package.json",
+      "@@ -3,5 +3,5 @@",
+      '   "version": "1.0.0",',
+      '   "dependencies": {',
+      '-    "foo": "^1.0.0"',
+      '+    "foo": "^1.0.1"',
+      "   }",
+      " }",
+      "",
+    ].join("\n");
+    const patchedPkg = `${JSON.stringify({ name: "demo", version: "1.0.0", dependencies: { foo: "^1.0.1" } }, null, 2)}\n`;
+    const patchedPkgSha = NodeCrypto.createHash("sha256").update(patchedPkg, "utf8").digest("hex");
+    const patchBytes = Buffer.from(patchText, "utf8");
+    const patchSha = NodeCrypto.createHash("sha256").update(patchBytes).digest("hex");
+    const branch = `deps-${patchSha.slice(0, 16)}`;
+
+    // Record two prior failed jobs on the same branch with reason="challenged" so both legacy
+    // backoff and premiseProblem would have blocked re-submission before this fix.
+    for (let i = 0; i < 2; i += 1) {
+      const prior = createJob(
+        queueRoot,
+        {
+          repo: "acme/demo",
+          primary,
+          worktree: primary,
+          branch,
+          base_branch: "main",
+          remote: "origin",
+          head_sha: baseSha,
+          title: "chore(deps): update 1 dependency",
+          auto_deps: true,
+        },
+        "Automated dependency update.\n",
+        { now: () => `2026-12-2${i}T12:00:00.000Z` },
+      );
+      failJob(queueRoot, prior.record.id, "challenged", {
+        now: () => `2026-12-2${i}T12:30:00.000Z`,
+      });
+    }
+
+    let challengeCalled = false;
+    const shipDeps: ShipQueueDeps = {
+      ...makeTestShipDeps(queueRoot),
+      declarationChallenge: async ({ outFile }) => {
+        challengeCalled = true;
+        const report = "PLAYBOOK REVIEW: CHALLENGED\n- §2.1 missing Closes #N\n";
+        NodeFS.writeFileSync(outFile, report, "utf8");
+        return { output: "challenged", report };
+      },
+    };
+    const submitted = await runRepoDepAutoUpdate(
+      {
+        queueRoot,
+        nowEpochSec: () => 1_798_000_000,
+        run: shipDeps.run,
+        shipDeps,
+        launchWorker: () => undefined,
+        runRenovate: async () => ({
+          kind: "patch",
+          patchBytes,
+          receipt: {
+            base: baseSha,
+            files: { "package.json": patchedPkgSha },
+            patch: patchSha,
+            updates: [
+              {
+                depName: "foo",
+                packageFile: "package.json",
+                currentValue: "^1.0.0",
+                newValue: "^1.0.1",
+                newVersion: "1.0.1",
+                releaseTimestamp: "2026-12-01T00:00:00.000Z",
+              },
+            ],
+          },
+        }),
+      },
+      "acme/demo",
+    );
+    expect(submitted.status).toBe("submitted");
+    const step = await runJob(shipDeps, submitted.jobId!);
+    expect(step).toBe("ended");
+    expect(challengeCalled).toBe(false);
+    expect(readJob(queueRoot, submitted.jobId!)?.state).toBe("done");
   });
 });

@@ -100,7 +100,7 @@
     "compression": "^1.8.2",
     "gt": "12.0.0",
     "oxc-transform-react": "~0.164.0",
-    "playwright": "1.65.1",
+    "playwright": "1.66.1",
     "tailwindcss": "^4.0.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"

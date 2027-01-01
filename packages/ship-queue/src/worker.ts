@@ -220,7 +220,13 @@ export async function runJob(
   if (cancelled()) return "ended";
 
   const reviewTarget = requireJob(deps.root, id);
-  if (await overrideMatchesPatch(deps, reviewTarget, rebase)) {
+  if (reviewTarget.auto_deps) {
+    appendLog(
+      deps.root,
+      id,
+      `playbook review skipped on ${rebase.head.slice(0, 12)}: automated dependency update (auto_deps)`,
+    );
+  } else if (await overrideMatchesPatch(deps, reviewTarget, rebase)) {
     appendLog(
       deps.root,
       id,

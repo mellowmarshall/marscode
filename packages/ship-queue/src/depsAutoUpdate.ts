@@ -45,6 +45,7 @@ export interface RepoAutoDepState {
   readonly lastDiffSha?: string | undefined;
   readonly failedDiffSha?: string | undefined;
   readonly failedAt?: number | undefined;
+  readonly failedReason?: string | undefined;
   readonly lastError?: string | undefined;
 }
 
@@ -71,6 +72,7 @@ export interface DepsAutoUpdateOptions {
         readonly baseBranch: string;
         readonly paths: ReadonlyArray<string>;
         readonly pinsText?: string | undefined;
+        readonly patchedPackages?: ReadonlyArray<string> | undefined;
       }) => Promise<SinglePassRenovateResult>)
     | undefined;
 }
@@ -184,6 +186,7 @@ async function reconcileEndedAutoDepJobs(
         const primary = resolveRegisteredRepoPrimary(queueRoot, repoKey);
         await cleanupWorktreeAndBranch(run, primary, job.worktree, job.branch);
       }
+      const failReason = job?.reason ?? "job record missing";
       state.repos[repoKey] = {
         lastRunAt: entry.lastRunAt,
         lastStatus: "failed",
@@ -191,7 +194,8 @@ async function reconcileEndedAutoDepJobs(
         lastDiffSha: entry.lastDiffSha,
         failedDiffSha: entry.lastDiffSha,
         failedAt: now,
-        lastError: job?.reason ?? "job record missing",
+        failedReason: failReason,
+        lastError: failReason,
       };
     }
   }
@@ -265,6 +269,7 @@ async function runRepoDepAutoUpdateUnlocked(
           baseBranch,
           paths: tracked.paths,
           pinsText: tracked.pinsText,
+          patchedPackages: tracked.patchedPackages,
         })
       : await runSinglePassRenovate({
           queueRoot: options.queueRoot,
@@ -273,6 +278,7 @@ async function runRepoDepAutoUpdateUnlocked(
           baseBranch,
           paths: tracked.paths,
           pinsText: tracked.pinsText,
+          patchedPackages: tracked.patchedPackages,
           renovateBin: options.renovateBin,
           shipQueueBin: options.shipQueueBin,
           run,
@@ -296,12 +302,19 @@ async function runRepoDepAutoUpdateUnlocked(
     }
 
     const prev = state.repos[repoKey];
+    const prevFailureReason = prev?.failedReason ?? prev?.lastError;
     if (
       prev?.failedDiffSha === result.receipt.patch &&
       prev.failedAt !== undefined &&
-      prev.failedAt > now - DEP_FAILED_BACKOFF_S
+      prev.failedAt > now - DEP_FAILED_BACKOFF_S &&
+      prevFailureReason !== "challenged"
     ) {
-      state.repos[repoKey] = { ...prev, lastRunAt: now, lastStatus: "skipped_backoff" };
+      state.repos[repoKey] = {
+        ...prev,
+        lastRunAt: now,
+        lastStatus: "skipped_backoff",
+        lastError: prevFailureReason,
+      };
       writeAutoDepsState(options.queueRoot, state);
       return { repo: repoKey, status: "skipped_backoff" };
     }
@@ -367,7 +380,7 @@ async function runRepoDepAutoUpdateUnlocked(
       command: "git",
       args: ["-C", worktree, "commit", "-m", title],
       cwd: worktree,
-      env: cleanGitProcessEnv(),
+      env: { ...cleanGitProcessEnv(), ALLOW_LARGE_COMMIT: "1" },
       replaceEnv: true,
       timeoutMs: 120_000,
     });

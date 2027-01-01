@@ -339,3 +339,59 @@ export function buildSafeRenovateEnv(
 export function renovateEcosystemPackageRules(): ReadonlyArray<Record<string, unknown>> {
   return [{ matchDepTypes: ["indirect"], enabled: true }];
 }
+
+function parsePatchedPackageName(rawKey: string): string | null {
+  let key = rawKey.trim();
+  if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+    key = key.slice(1, -1).trim();
+  }
+  const peerIdx = key.indexOf("(");
+  if (peerIdx > 0) key = key.slice(0, peerIdx);
+  const atIdx = key.lastIndexOf("@");
+  if (atIdx > 0) key = key.slice(0, atIdx);
+  return key.length > 0 ? key : null;
+}
+
+/** Extracts package names from top-level `patchedDependencies:` in `pnpm-workspace.yaml`. */
+export function extractPnpmPatchedPackages(yamlText: string): ReadonlyArray<string> {
+  const found = new Set<string>();
+  let inBlock = false;
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!inBlock) {
+      if (/^patchedDependencies\s*:\s*(?:#.*)?$/.test(rawLine)) inBlock = true;
+      continue;
+    }
+    if (!/^[ \t]/.test(rawLine)) break;
+    const match = /^[ \t]+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s:]+)\s*:/.exec(rawLine);
+    if (!match?.[1]) continue;
+    const pkg = parsePatchedPackageName(match[1]);
+    if (pkg) found.add(pkg);
+  }
+  return [...found].toSorted();
+}
+
+/** Extracts package names from `pnpm.patchedDependencies` in `package.json`. */
+export function extractPackageJsonPatchedPackages(pkgJsonText: string): ReadonlyArray<string> {
+  try {
+    const parsed = JSON.parse(pkgJsonText) as unknown;
+    const pnpm =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as { readonly pnpm?: unknown }).pnpm
+        : null;
+    const patched =
+      pnpm && typeof pnpm === "object" && !Array.isArray(pnpm)
+        ? (pnpm as { readonly patchedDependencies?: unknown }).patchedDependencies
+        : null;
+    if (!patched || typeof patched !== "object" || Array.isArray(patched)) return [];
+    const found = new Set<string>();
+    for (const key of Object.keys(patched as Record<string, unknown>)) {
+      const pkg = parsePatchedPackageName(key);
+      if (pkg) found.add(pkg);
+    }
+    return [...found].toSorted();
+  } catch {
+    return [];
+  }
+}

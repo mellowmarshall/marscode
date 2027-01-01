@@ -238,3 +238,80 @@ describe("ci-playwright.sh probe", () => {
     );
   });
 });
+
+describe("ci-playwright.sh latest 7-day release soak", () => {
+  let npmStubSeq = 0;
+  function runLatest(metaJson: unknown, nowIso: string) {
+    npmStubSeq += 1;
+    const binDir = NodePath.join(tmp, `bin-npm-${npmStubSeq}`);
+    NodeFS.mkdirSync(binDir, { recursive: true });
+    const dataPath = NodePath.join(binDir, "meta.json");
+    NodeFS.writeFileSync(dataPath, JSON.stringify(metaJson));
+    NodeFS.writeFileSync(
+      NodePath.join(binDir, "npm"),
+      `#!/bin/sh\nif [ "$1" = view ] && [ "$2" = playwright-core ] && [ "$3" = time ] && [ "$4" = dist-tags ] && [ "$5" = --json ]; then\n  cat "${dataPath}"\n  exit 0\nfi\nexit 1\n`,
+      { mode: 0o755 },
+    );
+    const basePath = `${NodePath.dirname(process.execPath)}:${process.env.PATH ?? "/usr/bin:/bin"}`;
+    return NodeChildProcess.spawnSync("bash", [SCRIPT, "latest"], {
+      encoding: "utf8",
+      env: {
+        ...homeEnvAt(home),
+        PATH: `${binDir}:${basePath}`,
+        DEVTOOLS_INSTALL_SANDBOX: "1",
+        CI_PLAYWRIGHT_NOW_MS: String(Date.parse(nowIso)),
+      },
+    });
+  }
+
+  it("skips stable releases younger than 7 days, prereleases, and versions above dist-tags.latest", () => {
+    const res = runLatest(
+      {
+        "dist-tags": { latest: "1.66.1" },
+        time: {
+          created: "2020-01-01T00:00:00.000Z",
+          modified: "2026-12-23T00:00:00.000Z",
+          "1.65.1": "2026-12-01T00:00:00.000Z",
+          "1.66.0-beta-1": "2026-12-10T00:00:00.000Z",
+          "1.66.1": "2026-12-17T23:46:01.000Z",
+          "1.67.0-alpha-2026-12-18": "2026-12-18T00:00:00.000Z",
+          "2.0.0": "2026-12-01T00:00:00.000Z",
+        },
+      },
+      // 6 days and 23 hours after 1.66.1: 1.66.1 must NOT be selected yet, and 2.0.0 above latest is ignored.
+      "2026-12-24T22:46:01.000Z",
+    );
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout.trim()).toBe("1.65.1");
+
+    // 7 days and 1 second after 1.66.1: 1.66.1 IS selected (never the 1.67.0 alpha).
+    const mature = runLatest(
+      {
+        "dist-tags": { latest: "1.66.1" },
+        time: {
+          "1.65.1": "2026-12-01T00:00:00.000Z",
+          "1.66.1": "2026-12-17T23:46:01.000Z",
+          "1.67.0-alpha-2026-12-18": "2026-12-18T00:00:00.000Z",
+        },
+      },
+      "2026-12-24T23:46:02.000Z",
+    );
+    expect(mature.status, mature.stderr).toBe(0);
+    expect(mature.stdout.trim()).toBe("1.66.1");
+  });
+
+  it("fails closed when no stable release is at least 7 days old", () => {
+    const res = runLatest(
+      {
+        "dist-tags": { latest: "1.66.1" },
+        time: {
+          "1.66.1": "2026-12-20T00:00:00.000Z",
+          "1.67.0-alpha-1": "2026-12-01T00:00:00.000Z",
+        },
+      },
+      "2026-12-24T00:00:00.000Z",
+    );
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain("at least 7 days old");
+  });
+});

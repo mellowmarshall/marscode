@@ -8,6 +8,8 @@ import {
   DEP_PATHSPECS,
   DEP_PIN_EXACT_PATHS,
   DEP_REPO_NAME_RE,
+  extractPackageJsonPatchedPackages,
+  extractPnpmPatchedPackages,
   isTrackedDepPath,
   normalizeDepRepoKey,
   resolveSafeTmpDir,
@@ -256,6 +258,7 @@ export async function readRepoDependencyFilesAtRef(input: {
   readonly paths: ReadonlyArray<string>;
   readonly tree?: string | undefined;
   readonly pinsText?: string | undefined;
+  readonly patchedPackages?: ReadonlyArray<string> | undefined;
 }> {
   const run = input.run ?? nodeProcessRunner;
   const ref = validateGitRef(input.ref);
@@ -318,9 +321,18 @@ export async function readRepoDependencyFilesAtRef(input: {
   let handedOver = false;
   try {
     Object.assign(files, await extractBlobs(input.repoDir, commit, trackedPaths, tree));
+    const patchedSet = new Set<string>();
     for (const relPath of trackedPaths) {
       if (DEP_PIN_EXACT_PATHS.has(relPath)) {
         pinSourceTexts[relPath] = NodeFS.readFileSync(NodePath.join(tree, relPath), "utf8");
+      }
+      const base = NodePath.basename(relPath);
+      if (base === "pnpm-workspace.yaml") {
+        const text = NodeFS.readFileSync(NodePath.join(tree, relPath), "utf8");
+        for (const pkg of extractPnpmPatchedPackages(text)) patchedSet.add(pkg);
+      } else if (base === "package.json") {
+        const text = NodeFS.readFileSync(NodePath.join(tree, relPath), "utf8");
+        for (const pkg of extractPackageJsonPatchedPackages(text)) patchedSet.add(pkg);
       }
     }
     const pinsRaw = pinSourceTexts["infra/ci-host/sq_pins.json"];
@@ -339,6 +351,7 @@ export async function readRepoDependencyFilesAtRef(input: {
       }
       Object.assign(files, computePinDigests(pinSourceTexts, spec));
     }
+    const patchedPackages = [...patchedSet].toSorted();
     handedOver = Boolean(input.keepTree);
     return {
       commit,
@@ -346,6 +359,7 @@ export async function readRepoDependencyFilesAtRef(input: {
       paths: trackedPaths,
       ...(input.keepTree ? { tree } : {}),
       ...(pinsRaw !== undefined ? { pinsText: pinsRaw } : {}),
+      ...(patchedPackages.length > 0 ? { patchedPackages } : {}),
     };
   } finally {
     if (!handedOver) NodeFS.rmSync(tree, { recursive: true, force: true });

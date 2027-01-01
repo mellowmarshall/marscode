@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # The CI hosts' Playwright and its browsers, for the toolchain in ci-hosts.json:
-# always npm's latest stable release, never a pinned one. An old
-# Playwright keeps an old browser build, and an old browser carries the CVEs
-# fixed after it.
+# always the newest stable release published at least 7 days ago (matching
+# ship-queue's 7-day minimumReleaseAge soak across all repos), never an unsoaked
+# day-0 release or a stale pinned build.
 #
-#   ci-playwright.sh install BROWSER   install npm's latest stable playwright-core
-#                                      (its `latest` dist-tag) in
+#   ci-playwright.sh install BROWSER   install the newest stable playwright-core
+#                                      published >= 7 days ago in
 #                                      ~/.local/share/ship-queue-ci/npm when the
 #                                      one there is older, then BROWSER's build for it
 #   ci-playwright.sh probe BROWSER     verify BROWSER's builds and print installed
 #                                      playwright-core version (no install, no GC)
-#   ci-playwright.sh latest            print npm's latest stable playwright-core
+#   ci-playwright.sh latest            print the newest stable playwright-core
+#                                      published >= 7 days ago
 #
 # BROWSER is chromium or webkit:
 # - chromium (with its headless shell and ffmpeg) goes to Playwright's default
@@ -35,6 +36,7 @@ umask 022
 
 t="$HOME/.local/share/ship-queue-ci"
 p="$t/npm/lib/node_modules/playwright-core"
+MIN_RELEASE_AGE_DAYS=7
 
 die() { echo "ci-playwright: $*" >&2; exit 1; }
 
@@ -50,9 +52,45 @@ older() {
 }
 
 latest() {
-  local v
-  v=$(npm view playwright-core@latest version 2>/dev/null) || die "npm cannot name playwright-core's latest release"
-  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "npm's latest playwright-core is '$v', not a stable release"
+  local meta v
+  meta=$(npm view playwright-core time dist-tags --json 2>/dev/null) || die "npm cannot read playwright-core release timestamps"
+  v=$(node -e '
+const fs = require("node:fs");
+const minAgeMs = Number(process.argv[1]) * 86400 * 1000;
+const nowMs =
+  process.env.DEVTOOLS_INSTALL_SANDBOX === "1" && process.env.CI_PLAYWRIGHT_NOW_MS
+    ? Number(process.env.CI_PLAYWRIGHT_NOW_MS)
+    : Date.now();
+if (!Number.isFinite(nowMs) || !Number.isFinite(minAgeMs)) process.exit(2);
+const meta = JSON.parse(fs.readFileSync(0, "utf8"));
+const times = meta && typeof meta === "object" ? meta.time : null;
+const latestTag = meta && typeof meta === "object" && meta["dist-tags"] ? meta["dist-tags"].latest : null;
+if (!times || typeof times !== "object" || Array.isArray(times)) process.exit(2);
+const parseSemver = (ver) => {
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(ver);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+};
+const cmp = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+const capParts = typeof latestTag === "string" ? parseSemver(latestTag) : null;
+if (!capParts) process.exit(2);
+let best = null;
+let bestParts = null;
+for (const [ver, rawTs] of Object.entries(times)) {
+  const parts = parseSemver(ver);
+  if (!parts || typeof rawTs !== "string") continue;
+  if (cmp(parts, capParts) > 0) continue;
+  const publishedMs = Date.parse(rawTs);
+  if (!Number.isFinite(publishedMs)) continue;
+  if (nowMs - publishedMs < minAgeMs) continue;
+  if (!bestParts || cmp(parts, bestParts) > 0) {
+    best = ver;
+    bestParts = parts;
+  }
+}
+if (!best) process.exit(1);
+process.stdout.write(best);
+' "$MIN_RELEASE_AGE_DAYS" <<<"$meta") || die "npm has no stable playwright-core release at least ${MIN_RELEASE_AGE_DAYS} days old"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "resolved playwright-core '$v' is not a stable release"
   echo "$v"
 }
 
