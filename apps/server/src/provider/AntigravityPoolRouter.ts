@@ -8,6 +8,7 @@ import {
   antigravityPoolMembers,
   isAntigravityAccountPoolingEnabled,
   isAntigravityInstanceId,
+  isAntigravityPoolResetMateriallySooner,
   rankAntigravityPoolAccounts,
 } from "@t3tools/shared/antigravityPool";
 import * as Clock from "effect/Clock";
@@ -60,9 +61,7 @@ function shouldSwitchStickyAntigravityAccount(
   if (best.provider.instanceId === current.provider.instanceId) return false;
   if (best.healthTier < current.healthTier) return true;
   if (best.healthTier > current.healthTier) return false;
-  if (!Number.isFinite(best.soonestResetMs)) return false;
-  if (!Number.isFinite(current.soonestResetMs)) return true;
-  return best.soonestResetMs + equivalenceMs < current.soonestResetMs;
+  return isAntigravityPoolResetMateriallySooner(best, current, equivalenceMs);
 }
 
 export interface AntigravityPoolRouterShape {

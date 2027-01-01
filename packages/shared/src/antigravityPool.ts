@@ -4,11 +4,7 @@ import {
   ProviderInstanceId,
   defaultInstanceIdForDriver,
 } from "@t3tools/contracts/providerInstance";
-import type {
-  ServerProviderUsageLimits,
-  UsageLimitSourceAccount,
-  UsageLimitSourceSnapshots,
-} from "@t3tools/contracts/providerUsageLimits";
+import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import { type ServerProvider, isProviderAvailable } from "@t3tools/contracts/server";
 import {
   type ServerSettings,
@@ -16,31 +12,20 @@ import {
 } from "@t3tools/contracts/settings";
 
 import {
-  applicableUsageLimitsWindows,
-  exhaustedUsageLimitsWindow,
-  hubRoutes,
-  instanceHubs,
-  matchingUsageSourceAccounts,
-  remainingPercent,
-} from "./usageLimits.ts";
+  type AntigravityAccountMetrics,
+  antigravityAccountWindowStats,
+  earliestResetIso,
+} from "./antigravityPoolMetrics.ts";
 
 const ANTIGRAVITY_DRIVER_KIND = ProviderDriverKind.make("antigravity");
 const ANTIGRAVITY_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(ANTIGRAVITY_DRIVER_KIND);
 export const ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS = 30 * 60_000;
-const ANTIGRAVITY_POOL_LOW_HEADROOM_PCT = 10;
+const ANTIGRAVITY_POOL_LOW_HEADROOM_PCT = 0;
 const ANTIGRAVITY_POOL_ACTIVE_LOAD_WEIGHT = 15;
 
 export interface AntigravityAccountLoadSnapshot {
   readonly activeCount: number;
   readonly lastAssignedAtMs: number;
-}
-
-export interface AntigravityAccountMetrics {
-  readonly provider: ServerProvider;
-  readonly exhausted: boolean;
-  readonly exhaustedResetAt: string | null;
-  readonly minRemainingPct: number | null;
-  readonly soonestResetMs: number;
 }
 
 export interface RankedAntigravityPoolAccount extends AntigravityAccountMetrics {
@@ -166,162 +151,28 @@ function providerSupportsModel(
   );
 }
 
-function earliestResetIso(resets: ReadonlyArray<string | undefined>): string | null {
-  let best: { readonly ms: number; readonly iso: string } | null = null;
-  for (const raw of resets) {
-    if (!raw) continue;
-    const ms = Date.parse(raw);
-    if (!Number.isFinite(ms)) continue;
-    if (!best || ms < best.ms) best = { ms, iso: raw };
-  }
-  return best?.iso ?? null;
-}
-
-function newestMatchingAccount(
-  provider: ServerProvider,
-  providers: readonly ServerProvider[],
-  sources: UsageLimitSourceSnapshots,
-): UsageLimitSourceAccount | null {
-  const matched = matchingUsageSourceAccounts(provider, providers, sources).filter(
-    (account) => !account.usageLimits.unavailable && account.usageLimits.windows.length > 0,
-  );
-  if (matched.length === 0) return null;
-  return matched.reduce((best, current) =>
-    Date.parse(current.usageLimits.checkedAt) > Date.parse(best.usageLimits.checkedAt)
-      ? current
-      : best,
-  );
-}
-
-function defaultAntigravityModelForMetrics(provider: ServerProvider): string {
-  return (
-    provider.models.find(
-      (entry) => entry.isDefault && !entry.isCustom && /^gemini/i.test(entry.slug),
-    )?.slug ??
-    provider.models.find((entry) => /^gemini/i.test(entry.slug))?.slug ??
-    "gemini-4-neon"
-  );
-}
-
-function isThirdPartyAntigravityWindow(
-  window: Pick<ServerProviderUsageLimits["windows"][number], "id" | "label">,
+function isResetTimestampSooner(
+  candidateMs: number,
+  currentMs: number,
+  equivalenceMs: number,
 ): boolean {
-  const id = window.id.toLowerCase();
-  if (id.startsWith("3p-") || id.startsWith("claude-") || id.startsWith("gpt-")) {
+  if (!Number.isFinite(candidateMs)) return false;
+  if (!Number.isFinite(currentMs)) return true;
+  return candidateMs + equivalenceMs < currentMs;
+}
+
+export function isAntigravityPoolResetMateriallySooner(
+  candidate: Pick<AntigravityAccountMetrics, "weeklyResetMs" | "sessionResetMs">,
+  current: Pick<AntigravityAccountMetrics, "weeklyResetMs" | "sessionResetMs">,
+  equivalenceMs = ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS,
+): boolean {
+  if (isResetTimestampSooner(candidate.weeklyResetMs, current.weeklyResetMs, equivalenceMs)) {
     return true;
   }
-  return /\bclaude\s*[+&]\s*gpt\b/i.test(window.label);
-}
-
-function metricsFromLimits(
-  limits: ServerProviderUsageLimits | undefined,
-  provider: ServerProvider,
-  model: string | null | undefined,
-  now: number,
-): Omit<AntigravityAccountMetrics, "provider"> | null {
-  if (!limits || limits.unavailable || limits.windows.length === 0) return null;
-  const explicitModel = model?.trim() ? model.trim() : null;
-  const effectiveModel = explicitModel ?? defaultAntigravityModelForMetrics(provider);
-  let active = applicableUsageLimitsWindows(
-    limits,
-    provider.driver,
-    now,
-    effectiveModel,
-    provider.models,
-  );
-  let exhaustedWindow = exhaustedUsageLimitsWindow(
-    limits,
-    provider.driver,
-    now,
-    effectiveModel,
-    provider.models,
-  );
-  if (active.length === 0 && explicitModel === null) {
-    active = applicableUsageLimitsWindows(
-      limits,
-      provider.driver,
-      now,
-      null,
-      provider.models,
-    ).filter((window) => !isThirdPartyAntigravityWindow(window));
-    exhaustedWindow = active.find(
-      (window) => window.overageAllowed !== true && (window.usedPercent ?? 0) >= 100,
-    );
+  if (isResetTimestampSooner(current.weeklyResetMs, candidate.weeklyResetMs, equivalenceMs)) {
+    return false;
   }
-  if (active.length === 0) return null;
-  const hardActive = active.filter((window) => window.overageAllowed !== true);
-  const pctWindows = hardActive.length > 0 ? hardActive : active;
-  let minRemainingPct = Number.POSITIVE_INFINITY;
-  let soonestResetMs = Number.POSITIVE_INFINITY;
-  for (const window of pctWindows) {
-    const rem = remainingPercent(window);
-    if (rem < minRemainingPct) minRemainingPct = rem;
-    if (window.resetsAt) {
-      const resetMs = Date.parse(window.resetsAt);
-      if (Number.isFinite(resetMs) && resetMs > now && resetMs < soonestResetMs) {
-        soonestResetMs = resetMs;
-      }
-    }
-  }
-  return {
-    exhausted: exhaustedWindow !== undefined,
-    exhaustedResetAt: exhaustedWindow?.resetsAt ?? null,
-    minRemainingPct: Number.isFinite(minRemainingPct) ? minRemainingPct : null,
-    soonestResetMs,
-  };
-}
-
-function antigravityAccountWindowStats(
-  provider: ServerProvider,
-  model: string | null | undefined,
-  now: number,
-  providers: readonly ServerProvider[] = [provider],
-  sources: UsageLimitSourceSnapshots = [],
-): AntigravityAccountMetrics {
-  const direct = metricsFromLimits(provider.usageLimits, provider, model, now);
-  if (direct) return { provider, ...direct };
-
-  if (sources.length > 0) {
-    const hubs = instanceHubs(provider, sources).filter((source) => !source.error);
-    if (hubs.length > 0) {
-      const routes = hubRoutes(hubs, provider.driver, model ?? null);
-      const hubAccounts = hubs.flatMap((source) => source.accounts.filter(routes));
-      if (hubAccounts.length > 0) {
-        const parsed = hubAccounts
-          .map((account) => metricsFromLimits(account.usageLimits, provider, model, now))
-          .filter((entry): entry is Omit<AntigravityAccountMetrics, "provider"> => entry !== null);
-        if (parsed.length > 0) {
-          const allExhausted = parsed.every((entry) => entry.exhausted);
-          const remaining = parsed
-            .map((entry) => entry.minRemainingPct)
-            .filter((value): value is number => value !== null);
-          const soonestResetMs = Math.min(...parsed.map((entry) => entry.soonestResetMs));
-          return {
-            provider,
-            exhausted: allExhausted,
-            exhaustedResetAt: allExhausted
-              ? earliestResetIso(parsed.map((entry) => entry.exhaustedResetAt ?? undefined))
-              : null,
-            minRemainingPct: remaining.length > 0 ? Math.max(...remaining) : null,
-            soonestResetMs,
-          };
-        }
-      }
-    }
-    const matched = newestMatchingAccount(provider, providers, sources);
-    if (matched) {
-      const matchedMetrics = metricsFromLimits(matched.usageLimits, provider, model, now);
-      if (matchedMetrics) return { provider, ...matchedMetrics };
-    }
-  }
-
-  return {
-    provider,
-    exhausted: false,
-    exhaustedResetAt: null,
-    minRemainingPct: null,
-    soonestResetMs: Number.POSITIVE_INFINITY,
-  };
+  return isResetTimestampSooner(candidate.sessionResetMs, current.sessionResetMs, equivalenceMs);
 }
 
 function compareWithinEquivalentResetGroup(
@@ -340,10 +191,31 @@ function compareWithinEquivalentResetGroup(
   const leftRem = left.minRemainingPct ?? -1;
   const rightRem = right.minRemainingPct ?? -1;
   if (leftRem !== rightRem) return rightRem - leftRem;
-  if (left.soonestResetMs !== right.soonestResetMs) {
-    return left.soonestResetMs - right.soonestResetMs;
+  if (left.weeklyResetMs !== right.weeklyResetMs) {
+    return left.weeklyResetMs - right.weeklyResetMs;
+  }
+  if (left.sessionResetMs !== right.sessionResetMs) {
+    return left.sessionResetMs - right.sessionResetMs;
   }
   return left.provider.instanceId.localeCompare(right.provider.instanceId);
+}
+
+function filterSoonestResetGroup(
+  items: ReadonlyArray<RankedAntigravityPoolAccount>,
+  pickResetMs: (candidate: RankedAntigravityPoolAccount) => number,
+  equivalenceMs: number,
+): RankedAntigravityPoolAccount[] {
+  let minResetMs = Number.POSITIVE_INFINITY;
+  for (const candidate of items) {
+    const resetMs = pickResetMs(candidate);
+    if (resetMs < minResetMs) minResetMs = resetMs;
+  }
+  return items.filter((candidate) => {
+    const resetMs = pickResetMs(candidate);
+    return Number.isFinite(minResetMs)
+      ? Number.isFinite(resetMs) && resetMs <= minResetMs + equivalenceMs
+      : !Number.isFinite(resetMs);
+  });
 }
 
 function orderTierByResetThenLoad(
@@ -353,15 +225,15 @@ function orderTierByResetThenLoad(
   const remaining = [...items];
   const ordered: RankedAntigravityPoolAccount[] = [];
   while (remaining.length > 0) {
-    let minResetMs = Number.POSITIVE_INFINITY;
-    for (const candidate of remaining) {
-      if (candidate.soonestResetMs < minResetMs) minResetMs = candidate.soonestResetMs;
-    }
-    const equivalentGroup = remaining.filter((candidate) =>
-      Number.isFinite(minResetMs)
-        ? Number.isFinite(candidate.soonestResetMs) &&
-          candidate.soonestResetMs <= minResetMs + equivalenceMs
-        : !Number.isFinite(candidate.soonestResetMs),
+    const weeklyGroup = filterSoonestResetGroup(
+      remaining,
+      (candidate) => candidate.weeklyResetMs,
+      equivalenceMs,
+    );
+    const equivalentGroup = filterSoonestResetGroup(
+      weeklyGroup,
+      (candidate) => candidate.sessionResetMs,
+      equivalenceMs,
     );
     equivalentGroup.sort(compareWithinEquivalentResetGroup);
     const chosen = equivalentGroup[0]!;
@@ -398,7 +270,15 @@ export function rankAntigravityPoolAccounts(
     if (metrics.exhausted) continue;
 
     const healthTier: 0 | 1 | 2 =
-      metrics.minRemainingPct === null ? 1 : metrics.minRemainingPct >= lowHeadroomPct ? 0 : 2;
+      metrics.minRemainingPct === null
+        ? 1
+        : lowHeadroomPct > 0
+          ? metrics.minRemainingPct >= lowHeadroomPct
+            ? 0
+            : 2
+          : metrics.overageOnly
+            ? 2
+            : 0;
     const load = input.loadByInstance?.[provider.instanceId];
     const activeLoad = Math.max(0, load?.activeCount ?? 0);
     const lastAssignedAtMs = load?.lastAssignedAtMs ?? 0;

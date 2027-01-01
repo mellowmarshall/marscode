@@ -162,9 +162,37 @@ describe("antigravityPool", () => {
     expect(third[0]?.provider.instanceId).toBe("antigravity_3");
   });
 
-  it("avoids low-headroom (<10%), exhausted, excluded, and cooled-down accounts", () => {
-    const lowHeadroom = agyProvider("antigravity", [
-      windowEntry("gemini-5h", 95, hoursFromNow(0.5)),
+  it("prioritizes sooner weekly reset over an active or earlier 5-hour session window", () => {
+    const expiringWeekly = agyProvider("antigravity", [
+      windowEntry("gemini-5h", 1, hoursFromNow(5)),
+      windowEntry("gemini-weekly", 33, hoursFromNow(41), "weekly"),
+    ]);
+    const freshWeeklyEarlier5h = agyProvider("antigravity_2", [
+      windowEntry("gemini-5h", 2, hoursFromNow(3.5)),
+      windowEntry("gemini-weekly", 30, hoursFromNow(153), "weekly"),
+    ]);
+    const untouched5h = agyProvider("antigravity_3", [
+      windowEntry("gemini-5h", 0, undefined),
+      windowEntry("gemini-weekly", 40, hoursFromNow(24), "weekly"),
+    ]);
+
+    const ranked = rankAntigravityPoolAccounts({
+      providers: [expiringWeekly, freshWeeklyEarlier5h, untouched5h],
+      now: NOW,
+      model: "gemini-4-neon",
+    });
+
+    expect(ranked.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity_3",
+      "antigravity",
+      "antigravity_2",
+    ]);
+  });
+
+  it("drains accounts down to 0% before spilling over, while avoiding exhausted, cooled-down, and optional low-headroom accounts", () => {
+    const nearEmpty = agyProvider("antigravity", [windowEntry("gemini-5h", 95, hoursFromNow(0.5))]);
+    const fractionLeft = agyProvider("antigravity_5", [
+      windowEntry("gemini-5h", 99.6, hoursFromNow(1.5)),
     ]);
     const exhausted = agyProvider("antigravity_2", [
       windowEntry("gemini-5h", 100, hoursFromNow(0.5)),
@@ -174,14 +202,28 @@ describe("antigravityPool", () => {
     ]);
     const healthy = agyProvider("antigravity_4", [windowEntry("gemini-5h", 30, hoursFromNow(3))]);
 
-    const ranked = rankAntigravityPoolAccounts({
-      providers: [lowHeadroom, exhausted, cooledDown, healthy],
+    const defaultRanked = rankAntigravityPoolAccounts({
+      providers: [nearEmpty, fractionLeft, exhausted, cooledDown, healthy],
       now: NOW,
       model: "gemini-4-neon",
       cooldownUntilByInstance: { antigravity_3: NOW + 60_000 },
     });
 
-    expect(ranked.map((entry) => entry.provider.instanceId)).toEqual([
+    expect(defaultRanked.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity",
+      "antigravity_5",
+      "antigravity_4",
+    ]);
+
+    const bufferedRanked = rankAntigravityPoolAccounts({
+      providers: [nearEmpty, exhausted, cooledDown, healthy],
+      now: NOW,
+      model: "gemini-4-neon",
+      lowHeadroomPct: 10,
+      cooldownUntilByInstance: { antigravity_3: NOW + 60_000 },
+    });
+
+    expect(bufferedRanked.map((entry) => entry.provider.instanceId)).toEqual([
       "antigravity_4",
       "antigravity",
     ]);
