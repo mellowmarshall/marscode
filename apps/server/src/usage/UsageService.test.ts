@@ -977,6 +977,157 @@ describe("UsageService", () => {
       }),
   );
 
+  it.effect("keeps disjoint statistics out of daily totals and refuses overlap", () =>
+    Effect.gen(function* () {
+      const { home, settings, transcript } = yield* setup;
+      const folder = NodePath.join(home, ".claude");
+      const input = {
+        ...WINDOW,
+        includeHistoricalTotals: true,
+        sinceDay: UsageDay.make("2026-01-01"),
+      };
+      yield* Effect.promise(async () => {
+        await NodeFSP.writeFile(transcript, claudeLine(1, 5));
+        await NodeFSP.symlink(NodePath.join(home, "claude"), folder, "junction");
+        await NodeFSP.writeFile(
+          NodePath.join(folder, "stats-cache.json"),
+          encodeUnknownJsonString({
+            firstSessionDate: "2026-02-01T11:00:00Z",
+            lastComputedDate: "2026-04-02",
+            totalSessions: 3,
+            dailyModelTokens: [{ date: "2026-02-01", tokensByModel: { "claude-fable-5": 20 } }],
+            modelUsage: {
+              "claude-fable-5": {
+                inputTokens: 9,
+                outputTokens: 11,
+                cacheReadInputTokens: 300,
+                cacheCreationInputTokens: 12,
+              },
+            },
+          }),
+        );
+      });
+      const config = {
+        ...settings.providerInstances,
+        [ProviderInstanceId.make("claudeAgent")]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          config: { homePath: folder },
+        },
+      };
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        const oldClient = yield* service.readSummary({ ...input, includeHistoricalTotals: false });
+        assert.strictEqual(totalOutputTokens(oldClient), 5);
+        const upgraded = yield* service.readSummary({ ...input, provisional: true });
+        assert.isTrue(upgraded.sources.some((s) => s.refreshing));
+        assert.isTrue(upgraded.buckets.some((b) => b.periodStart !== undefined));
+        const summary = yield* service.readSummary(input);
+        const merged = mergeUsage(
+          [{ label: "local", environmentId: EnvironmentId.make("local"), summary }],
+          summary.contractVersion,
+        );
+        assert.strictEqual(merged.totalTokens, 347);
+        assert.strictEqual(merged.sessions, 4);
+        assert.deepStrictEqual(
+          merged.daily.map((d) => d.totalTokens),
+          [15],
+        );
+        const legacy = yield* service.readSummary({
+          ...input,
+          includeHistoricalTotals: false,
+          provisional: true,
+        });
+        assert.strictEqual(totalOutputTokens(legacy), 5);
+        assert.isFalse(legacy.buckets.some((b) => b.periodStart !== undefined));
+        const narrow = yield* service.readSummary({ ...WINDOW, includeHistoricalTotals: true });
+        assert.strictEqual(totalOutputTokens(narrow), 5);
+        yield* Effect.promise(() =>
+          NodeFSP.appendFile(
+            NodePath.join(folder, "projects", "proj", "session.jsonl"),
+            claudeLine(2, 11, "claude-other").replace(
+              "2026-08-01T10:00:00Z",
+              "2026-04-03T01:00:00Z",
+            ),
+          ),
+        );
+        const overlapping = yield* service.readSummary({ ...input, awaitRefresh: true });
+        assert.isFalse(overlapping.buckets.some((b) => b.periodStart !== undefined));
+        assert.strictEqual(totalOutputTokens(overlapping), 16);
+        const filtered = yield* service.readSummary({
+          ...input,
+          awaitRefresh: true,
+          modelFilter: { include: [{ model: "claude-fable-5" }] },
+        });
+        assert.isFalse(filtered.buckets.some((b) => b.periodStart !== undefined));
+        assert.strictEqual(totalOutputTokens(filtered), 5);
+        yield* service.awaitPersisted;
+      }).pipe(
+        Effect.provide(
+          layerService({
+            prefix: "claude-history",
+            home,
+            settings: { providerInstances: config, usageHistoryRetentionDays: "unlimited" },
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.effect(
+    "restores recent minutes across restarts and drops expired usage before refreshing",
+    () =>
+      Effect.gen(function* () {
+        const { home, settings, transcript } = yield* setup;
+        yield* TestClock.setTime(Date.parse("2026-08-02T10:00:00Z"));
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            transcript,
+            claudeLine(1, 50) +
+              claudeLine(2, 17).replace("2026-08-01T10:00:00Z", "2026-08-01T11:26:00Z") +
+              claudeLine(3, 13).replace("2026-08-01T10:00:00Z", "2026-08-01T11:56:00Z"),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const window = {
+            ...WINDOW,
+            sinceDay: UsageDay.make("2026-08-01"),
+            resolution: "hour" as const,
+            sinceTime: "2026-08-01T10:00:00Z",
+            untilTime: "2026-08-02T10:00:00Z",
+          };
+          const prior = yield* UsageService.make;
+          yield* prior.readSummary(WINDOW);
+          yield* prior.awaitPersisted;
+          const service = yield* UsageService.make;
+          const indexed = yield* service.readSummary({ ...window, provisional: true });
+          assert.strictEqual(totalOutputTokens(indexed), 80);
+          assert.isTrue(
+            indexed.sources.some((source) => source.refreshing && source.status === "partial"),
+          );
+          const first = yield* service.readSummary(window);
+          assert.strictEqual(totalOutputTokens(first), 80);
+          yield* service.awaitPersisted;
+          yield* TestClock.adjust(Duration.minutes(25));
+          const restarted = yield* UsageService.make;
+          const shifted = {
+            ...window,
+            sinceTime: "2026-08-01T10:25:00Z",
+            untilTime: "2026-08-02T10:25:00Z",
+          };
+          const preview = yield* restarted.readSummary({ ...shifted, provisional: true });
+          assert.strictEqual(totalOutputTokens(preview), 30);
+          assert.strictEqual(preview.buckets.length, 1);
+          assert.strictEqual(preview.buckets[0]?.sessions, 1);
+          assert.isTrue(preview.sources.some((s) => s.refreshing));
+          assert.isUndefined(preview.revision);
+          assert.strictEqual(preview.buckets[0]?.hourStart, "2026-08-01T11:25:00.000Z");
+          const fresh = yield* restarted.readSummary({ ...shifted, awaitRefresh: true });
+          assert.deepStrictEqual(preview.buckets, fresh.buckets);
+          yield* restarted.awaitPersisted;
+        }).pipe(Effect.provide(layerService({ prefix: "recent-usage", home, settings })));
+      }),
+  );
+
   it.effect("keeps pricing metadata paired with the rates used during a concurrent refresh", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;

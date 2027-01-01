@@ -59,6 +59,7 @@ import {
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
   isEnvironmentRpcUnavailable,
+  queryPersistenceKey,
 } from "./runtime.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -1849,6 +1850,13 @@ export function createServerEnvironmentAtoms<R, E>(
           if (Option.isSome(provisional)) {
             if (settled(provisional.value)) return provisional.value;
             yield* emit(provisional.value);
+            if (input.resolution === "hour") {
+              yield* usageSummaryPersistence.save(
+                target.environmentId,
+                queryPersistenceKey("environment-data:server:usage-summary", input),
+                provisional.value,
+              );
+            }
             base = provisional.value;
           }
         }

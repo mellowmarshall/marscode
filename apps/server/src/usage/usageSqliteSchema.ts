@@ -80,6 +80,12 @@ CREATE TABLE IF NOT EXISTS usage_daily (
   payload TEXT NOT NULL,
   PRIMARY KEY (scope, day)
 );
+CREATE TABLE IF NOT EXISTS usage_recent (
+  slot INTEGER PRIMARY KEY CHECK(slot = 1),
+  key TEXT NOT NULL,
+  started_ms INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage_daily_views (
   key TEXT PRIMARY KEY,
   scope TEXT NOT NULL,
@@ -213,4 +219,32 @@ export function openUsageSqliteDatabase(dbPath: string): NodeSqlite.DatabaseSync
     }
     return init();
   }
+}
+
+export function readUsageFileRows(
+  db: NodeSqlite.DatabaseSync,
+  minMtimeMs: number,
+  maxMtimeMsExclusive: number,
+) {
+  type FileRow = {
+    path: string;
+    provider: UsageProviderKind;
+    size: number;
+    mtime_ms: number;
+    order_idx: number;
+    payload: Uint8Array;
+  };
+  return (
+    minMtimeMs === -Infinity && maxMtimeMsExclusive === Infinity
+      ? db
+          .prepare(
+            "SELECT path, provider, size, mtime_ms, order_idx, payload FROM usage_files ORDER BY order_idx ASC",
+          )
+          .all()
+      : db
+          .prepare(
+            "SELECT path, provider, size, mtime_ms, order_idx, payload FROM usage_files WHERE mtime_ms >= ? AND mtime_ms < ? ORDER BY order_idx ASC",
+          )
+          .all(minMtimeMs, maxMtimeMsExclusive)
+  ) as FileRow[];
 }

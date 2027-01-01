@@ -13,13 +13,25 @@ import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentPresentation } from "../connection/presentation.ts";
-import { refreshUsage, refreshUsageLimits } from "./usage.ts";
+import { refreshUsage, refreshUsageLimits, usageSummaryInput } from "./usage.ts";
 
 const input = {
   sinceDay: UsageDay.make("2026-09-05"),
   untilDay: UsageDay.make("2026-09-05"),
   timeZone: "UTC",
 };
+it("requests historical totals only for daily Usage windows", () => {
+  const daily = { ...input, resolution: "day" as const };
+  const hourly = { ...input, resolution: "hour" as const };
+  const modelFilter = { include: [{ model: "example" }] };
+  expect(usageSummaryInput(daily, modelFilter)).toEqual({
+    ...daily,
+    modelFilter,
+    includeHistoricalTotals: true,
+  });
+  expect(usageSummaryInput(hourly, undefined)).toEqual(hourly);
+});
+
 const pricing = { status: "fresh" as const, source: "test", fetchedAt: null, knownModels: 1 };
 const summary: UsageSummary = {
   ...input,

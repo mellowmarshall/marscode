@@ -624,6 +624,7 @@ export function mergeUsage(
       }
       modelAccumulator.set(modelKey, model);
 
+      if (bucket.periodStart !== undefined) continue;
       const day = dailyAccumulator.get(bucket.day) ?? {
         costUsd: 0,
         totalTokens: 0,

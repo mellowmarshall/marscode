@@ -60,6 +60,7 @@ export type UsageCategoryCost = typeof UsageCategoryCost.Type;
 
 export const UsageBucket = Schema.Struct({
   day: UsageDay,
+  periodStart: Schema.optional(UsageDay),
   hourStart: Schema.optional(TrimmedNonEmptyString),
   provider: UsageProviderKind,
   model: TrimmedNonEmptyString,
@@ -151,6 +152,7 @@ export const UsageSummaryInput = Schema.Struct({
   /** IANA bucketing zone; offsets fail across DST boundaries. */
   timeZone: TrimmedNonEmptyString,
   resolution: Schema.optional(UsageResolution),
+  includeHistoricalTotals: Schema.optional(Schema.Boolean),
   sinceTime: Schema.optional(TrimmedNonEmptyString),
   untilTime: Schema.optional(TrimmedNonEmptyString),
   awaitRefresh: Schema.optional(Schema.Boolean),

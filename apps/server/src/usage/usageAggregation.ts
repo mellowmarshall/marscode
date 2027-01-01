@@ -130,6 +130,7 @@ export interface AggregateOptions {
   readonly rateModel?: (provider: UsageRecord["provider"], model: string) => string | undefined;
   readonly modelFilter?: UsageModelFilter;
   readonly resolution?: UsageResolution;
+  readonly bucketDurationMs?: number;
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
   /** Sessions T3 Code ran, by the provider's own id. Claude's subagents carry their parent's. */
@@ -184,7 +185,7 @@ export function resolveModelAliases(
 /** Matches original IDs, so an alias cannot pull excluded usage into a kept model. */
 export function keepsUsageRecord(
   filter: UsageModelFilter | undefined,
-  record: UsageRecord,
+  record: Pick<UsageRecord, "provider" | "model">,
 ): boolean {
   if (filter === undefined) return true;
   const model = record.model.trim();
@@ -233,6 +234,12 @@ export interface PreAggregatedDayBucket {
   readonly unpricedTokens: number;
   readonly providerReportedRecords: number;
   readonly sessionIds: readonly string[];
+}
+
+export interface SavedMinute extends PreAggregatedDayBucket {
+  readonly sourcePath: string;
+  readonly hourStart: string;
+  readonly t3CostUsd: number;
 }
 
 export interface PreAggregatedFileRollup {
@@ -568,6 +575,27 @@ export class UsageAggregator {
       return false;
     }
     const bucket = this.#bucketFor(entry.day, -1, entry.provider, entry.model, sourcePath ?? "");
+    const ranByT3 = entry.sessionIds.some((id) => this.#ranByT3(entry.provider, id));
+    this.#mergeTotals(bucket, entry, ranByT3 ? entry.costUsd : 0);
+    return true;
+  }
+
+  addMinute(entry: SavedMinute) {
+    const window = this.#hourlyWindow;
+    const time = Date.parse(entry.hourStart);
+    if (
+      !window ||
+      !Number.isFinite(time) ||
+      time < window.sinceTimeMs ||
+      time >= window.untilTimeMs
+    )
+      return;
+    const index = Math.floor((time - window.sinceTimeMs) / HOUR_MS);
+    const bucket = this.#bucketFor(entry.day, index, entry.provider, entry.model, entry.sourcePath);
+    this.#mergeTotals(bucket, entry, entry.t3CostUsd);
+  }
+
+  #mergeTotals(bucket: MutableBucket, entry: PreAggregatedDayBucket, t3CostUsd: number) {
     const totals = bucket.totals;
     totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
     totals.cachedInputTokens += entry.totals.cachedInputTokens;
@@ -575,10 +603,7 @@ export class UsageAggregator {
     totals.outputTokens += entry.totals.outputTokens;
     totals.reasoningTokens += entry.totals.reasoningTokens;
     bucket.costUsd += entry.costUsd;
-    // A file holds one session, or forks of one.
-    if (entry.sessionIds.some((id) => this.#ranByT3(entry.provider, id))) {
-      bucket.t3CostUsd += entry.costUsd;
-    }
+    bucket.t3CostUsd += t3CostUsd;
     if (entry.categoryCostUsd !== null) {
       const sum = bucket.categoryCostUsd;
       const add = entry.categoryCostUsd;
@@ -602,7 +627,6 @@ export class UsageAggregator {
     bucket.unpricedTokens += entry.unpricedTokens;
     bucket.providerReportedRecords += entry.providerReportedRecords;
     for (const sessionId of entry.sessionIds) bucket.sessions.add(sessionId);
-    return true;
   }
 
   #placeInWindow(record: UsageRecord, source: string): MutableBucket | null {
@@ -626,7 +650,10 @@ export class UsageAggregator {
     const hourIndex =
       this.#hourlyWindow === null
         ? -1
-        : Math.floor((record.timestampMs - this.#hourlyWindow.sinceTimeMs) / HOUR_MS);
+        : Math.floor(
+            (record.timestampMs - this.#hourlyWindow.sinceTimeMs) /
+              (this.#options.bucketDurationMs ?? HOUR_MS),
+          );
     return this.#bucketFor(day, hourIndex, record.provider, record.model, source);
   }
 
@@ -678,7 +705,11 @@ export class UsageAggregator {
     }
     const window = this.#hourlyWindow;
     const hourStart =
-      window === null ? "" : new Date(window.sinceTimeMs + hourIndex * HOUR_MS).toISOString();
+      window === null
+        ? ""
+        : new Date(
+            window.sinceTimeMs + hourIndex * (this.#options.bucketDurationMs ?? HOUR_MS),
+          ).toISOString();
     const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
@@ -704,7 +735,7 @@ export class UsageAggregator {
     return bucket;
   }
 
-  finish(): AggregateResult {
+  finish(saveMinute?: (minute: SavedMinute) => void): AggregateResult {
     for (const { record, bucket, ranByT3 } of this.#seen.values()) {
       if (bucket !== null) this.#accumulate(bucket, record, ranByT3);
     }
@@ -716,6 +747,19 @@ export class UsageAggregator {
       const sourceSeparator = key.lastIndexOf("\u0000");
       const model = key.slice(modelStart, sourceSeparator);
       const sourcePath = key.slice(sourceSeparator + 1);
+      if (saveMinute) {
+        const { sessions, ...sums } = bucket;
+        saveMinute({
+          ...sums,
+          day: day as UsageDay,
+          hourStart,
+          provider: provider as UsageBucket["provider"],
+          model,
+          sourcePath,
+          sessionIds: [...sessions],
+        });
+        continue;
+      }
       const category = bucket.categoryCostUsd;
       const fastCostUsd = roundUsd(bucket.fastCostUsd);
       const ultrafastCostUsd = roundUsd(bucket.ultrafastCostUsd);

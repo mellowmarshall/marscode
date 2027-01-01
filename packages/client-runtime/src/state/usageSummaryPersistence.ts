@@ -7,13 +7,26 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { makeWindow } from "@t3tools/shared/usageFormat";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 
 const store = persistQuery(UsageSummary);
+const hourly = persistQuery(
+  Schema.Struct({ sinceTime: Schema.String, untilTime: Schema.String, summary: UsageSummary }),
+);
 
 function windowKey(key: string) {
   const [label, input] = JSON.parse(key) as [string, UsageSummaryInput];
-  if (input.resolution === "hour") return null;
+  if (input.resolution === "hour") {
+    const { sinceTime, untilTime, timeZone, modelFilter } = input;
+    if (!sinceTime || !untilTime) return null;
+    return {
+      input,
+      row: JSON.stringify([label, { resolution: "hour", timeZone, modelFilter }]),
+      sinceTime,
+      untilTime,
+    };
+  }
   return {
     input,
     row:
@@ -30,6 +43,19 @@ export const usageSummaryPersistence: QueryPersistence<UsageSummary> = {
   ) {
     const window = windowKey(key);
     if (window === null) return Option.none();
+    if ("sinceTime" in window) {
+      const cached = yield* hourly.load(environmentId, window.row);
+      if (Option.isNone(cached)) return Option.none();
+      const { sinceTime, untilTime, summary } = cached.value;
+      return sinceTime === window.sinceTime &&
+        untilTime === window.untilTime &&
+        summary.sinceDay === window.input.sinceDay &&
+        summary.untilDay === window.input.untilDay &&
+        summary.timeZone === window.input.timeZone &&
+        summary.contractVersion === USAGE_CONTRACT_VERSION
+        ? Option.some(summary)
+        : Option.none();
+    }
     let saved = yield* store.load(environmentId, window.row);
     if (Option.isNone(saved) && key !== window.row) saved = yield* store.load(environmentId, key);
     if (Option.isNone(saved)) return saved;
@@ -55,9 +81,18 @@ export const usageSummaryPersistence: QueryPersistence<UsageSummary> = {
     if (
       window === null ||
       value.notModified === true ||
-      value.sources.some((source) => source.refreshing || source.status === "failed")
+      value.sources.some(
+        (source) => source.status === "failed" || (source.refreshing && !window.sinceTime),
+      )
     )
       return Effect.void;
+    if (window.sinceTime && window.untilTime) {
+      return hourly.save(environmentId, window.row, {
+        sinceTime: window.sinceTime,
+        untilTime: window.untilTime,
+        summary: value,
+      });
+    }
     if (window.row !== key) {
       const today = makeWindow(0);
       if (value.timeZone === today.timeZone && value.untilDay < today.untilDay) return Effect.void;

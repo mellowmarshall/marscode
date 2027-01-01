@@ -102,6 +102,8 @@ import { boundedRealPath, probeArchiveRoot } from "./usageArchiveWalk.ts";
 import type { ArchiveDirState, ArchiveRootState, UsageSqliteIndex } from "./usageSqliteIndex.ts";
 import { acquireUsageSqliteIndex, type SharedUsageSqliteHandle } from "./usageSqlitePool.ts";
 import { DailyUsage, usageViewKey } from "./usageDaily.ts";
+import { readClaudeHistory } from "./claudeHistoricalUsage.ts";
+import { RecentUsage, rollingBounds } from "./usageRecent.ts";
 import { glmRateModel, makeGlmUsageCache, readGlmUsage } from "./glmUsageReader.ts";
 
 const LITELLM_RATES_URL =
@@ -415,37 +417,50 @@ export const make = Effect.gen(function* () {
     cacheDirty = true;
     return existed;
   };
-  const ensureFilesLoadedSince = (minMtimeMs: number, nowMs: number) => {
+  const previewPriority = yield* Semaphore.make(1);
+  const yieldToIo = Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+  const allowOtherRequests = yieldToIo.pipe(
+    Effect.andThen(previewPriority.withPermit(Effect.void)),
+  );
+  const ensureFilesLoadedSince = Effect.fn("UsageService.loadIndex")(function* (
+    minMtimeMs: number,
+    nowMs: number,
+  ) {
     if (loadedSinceMs <= minMtimeMs) return;
     const index = getSqliteIndex(nowMs);
     if (index === null) return;
-    let loaded;
-    try {
-      loaded = index.loadFilesRange(transcriptFormats, minMtimeMs, loadedSinceMs, () => {
+    const loadPage = Option.liftThrowable(() => {
+      const start = index.nextFileRangeStart(minMtimeMs, loadedSinceMs);
+      const loaded = index.loadFilesRange(transcriptFormats, start, loadedSinceMs, () => {
         coveredSince.clear();
       });
-    } catch {
-      return;
-    }
-    if (loaded.length > 0) {
-      let needsResort = false;
-      for (const { path: filePath, entry, orderIdx } of loaded) {
-        if (orderIdx >= nextOrderIdx) nextOrderIdx = orderIdx + 1;
-        if (dirtyDeletes.has(filePath)) continue;
-        if (!fileCache.has(filePath)) {
-          if (fileCache.size > 0) needsResort = true;
-          trackCachedDedupeKeys(entry);
-          fileCache.set(filePath, entry);
-          fileOrderIdx.set(filePath, orderIdx);
+      return { start, loaded };
+    });
+    while (loadedSinceMs > minMtimeMs) {
+      const page = loadPage();
+      if (Option.isNone(page)) break;
+      const { start, loaded } = page.value;
+      if (loaded.length > 0) {
+        let needsResort = false;
+        for (const { path: filePath, entry, orderIdx } of loaded) {
+          if (orderIdx >= nextOrderIdx) nextOrderIdx = orderIdx + 1;
+          if (dirtyDeletes.has(filePath)) continue;
+          if (!fileCache.has(filePath)) {
+            if (fileCache.size > 0) needsResort = true;
+            trackCachedDedupeKeys(entry);
+            fileCache.set(filePath, entry);
+            fileOrderIdx.set(filePath, orderIdx);
+          }
+        }
+        if (needsResort) {
+          fileCacheOrderDirty = true;
         }
       }
-      if (needsResort) {
-        fileCacheOrderDirty = true;
-        flushFileCacheOrder();
-      }
+      loadedSinceMs = start;
+      if (start > minMtimeMs) yield* allowOtherRequests;
     }
-    loadedSinceMs = minMtimeMs;
-  };
+    flushFileCacheOrder();
+  });
   // Reads from concurrent windows can still hold the original record after it is corrected.
   const resolvedRecords = new WeakMap<UsageRecord, UsageRecord>();
   const correctedRecord = (record: UsageRecord) => resolvedRecords.get(record) ?? record;
@@ -1741,7 +1756,7 @@ export const make = Effect.gen(function* () {
         ? 0
         : Math.max(0, startedAtMs - settings.usageHistoryRetentionDays * 24 * 60 * 60 * 1000);
 
-    ensureFilesLoadedSince(Math.max(windowStartMs, retentionCutoffMs), startedAtMs);
+    yield* ensureFilesLoadedSince(Math.max(windowStartMs, retentionCutoffMs), startedAtMs);
 
     const inWindow = usageTimestampFilter({ ...input, ...hourlyWindow });
     const windowEndMs =
@@ -1749,10 +1764,17 @@ export const make = Effect.gen(function* () {
       Date.parse(`${input.untilDay}T00:00:00Z`) + 86400000 + MTIME_SLACK_MS;
 
     const awaitRefresh = input.awaitRefresh === true;
+    const rolling = rollingBounds(input);
+    const indexedPreview = provisional && rolling !== undefined && fileCache.size > 0;
+    if (indexedPreview) yield* previewPriority.takeScoped(1);
     const collect = Effect.gen(function* () {
       const resolved = yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
         Effect.provideContext(readerContext),
       );
+      if (indexedPreview) {
+        const scannedDirs: ScannedDir[] = resolved.dirs.map((dir) => ({ ...dir, files: [] }));
+        return { scannedDirs, fromMemory: true };
+      }
       // A window no complete scan has read would show partial totals, so every directory must cover it.
       // Saved files are keyed by path, so two providers reading one directory keep only one parse.
       const allTranscriptDirs = resolved.dirs.flatMap((source) => source.transcriptDirs);
@@ -1781,7 +1803,7 @@ export const make = Effect.gen(function* () {
       return { scannedDirs: scanned, fromMemory };
     });
     const [{ scannedDirs, fromMemory }] = yield* Effect.all(
-      [collect, provisional ? Effect.void : ensureRates(false)],
+      [collect, indexedPreview ? loadSavedRates : provisional ? Effect.void : ensureRates(false)],
       { concurrency: 2 },
     );
 
@@ -1810,6 +1832,7 @@ export const make = Effect.gen(function* () {
       return (filePath: string) => checks.some((check) => check(filePath));
     };
 
+    let earliestClaude = Infinity;
     const filesByDir = scannedDirs.map(({ provider, dir, transcriptDirs, files }) => {
       const retainedFiles = [...(files ?? [])];
       if (transcriptFormats.has(provider)) {
@@ -1836,9 +1859,10 @@ export const make = Effect.gen(function* () {
       }
       return retainedFiles.flatMap((file) => {
         // A keyed copy outside the window still claims its key, so a later copy is not counted.
-        const records = file.records.filter(
-          (record) => record.dedupeKey !== null || inWindow(record.timestampMs),
-        );
+        const records = file.records.filter((record) => {
+          if (provider === "claude") earliestClaude = Math.min(earliestClaude, record.timestampMs);
+          return record.dedupeKey !== null || inWindow(record.timestampMs);
+        });
         const malformedRecords = file.malformedRecords.filter(inWindow);
         return records.length === 0 && malformedRecords.length === 0
           ? []
@@ -1883,9 +1907,15 @@ export const make = Effect.gen(function* () {
     }
 
     // The models priced below, as UsageAggregator resolves them: an alias replaces rateModel.
+    let work = 0;
     const rateModels = new Set<string>();
-    for (const files of filesByDir) {
+    for (const files of fromMemory ? [] : filesByDir) {
       for (const file of files) {
+        work += file.records.length;
+        if (work >= 2048) {
+          yield* allowOtherRequests;
+          work = 0;
+        }
         for (const record of file.records) {
           const alias = modelAliases.get(record.model) ?? canonicalUsageModelAlias(record.model);
           const model = alias ?? record.model;
@@ -1897,7 +1927,7 @@ export const make = Effect.gen(function* () {
     // A saved answer prices with saved rates and the full scan after it refetches.
     if (!fromMemory) yield* refreshForUnlistedModels(rateModels);
 
-    const t3SessionOptions = yield* readT3Sessions;
+    const t3SessionOptions = indexedPreview ? {} : yield* readT3Sessions;
     const summaryPricing = pricing();
     const summaryRatesDigest = ratesDigest;
     const aggregateOptions = {
@@ -1919,6 +1949,14 @@ export const make = Effect.gen(function* () {
         ? new DailyUsage(aggregateOptions, getSqliteIndex(startedAtMs)?.daily, usageDigest)
         : null;
     const aggregator = daily ?? new UsageAggregator(aggregateOptions);
+    const recent =
+      !fromMemory &&
+      (rolling || (daily && input.sinceDay === "2024-01-01" && inWindow(startedAtMs)))
+        ? new RecentUsage(
+            aggregateOptions,
+            rolling?.end ?? Math.floor(startedAtMs / 60_000) * 60_000,
+          )
+        : undefined;
 
     let resolvedAny = false;
     for (const { reader } of transcriptReaders) {
@@ -1986,6 +2024,7 @@ export const make = Effect.gen(function* () {
 
       for (const file of filesByDir[index] ?? []) {
         malformedRecords += file.malformedRecords.length;
+        if (file.malformedRecords.length) recent?.noteMalformed(index, file.malformedRecords);
         if (file.records.length === 0) {
           skippedFiles += 1;
           continue;
@@ -1993,11 +2032,16 @@ export const make = Effect.gen(function* () {
         scannedFiles += 1;
         const eventOccurrences = new Map<string, number>();
         for (let i = 0; i < file.records.length; i++) {
+          if (++work >= 2048) {
+            yield* indexedPreview ? yieldToIo : allowOtherRequests;
+            work = 0;
+          }
           const rawRecord = file.records[i]!;
           // A shared request at the same position in the previous fork has
           // already been merged. A partial or different copy has its own object.
           if (
             aggregator instanceof UsageAggregator &&
+            !recent &&
             rawRecord === previousClaude[i] &&
             rawRecord.dedupeKey !== null
           ) {
@@ -2023,7 +2067,9 @@ export const make = Effect.gen(function* () {
             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
           }
           const sessionId = file.cached?.sessionId ?? record.sessionId;
-          if (aggregator.add(usageRecord, dir, sessionId)) {
+          const accepted = aggregator.add(usageRecord, dir, sessionId);
+          recent?.add(usageRecord, dir, sessionId, index, accepted);
+          if (accepted) {
             counted = true;
             if (sessionId.length > 0) sessionIds.add(sessionId);
           }
@@ -2124,10 +2170,46 @@ export const make = Effect.gen(function* () {
         ),
       );
 
-    const aggregated = aggregator.finish();
+    const aggregated =
+      aggregator instanceof DailyUsage
+        ? yield* Effect.promise(() => aggregator.finish())
+        : aggregator.finish();
+    if (indexedPreview) {
+      const index = sources.findIndex((source) => source.refreshing);
+      if (index >= 0) {
+        const source = sources[index]!;
+        sources[index] = {
+          ...source,
+          status: "partial",
+          message: [source.message, "Showing saved transcript usage while other sources load."]
+            .filter(Boolean)
+            .join(" "),
+        };
+      }
+    }
+    let buckets = aggregated.buckets;
+    if (
+      daily &&
+      input.includeHistoricalTotals &&
+      settings.usageHistoryRetentionDays === "unlimited"
+    ) {
+      const history = yield* readClaudeHistory(
+        fileSystem,
+        path,
+        hostHomeDir,
+        input,
+        sources,
+        modelAliases,
+        earliestClaude,
+      );
+      if (history) {
+        buckets = [...history.buckets, ...buckets];
+        sources.push(history.source);
+      }
+    }
     const readAt = yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
-    const revision = computeUsageSummaryRevision(input, aggregated.buckets);
+    const revision = computeUsageSummaryRevision(input, buckets);
 
     const summary = {
       contractVersion: USAGE_CONTRACT_VERSION,
@@ -2135,7 +2217,7 @@ export const make = Effect.gen(function* () {
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
       untilDay: input.untilDay,
-      buckets: aggregated.buckets,
+      buckets,
       sources,
       pricing: summaryPricing,
       scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
@@ -2143,6 +2225,28 @@ export const make = Effect.gen(function* () {
       revision,
     } satisfies UsageSummary;
     if (!fromMemory && !sources.some((source) => source.refreshing || source.status === "failed")) {
+      if (recent) {
+        getSqliteIndex(startedAtMs)?.daily.saveRecent(
+          usageViewKey(input, settings, hostId, hostEnvironment, usageDigest, true),
+          startedAtMs,
+          recent.finish({
+            ...summary,
+            sources: scannedDirs.map(({ status, message }, index) => {
+              const source = sources[index]!;
+              return source.malformedRecords
+                ? {
+                    ...source,
+                    status: status ?? "ok",
+                    message: message ?? null,
+                    malformedRecords: 0,
+                  }
+                : source;
+            }),
+          }),
+          usageDigest,
+          finishedAtMs,
+        );
+      }
       daily?.commit(
         summary,
         usageViewKey(input, settings, hostId, hostEnvironment, usageDigest),
@@ -2151,7 +2255,7 @@ export const make = Effect.gen(function* () {
       );
     }
     return { summary, fromMemory };
-  });
+  }, Effect.scoped);
 
   const readWindow = Effect.fn("UsageService.readWindow")(function* (
     input: UsageSummaryInput,
@@ -2181,6 +2285,7 @@ export const make = Effect.gen(function* () {
       input.untilTime ?? null,
       settings,
       input.awaitRefresh === true,
+      input.includeHistoricalTotals === true,
       provisional,
       input.modelFilter ?? null,
       input.maxStaleMs ?? 0,
@@ -2194,6 +2299,15 @@ export const make = Effect.gen(function* () {
     const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
     const settings = yield* readSettings;
     const provisional = input.provisional === true && input.awaitRefresh !== true;
+    const rollingPreview = provisional && rollingBounds(input) !== undefined;
+    if (rollingPreview) {
+      const saved = getSqliteIndex(yield* Clock.currentTimeMillis)?.daily.readRecent(
+        usageViewKey(input, settings, hostId, hostEnvironment, usageDigest, true),
+        input,
+        usageDigest,
+      );
+      if (saved) return saved;
+    }
     if (
       (provisional || (input.maxStaleMs ?? 0) > 0) &&
       input.awaitRefresh !== true &&
@@ -2203,14 +2317,37 @@ export const make = Effect.gen(function* () {
     ) {
       if (!provisional) yield* loadSavedRates;
       const now = yield* Clock.currentTimeMillis;
-      const saved = getSqliteIndex(now)?.daily.readView(
-        usageViewKey(input, settings, hostId, hostEnvironment, usageDigest),
-        input,
-        usageDigest,
-        now,
-        ratesDigest,
-        pricing().fetchedAt,
-      );
+      const loadView = (view: UsageSummaryInput) =>
+        getSqliteIndex(now)?.daily.readView(
+          usageViewKey(view, settings, hostId, hostEnvironment, usageDigest),
+          view,
+          usageDigest,
+          now,
+          ratesDigest,
+          pricing().fetchedAt,
+        );
+      let saved = loadView(input);
+      if (!saved && provisional && input.includeHistoricalTotals) {
+        saved = loadView({ ...input, includeHistoricalTotals: false });
+        if (saved && !modelFilter && !saved.modelFilter) {
+          const history = yield* readClaudeHistory(
+            fileSystem,
+            path,
+            hostHomeDir,
+            input,
+            saved.sources,
+            resolveModelAliases(settings.usageModelAliases),
+            saved.buckets,
+          );
+          if (history) {
+            return {
+              ...saved,
+              buckets: [...history.buckets, ...saved.buckets],
+              sources: [...saved.sources, history.source],
+            };
+          }
+        }
+      }
       if (saved !== undefined) {
         return ifRevision !== undefined && saved.revision === ifRevision
           ? { ...saved, buckets: [], notModified: true as const }
