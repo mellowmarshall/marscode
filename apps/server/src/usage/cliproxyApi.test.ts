@@ -63,8 +63,24 @@ function fixture(
     upstream?: (request: RequestBody) => { status: number; body: unknown; delayMs?: number };
     cooldownStatus?: number;
     models?: (name: string) => Response;
+    version?: "v8" | "v0";
   } = {},
 ) {
+  const version = options.version ?? "v8";
+  const routes =
+    version === "v8"
+      ? {
+          credentials: "/v8/management/credentials",
+          models: "/v8/management/credentials/models",
+          apiCall: "/v8/management/requests/api-call",
+          resetCooldown: "/v8/management/routing/cooldown/reset",
+        }
+      : {
+          credentials: "/v0/management/auth-files",
+          models: "/v0/management/auth-files/models",
+          apiCall: "/v0/management/api-call",
+          resetCooldown: "/v0/management/reset-quota",
+        };
   const requests: Array<{ path: string; body?: RequestBody }> = [];
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
@@ -75,23 +91,24 @@ function fixture(
           ? decodeRequest(new TextDecoder().decode(request.body.body))
           : undefined;
       requests.push({ path, ...(body ? { body } : {}) });
-      if (path.endsWith("/auth-files/models"))
+      if (path.endsWith(routes.models))
         return HttpClientResponse.fromWeb(
           request,
           options.models?.(new URL(request.url).searchParams.get("name")!) ??
             Response.json({}, { status: 404 }),
         );
-      if (path.endsWith("/auth-files"))
+      if (path.endsWith(routes.credentials))
         return HttpClientResponse.fromWeb(
           request,
           Response.json({ files: options.accounts ?? accounts }),
         );
-      if (path.endsWith("/reset-quota"))
+      if (path.endsWith(routes.resetCooldown))
         return HttpClientResponse.fromWeb(
           request,
           Response.json({}, { status: options.cooldownStatus ?? 200 }),
         );
-      expect(path).toMatch(/\/v0\/management\/api-call$/);
+      if (!path.endsWith(routes.apiCall))
+        return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
       expect(body?.header?.Authorization).toBe("Bearer $TOKEN$");
       const upstream = options.upstream?.(body!) ?? {
         status: 200,
@@ -220,7 +237,7 @@ describe("CLIProxyAPI built-in management API", () => {
       yield* api.readAccounts({ ...config, url });
       expect(test.requests.length).toBeGreaterThan(0);
       expect(
-        test.requests.every((request) => request.path.startsWith("/cliproxy/v0/management/")),
+        test.requests.every((request) => request.path.startsWith("/cliproxy/v8/management/")),
       ).toBe(true);
     }),
   );
@@ -373,9 +390,139 @@ describe("CLIProxyAPI built-in management API", () => {
       );
       expect(
         test.requests
-          .filter((request) => request.path.endsWith("/reset-quota"))
+          .filter((request) => request.path.endsWith("/routing/cooldown/reset"))
           .map((request) => request.body?.auth_index),
       ).toEqual(["b", "b"]);
+    }),
+  );
+
+  it.effect("falls back to v0 management endpoints when v8 returns 404", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        version: "v0",
+        models: (name) =>
+          name === "first.json"
+            ? Response.json({ models: [{ id: "gpt-5.6-sol" }] })
+            : Response.json({}, { status: 404 }),
+      });
+      const api = yield* test.api;
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(result.map((account) => account.models)).toEqual([["gpt-5.6-sol"], undefined]);
+      expect(test.requests[0]?.path).toBe("/v8/management/credentials");
+      expect(test.requests[1]?.path).toBe("/v0/management/auth-files");
+      expect(
+        test.requests.slice(1).every((request) => request.path.startsWith("/v0/management/")),
+      ).toBe(true);
+
+      test.requests.length = 0;
+      expect(yield* api.consume(config, "second.json", "credit-b")).toEqual({ outcome: "reset" });
+      expect(test.requests.map((request) => request.path)).toEqual([
+        "/v8/management/credentials",
+        "/v0/management/auth-files",
+        "/v0/management/api-call",
+        "/v0/management/reset-quota",
+      ]);
+    }),
+  );
+
+  it.effect("does not fall back to v0 when v8 fails with a non-404 status", () =>
+    Effect.gen(function* () {
+      const paths: Array<string> = [];
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          paths.push(new URL(request.url).pathname);
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ error: "management-secret rejected" }, { status: 401 }),
+          );
+        }),
+      );
+      const api = yield* makeCliproxyApi.pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeCrypto.layer),
+      );
+      const error = yield* Effect.flip(api.readAccounts(config));
+      expect(error.detail).toBe("The hub answered with HTTP 401.");
+      expect(paths).toEqual(["/v8/management/credentials"]);
+    }),
+  );
+
+  it.effect("reports HTTP 404 when both v8 and v0 credential routes return 404", () =>
+    Effect.gen(function* () {
+      const paths: Array<string> = [];
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          paths.push(new URL(request.url).pathname);
+          return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
+        }),
+      );
+      const api = yield* makeCliproxyApi.pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeCrypto.layer),
+      );
+      const error = yield* Effect.flip(api.readAccounts(config));
+      expect(error.detail).toBe("The hub answered with HTTP 404.");
+      expect(paths).toEqual(["/v8/management/credentials", "/v0/management/auth-files"]);
+    }),
+  );
+
+  it.effect("falls back to v0 on a plain-text 404 and preserves a subpath base URL", () =>
+    Effect.gen(function* () {
+      const paths: Array<string> = [];
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          const path = new URL(request.url).pathname;
+          paths.push(path);
+          if (path === "/cliproxy/v8/management/credentials") {
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response("404 page not found\n", {
+                status: 404,
+                headers: { "content-type": "text/plain" },
+              }),
+            );
+          }
+          if (path === "/cliproxy/v0/management/auth-files") {
+            return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
+          }
+          return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
+        }),
+      );
+      const api = yield* makeCliproxyApi.pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeCrypto.layer),
+      );
+      expect(
+        yield* api.readAccounts({
+          ...config,
+          url: "https://tools.test/cliproxy/management.html?tab=accounts",
+        }),
+      ).toEqual({ accounts: [], unreadProviders: [] });
+      expect(paths).toEqual([
+        "/cliproxy/v8/management/credentials",
+        "/cliproxy/v0/management/auth-files",
+      ]);
+    }),
+  );
+
+  it.effect("does not fall back to v0 when v8 times out", () =>
+    Effect.gen(function* () {
+      const paths: Array<string> = [];
+      const http = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          paths.push(new URL(request.url).pathname);
+          return yield* Effect.never;
+        }),
+      );
+      const api = yield* makeCliproxyApi.pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeCrypto.layer),
+      );
+      const read = yield* Effect.forkChild(Effect.flip(api.readAccounts(config)));
+      yield* TestClock.adjust("15 seconds");
+      const error = yield* Fiber.join(read);
+      expect(error.detail).toBe("The hub did not answer within 15 seconds.");
+      expect(paths).toEqual(["/v8/management/credentials"]);
     }),
   );
 
@@ -387,7 +534,7 @@ describe("CLIProxyAPI built-in management API", () => {
       expect((yield* api.consume(config, "first.json", "credit").pipe(Effect.result))._tag).toBe(
         "Failure",
       );
-      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
+      expect(test.requests.every((request) => request.path.endsWith("/credentials"))).toBe(true);
     }),
   );
 
@@ -406,7 +553,7 @@ describe("CLIProxyAPI built-in management API", () => {
         accounts: [],
         unreadProviders: ["antigravity", "kimi-ai"],
       });
-      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
+      expect(test.requests.every((request) => request.path.endsWith("/credentials"))).toBe(true);
     }),
   );
 });
