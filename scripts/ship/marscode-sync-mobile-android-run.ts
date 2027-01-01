@@ -166,6 +166,17 @@ export function runMobileAndroidSync(input: {
     keystoreEnv,
   });
 
+  const builtApk = NodePath.join(
+    androidDir,
+    "app",
+    "build",
+    "outputs",
+    "apk",
+    "release",
+    "app-release.apk",
+  );
+  NodeFS.rmSync(builtApk, { force: true });
+
   input.runner.runChecked("vp", ["run", "--filter", "@t3tools/mobile-nitro", "prepare:native"], {
     cwd: input.worktree,
     env: baseEnv,
@@ -186,15 +197,6 @@ export function runMobileAndroidSync(input: {
     { cwd: androidDir, env: gradleEnv, inheritStdio: true },
   );
 
-  const builtApk = NodePath.join(
-    androidDir,
-    "app",
-    "build",
-    "outputs",
-    "apk",
-    "release",
-    "app-release.apk",
-  );
   if (!NodeFS.existsSync(builtApk)) {
     throw new Error(`marscode-sync: expected signed release APK at ${builtApk}`);
   }

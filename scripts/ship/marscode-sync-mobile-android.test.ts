@@ -762,4 +762,56 @@ describe("runMobileAndroidSync Nitro APK publishing, signing checks, and secret 
     expect(matchesMobileAndroidSource("scripts/lib/third-party-licenses.ts")).toBe(true);
     expect(matchesMobileAndroidSource("apps/desktop/src/main.ts")).toBe(false);
   });
+
+  it("removes a pre-existing stale app-release.apk before running Gradle so a failed build cannot publish old output", () => {
+    const root = makeTempDir("marscode-mobile-stale-apk-");
+    const { updateFeed, config, worktree, dataRoot } = makeFixtureEnv(root);
+
+    const staleApkPath = NodePath.join(
+      worktree,
+      "apps",
+      "mobile-nitro",
+      "android",
+      "app",
+      "build",
+      "outputs",
+      "apk",
+      "release",
+      "app-release.apk",
+    );
+    NodeFS.mkdirSync(NodePath.dirname(staleApkPath), { recursive: true });
+    NodeFS.writeFileSync(staleApkPath, Buffer.from("STALE_APK_BYTES"));
+
+    let sawApkRemovedBeforeGradle = false;
+    const runner: CommandRunner = {
+      runCmd: (cmd, args) => {
+        if (cmd === "node" && args[0] === "scripts/native-fingerprint.ts") {
+          return { status: 0, stdout: `${SAMPLE_FP_A}\n`, stderr: "" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      runChecked: (cmd) => {
+        if (cmd.endsWith("gradlew")) {
+          sawApkRemovedBeforeGradle = !NodeFS.existsSync(staleApkPath);
+        }
+        return "";
+      },
+    };
+
+    expect(() =>
+      runMobileAndroidSync({
+        updateFeed,
+        config,
+        worktree,
+        dataRoot,
+        headSha: "dddddddddddddddddddddddddddddddddddddddd",
+        force: false,
+        env: { PATH: "/usr/bin" },
+        log: () => undefined,
+        date: "20261211",
+        runner,
+      }),
+    ).toThrow(/expected signed release APK/);
+    expect(sawApkRemovedBeforeGradle).toBe(true);
+  });
 });

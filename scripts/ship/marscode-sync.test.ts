@@ -9,8 +9,10 @@ import { parseCliArgs } from "./marscode-sync-cli.ts";
 import { buildDesktopArtifactEnv, parseGlibcVersionFromLdd } from "./marscode-sync-desktop-env.ts";
 import {
   acquireSyncLock,
+  ensureWarmWorktree,
   fsyncDirSync,
   fsyncFileSync,
+  runChecked,
   runCmd,
   validateAndSwapAppImage,
   writeFileAtomic,
@@ -553,5 +555,66 @@ describe("desktop build env & atomic AppImage swap", () => {
         closeSync: () => undefined,
       }),
     ).toThrow("EIO");
+  });
+
+  it("preserves warm Android/Nitro build caches in ensureWarmWorktree while cleaning stale JS dist outputs", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "marscode-sync-warm-wt-"));
+    cleanups.push(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const primary = NodePath.join(dir, "primary");
+    const syncWorktree = NodePath.join(dir, "sync-worktree");
+    NodeFS.mkdirSync(primary, { recursive: true });
+
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+    runChecked("git", ["init", "-q", "-b", "main"], { cwd: primary, env: gitEnv });
+    NodeFS.writeFileSync(NodePath.join(primary, "README.md"), "v1\n");
+    runChecked("git", ["add", "README.md"], { cwd: primary, env: gitEnv });
+    runChecked("git", ["commit", "-q", "-m", "v1"], { cwd: primary, env: gitEnv });
+    const sha1 = runChecked("git", ["rev-parse", "HEAD"], { cwd: primary, env: gitEnv }).trim();
+
+    ensureWarmWorktree(primary, syncWorktree, sha1);
+
+    const preservedFiles = [
+      "node_modules/pkg/index.js",
+      ".vite-plus/cache.json",
+      "native/resource-monitor/target/release/bin",
+      "apps/mobile-nitro/.nitro/android/cxx/RelWithDebInfo/arm64-v8a/libhermes.a",
+      "apps/mobile-nitro/Modules/T3Markdown/nitrogen/generated/android/T3Markdown.cmake",
+      "apps/mobile-nitro/Modules/T3Markdown/vendor/enrm/.tarball",
+      "apps/mobile-nitro/android/.gradle/checksums.lock",
+      "apps/mobile-nitro/android/.kotlin/sessions.lock",
+      "apps/mobile-nitro/android/build/tmp.txt",
+      "apps/mobile-nitro/android/app/build/intermediates/dex.bin",
+    ];
+    const cleanedFiles = [
+      "apps/server/dist/index.js",
+      "apps/web/dist/app.js",
+      "apps/mobile-nitro/src/features/browser/previewStream.generated.ts",
+    ];
+    for (const rel of [...preservedFiles, ...cleanedFiles]) {
+      const full = NodePath.join(syncWorktree, rel);
+      NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+      NodeFS.writeFileSync(full, "cached");
+    }
+
+    NodeFS.writeFileSync(NodePath.join(primary, "README.md"), "v2\n");
+    runChecked("git", ["add", "README.md"], { cwd: primary, env: gitEnv });
+    runChecked("git", ["commit", "-q", "-m", "v2"], { cwd: primary, env: gitEnv });
+    const sha2 = runChecked("git", ["rev-parse", "HEAD"], { cwd: primary, env: gitEnv }).trim();
+
+    ensureWarmWorktree(primary, syncWorktree, sha2);
+
+    expect(NodeFS.readFileSync(NodePath.join(syncWorktree, "README.md"), "utf8")).toBe("v2\n");
+    for (const rel of preservedFiles) {
+      expect(NodeFS.existsSync(NodePath.join(syncWorktree, rel)), rel).toBe(true);
+    }
+    for (const rel of cleanedFiles) {
+      expect(NodeFS.existsSync(NodePath.join(syncWorktree, rel)), rel).toBe(false);
+    }
   });
 });

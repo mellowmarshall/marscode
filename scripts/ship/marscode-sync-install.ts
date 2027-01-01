@@ -220,6 +220,19 @@ export function saveSyncState(statePath: string, state: SyncState): void {
   writeFileAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`, 0o644);
 }
 
+const WARM_WORKTREE_CLEAN_EXCLUDES: ReadonlyArray<string> = [
+  "node_modules",
+  ".vite-plus",
+  "native/resource-monitor/target",
+  "apps/mobile-nitro/.nitro",
+  "apps/mobile-nitro/Modules/*/nitrogen",
+  "apps/mobile-nitro/Modules/T3Markdown/vendor",
+  "apps/mobile-nitro/android/.gradle",
+  "apps/mobile-nitro/android/.kotlin",
+  "apps/mobile-nitro/android/build",
+  "apps/mobile-nitro/android/app/build",
+];
+
 export function ensureWarmWorktree(primary: string, syncWorktree: string, headSha: string): void {
   const gitMarker = NodePath.join(syncWorktree, ".git");
   let valid = false;
@@ -253,12 +266,7 @@ export function ensureWarmWorktree(primary: string, syncWorktree: string, headSh
       "clean",
       "-fdx",
       "-q",
-      "-e",
-      "node_modules",
-      "-e",
-      ".vite-plus",
-      "-e",
-      "native/resource-monitor/target",
+      ...WARM_WORKTREE_CLEAN_EXCLUDES.flatMap((pattern) => ["-e", pattern]),
     ],
     { cwd: syncWorktree },
   );

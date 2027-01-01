@@ -14,7 +14,7 @@ import { parseSafeStepCommand, runLocalStep } from "./stepRunner.ts";
 import type { JobRecord, ProcessRunner, ShipQueueDeps } from "./types.ts";
 
 const FETCH_ATTEMPTS = 3;
-const DEFAULT_POST_MERGE_TIMEOUT_MS = 15 * 60_000;
+const DEFAULT_POST_MERGE_TIMEOUT_MS = 25 * 60_000;
 const SYNC_EXIT_RE = /^SYNC_EXIT=(-?\d+)\s*$/m;
 const SYNC_STEP_NAME = "ship_post_merge";
 
