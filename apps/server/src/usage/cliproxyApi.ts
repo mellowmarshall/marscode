@@ -98,7 +98,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
 
-  const managementRaw = Effect.fn("CliproxyApi.managementRaw")(function* (
+  const managementRaw = Effect.fnUntraced(function* (
     hub: CliproxyHub,
     path: string,
     body?: unknown,

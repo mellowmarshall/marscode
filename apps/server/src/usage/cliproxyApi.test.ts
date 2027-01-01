@@ -466,6 +466,66 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
+  it.effect("falls back to v0 on a plain-text 404 and preserves a subpath base URL", () =>
+    Effect.gen(function* () {
+      const paths: Array<string> = [];
+      const http = HttpClient.make((request) =>
+        Effect.sync(() => {
+          const path = new URL(request.url).pathname;
+          paths.push(path);
+          if (path === "/cliproxy/v8/management/credentials") {
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response("404 page not found\n", {
+                status: 404,
+                headers: { "content-type": "text/plain" },
+              }),
+            );
+          }
+          if (path === "/cliproxy/v0/management/auth-files") {
+            return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
+          }
+          return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
+        }),
+      );
+      const api = yield* makeCliproxyApi.pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeCrypto.layer),
+      );
+      expect(
+        yield* api.readAccounts({
+          ...config,
+          url: "https://tools.test/cliproxy/management.html?tab=accounts",
+        }),
+      ).toEqual({ accounts: [], unreadProviders: [] });
+      expect(paths).toEqual([
+        "/cliproxy/v8/management/credentials",
+        "/cliproxy/v0/management/auth-files",
+      ]);
+    }),
+  );
+
+  it.effect("does not fall back to v0 when v8 times out", () =>
+    Effect.gen(function* () {
+      const paths: Array<string> = [];
+      const http = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          paths.push(new URL(request.url).pathname);
+          return yield* Effect.never;
+        }),
+      );
+      const api = yield* makeCliproxyApi.pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provide(NodeCrypto.layer),
+      );
+      const read = yield* Effect.forkChild(Effect.flip(api.readAccounts(config)));
+      yield* TestClock.adjust("15 seconds");
+      const error = yield* Fiber.join(read);
+      expect(error.detail).toBe("The hub did not answer within 15 seconds.");
+      expect(paths).toEqual(["/v8/management/credentials"]);
+    }),
+  );
+
   it.effect("skips disabled accounts and rejects redemption on them", () =>
     Effect.gen(function* () {
       const test = fixture({ accounts: [{ ...accounts[0]!, disabled: true }] });
