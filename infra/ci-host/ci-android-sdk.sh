@@ -66,7 +66,7 @@ with zipfile.ZipFile(archive) as zf:
             continue
         out = zf.extract(info, dest)
         if not info.is_dir() and (mode & 0o777):
-            os.chmod(out, mode & 0o777)
+            os.chmod(out, mode & 0o755)
 PY
 }
 
@@ -92,7 +92,7 @@ if ! { marked "$cmdline_latest" "$sum" && [ -x "$sdkmanager" ]; }; then
   [ -x "$d/unpacked/cmdline-tools/bin/sdkmanager" ] || die "unpacked archive lacks cmdline-tools/bin/sdkmanager; nothing installed"
   echo "$sum" > "$d/unpacked/cmdline-tools/$ci_mark"
   rm -rf "$cmdline_latest.prev"
-  if [ -e "$cmdline_latest" ]; then
+  if [ -e "$cmdline_latest" ] || [ -L "$cmdline_latest" ]; then
     mv "$cmdline_latest" "$cmdline_latest.prev"
   fi
   mv "$d/unpacked/cmdline-tools" "$cmdline_latest"

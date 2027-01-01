@@ -1,6 +1,7 @@
 import { requestGuardGrant, useGuardGrant } from "@t3tools/guard-protocol/client";
 
 import type { CiHostEntry, CiHostsManifest } from "./ciHosts.ts";
+import { isToolOutOfScope } from "./ciToolVersion.ts";
 import { HOST_PREFIX_POLICY_REPO } from "./hostPrefixPolicy.ts";
 import {
   buildRootGrantRequest,
@@ -52,7 +53,9 @@ export function buildHostRootGrantPlan(input: {
   const home = input.probe.__home?.trim() ?? "";
   const grantableTools: string[] = [];
   for (const tool of input.rootTools) {
-    const cmd = rootCommandOf(input.manifest.toolchain[tool], hostOs);
+    const spec = input.manifest.toolchain[tool];
+    if (spec && isToolOutOfScope(spec, hostOs, input.probe.__arch)) continue;
+    const cmd = rootCommandOf(spec, hostOs);
     if (!cmd) continue;
     if (cmd.includes("~/") && !home) return null;
     grantableTools.push(tool);
@@ -218,7 +221,9 @@ export async function runHostRootProvision(input: {
     for (const toolName of input.lackingNames) {
       if (input.onlyNames && !input.onlyNames.has(toolName)) continue;
       if (input.allowedRootSet && !input.allowedRootSet.has(toolName)) continue;
-      const rcmd = rootCommandOf(input.manifest.toolchain[toolName], input.probe.__os);
+      const spec = input.manifest.toolchain[toolName];
+      if (spec && isToolOutOfScope(spec, input.probe.__os, input.probe.__arch)) continue;
+      const rcmd = rootCommandOf(spec, input.probe.__os);
       if (rcmd) {
         rootCmds.push(expandRootCommand(rcmd, input.probe.__home));
         rootToolsAttempted.push(toolName);

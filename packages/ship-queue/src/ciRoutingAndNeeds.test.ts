@@ -1233,15 +1233,18 @@ describe("host probe, availability, and MarsCode payload sync", () => {
     expect(armOnly.reason).toContain("ci_host_wrong_arch");
     expect(armOnly.reason).toContain("host=arm-box arch=aarch64");
 
-    // Conflicting explicit arm64 + x86_64-only tool fails closed with ci_host_wrong_arch.
+    // Conflicting explicit arm64 + x86_64-only tool fails closed immediately with ci_host_wrong_arch,
+    // even when a host is under maintenance without a cached probe.
     const conflict = qualifyCiHosts({
       queueRoot,
       manifest,
-      probesByHost,
+      probesByHost: { "arm-box": null, "x86-box": null },
       requiredArch: ["arm64"],
       requiredTools: ["android-sdk"],
+      maintenanceHosts: new Set(["x86-box"]),
     });
     expect(conflict.qualified).toEqual([]);
+    expect(conflict.allOff).toBe(false);
     expect(conflict.reason).toContain("ci_host_wrong_arch");
   });
 });

@@ -1662,7 +1662,8 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
     expect(report.hosts.map((h) => h.host)).toEqual(["ci-x86-2"]);
     expect(report.hosts[0]?.autoProvisionableTools).toEqual(["android-sdk"]);
 
-    // Synthetic fleet-toolchain drift also skips arm64 for x86_64-only android-sdk.
+    // Synthetic fleet-toolchain drift also skips arm64 for x86_64-only android-sdk,
+    // including day-0 rollout when ALL x86_64 hosts lack android-sdk while arm64 is healthy.
     const synthReport = evaluateToolDrift({
       queueRoot,
       manifest,
@@ -1671,6 +1672,21 @@ describe("eligible-host tool drift detection and single-host stranding", () => {
       at: "2027-01-01T12:00:00.000Z",
     });
     expect(synthReport.hosts.map((h) => h.host)).toEqual(["ci-x86-2"]);
+
+    const dayZeroReport = evaluateToolDrift({
+      queueRoot,
+      manifest,
+      probesByHost: {
+        "ci-x86-1": { __os: "linux", __arch: "x86_64", git: "2.45.0", "android-sdk": "missing" },
+        "ci-x86-2": { __os: "linux", __arch: "x86_64", git: "2.45.0", "android-sdk": "missing" },
+        "ci-arm-1": { __os: "linux", __arch: "aarch64", git: "2.45.0", "android-sdk": "missing" },
+      },
+      repos: [],
+      at: "2027-01-01T12:00:00.000Z",
+    });
+    expect(dayZeroReport.hasDrift).toBe(true);
+    expect(dayZeroReport.hosts.map((h) => h.host)).toEqual(["ci-x86-1", "ci-x86-2"]);
+    expect(dayZeroReport.repos[0]?.strandedOnSingleHost).toBe(false);
 
     // Provisioning arm64 never attempts to install android-sdk.
     const armCmds: string[] = [];

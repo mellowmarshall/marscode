@@ -203,6 +203,9 @@ export function manifestCiPlacer(options: {
           catalogToolchain,
         );
         if (fallbackArches !== null) {
+          if (fallbackArches.size === 0) {
+            return { kind: "fail", reason: "ci_host_wrong_arch conflicting arch constraints" };
+          }
           // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone CLI has no Effect runtime.
           const localArch = normalizeArch(options.localArch ?? NodeOS.arch());
           if (!localArch || !fallbackArches.has(localArch)) {
@@ -288,7 +291,10 @@ export function manifestCiPlacer(options: {
           probesByHost[host.name] = cached;
           if (maint) {
             const arch = normalizeArch(cached?.__arch ?? "");
-            if (allowedArches === null || !arch || allowedArches.has(arch)) {
+            if (
+              allowedArches === null ||
+              (allowedArches.size > 0 && (!arch || allowedArches.has(arch)))
+            ) {
               maintHosts.push(host.name);
             }
           }
@@ -332,7 +338,10 @@ export function manifestCiPlacer(options: {
       probesByHost[peerHost.name] = probe;
       if (peerOverlay.maintenanceHosts.has(peerHost.name)) {
         const arch = normalizeArch(probe?.__arch ?? "");
-        if (allowedArches === null || !arch || allowedArches.has(arch)) {
+        if (
+          allowedArches === null ||
+          (allowedArches.size > 0 && (!arch || allowedArches.has(arch)))
+        ) {
           maintHosts.push(peerHost.name);
         }
       }

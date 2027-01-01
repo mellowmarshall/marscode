@@ -33,6 +33,7 @@ import {
   buildWslRootLines,
   formatNeedsRootMarks,
   mergeRootCommands,
+  planToolProvides,
   SELF_SUDO_TOKEN,
   validateRootCommand,
   wrapWslInteropScript,
@@ -726,21 +727,33 @@ exit 0
         "all",
       ),
     ).toEqual([]);
-    expect(
-      computeHostLacks(
-        manifest,
-        { __os: "linux", __arch: "aarch64", "android-sdk": "missing" },
-        "base",
-        ["android-sdk"],
-      ),
-    ).toEqual(["android-sdk@>=35.0.0 (not on linux/aarch64)"]);
+    const armLacks = computeHostLacks(
+      manifest,
+      { __os: "linux", __arch: "aarch64", "android-sdk": "missing" },
+      "base",
+      ["android-sdk"],
+    );
+    expect(armLacks).toEqual(["android-sdk@>=35.0.0 (not on linux/aarch64)"]);
+    expect(planToolProvides(manifest.toolchain, "linux", armLacks)).toEqual([
+      { kind: "none", tool: "android-sdk", reason: "it is not for linux/aarch64" },
+    ]);
 
-    // ANDROID_HOME prefers managed ship-queue-ci/android-sdk, then falls back to ~/Android/Sdk.
+    // ANDROID_HOME prefers managed ship-queue-ci/android-sdk, then falls back to ~/Android/Sdk,
+    // ignores non-directory files, and clears ambient ANDROID_HOME when neither exists.
     const fakeHome = mkTempDir("sq-android-home-");
+    expect(
+      buildToolchainEnv(
+        { PATH: "/usr/bin", ANDROID_HOME: "/opt/custom-ambient-sdk" },
+        { homeDir: fakeHome },
+      ).ANDROID_HOME,
+    ).toBeUndefined();
+    const userSdk = NodePath.join(fakeHome, "Android", "Sdk");
+    NodeFS.mkdirSync(NodePath.dirname(userSdk), { recursive: true });
+    NodeFS.writeFileSync(userSdk, "not-a-dir", "utf8");
     expect(
       buildToolchainEnv({ PATH: "/usr/bin" }, { homeDir: fakeHome }).ANDROID_HOME,
     ).toBeUndefined();
-    const userSdk = NodePath.join(fakeHome, "Android", "Sdk");
+    NodeFS.rmSync(userSdk);
     NodeFS.mkdirSync(userSdk, { recursive: true });
     expect(buildToolchainEnv({ PATH: "/usr/bin" }, { homeDir: fakeHome }).ANDROID_HOME).toBe(
       userSdk,
@@ -752,7 +765,7 @@ exit 0
     );
     const setup = buildToolchainShellSetup();
     expect(setup).toContain(".local/share/ship-queue-ci/android-sdk");
-    expect(setup).toContain('export ANDROID_HOME="$HOME/Android/Sdk"');
+    expect(setup).toContain('export ANDROID_HOME="$HOME/Android/Sdk"; else unset ANDROID_HOME; fi');
     expect(setup).not.toContain("'");
   });
 });

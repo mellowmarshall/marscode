@@ -83,6 +83,38 @@ export function isToolOutOfScope(
   return false;
 }
 
+/** True when any required tool spec is out of scope for `(hostOs, hostArch)`. */
+export function hasOutOfScopeTool(
+  toolchain: Readonly<Record<string, CiToolEntry>>,
+  requiredTools: ReadonlyArray<string>,
+  hostOs: string | undefined,
+  hostArch?: string | undefined,
+): boolean {
+  if (!hostOs && !hostArch) return false;
+  for (const spec of requiredTools) {
+    const parsed = parseToolSpec(spec, toolchain);
+    if (!parsed.ok) continue;
+    const tool = toolchain[parsed.name];
+    if (tool && isToolOutOfScope(tool, hostOs, hostArch)) return true;
+  }
+  return false;
+}
+
+/** Filters `toolSpecs` down to specs applicable to `(hostOs, hostArch)`. */
+export function filterInScopeToolSpecs(
+  toolchain: Readonly<Record<string, CiToolEntry>>,
+  toolSpecs: ReadonlyArray<string>,
+  hostOs: string | undefined,
+  hostArch?: string | undefined,
+): ReadonlyArray<string> {
+  return toolSpecs.filter((spec) => {
+    const parsed = parseToolSpec(spec, toolchain);
+    if (!parsed.ok) return true;
+    const tool = toolchain[parsed.name];
+    return !tool || !isToolOutOfScope(tool, hostOs, hostArch);
+  });
+}
+
 /**
  * Intersects explicit `requiredArch` with per-tool `arch` constraints from `requiredTools`.
  * Returns `null` when unconstrained; an empty set means conflicting constraints (no host fits).

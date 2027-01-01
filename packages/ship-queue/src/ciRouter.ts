@@ -260,6 +260,16 @@ export function qualifyCiHosts(input: {
     input.requiredTools,
     input.manifest.toolchain,
   );
+  if (allowedArches !== null && allowedArches.size === 0) {
+    return {
+      qualified: [],
+      localOk: false,
+      offCandidates: [],
+      allOff: false,
+      reason: "ci_host_wrong_arch conflicting arch constraints",
+      lacksByHost: {},
+    };
+  }
   const checkArch = (hostName: string, probe: Readonly<Record<string, string>>): boolean => {
     if (allowedArches === null) return true;
     const arch = normalizeArch(probe.__arch ?? "");
