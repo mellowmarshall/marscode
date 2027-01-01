@@ -11,6 +11,7 @@ import * as NodeEvents from "node:events";
 import { vi } from "vite-plus/test";
 
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
+import { holdGuestBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(DesktopBrowserEvent));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -1332,4 +1333,55 @@ describe("DesktopBrowserHost", () => {
         expect(debuggee.methods).not.toContain("Page.handleJavaScriptDialog");
       }).pipe(Effect.scoped),
   );
+
+  it.effect("refuses non-loopback video encoder URLs and emits videoStreamFailed", () =>
+    Effect.gen(function* () {
+      const host = yield* DesktopBrowserHost.make;
+      const debuggee = makeDebuggee();
+      host.attach(key, debuggee.tab);
+      const failures: Array<{ streamId: string; reason: string }> = [];
+      yield* host.events.pipe(
+        Stream.map((line) => decodeEvent(new TextDecoder().decode(line))),
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            if (event.type === "videoStreamFailed") {
+              failures.push({ streamId: event.streamId, reason: event.reason });
+            }
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+
+      yield* host.handleCommandLine(
+        encodeJson({
+          type: "startVideoStream",
+          ...key,
+          streamId: "stream-bad",
+          encoderUrl: "https://evil.example/encoder.html",
+        }),
+      );
+      yield* settle;
+      expect(failures).toHaveLength(1);
+      expect(failures[0]!.streamId).toBe("stream-bad");
+      expect(failures[0]!.reason).toMatch(/non-loopback/i);
+    }).pipe(Effect.scoped),
+  );
+
+  it("ref-counts guest background throttling holds across frame capture and video streams", () => {
+    const calls: boolean[] = [];
+    const fakeWc = {
+      setBackgroundThrottling: (enabled: boolean) => calls.push(enabled),
+    } as unknown as Electron.WebContents;
+
+    holdGuestBackgroundThrottlingOff(fakeWc, "frame-capture", true);
+    holdGuestBackgroundThrottlingOff(fakeWc, "video-stream:s1", true);
+    expect(calls).toEqual([false]);
+
+    holdGuestBackgroundThrottlingOff(fakeWc, "video-stream:s1", false);
+    expect(calls).toEqual([false]);
+
+    holdGuestBackgroundThrottlingOff(fakeWc, "frame-capture", false);
+    expect(calls).toEqual([false, true]);
+  });
 });

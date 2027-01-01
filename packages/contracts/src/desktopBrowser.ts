@@ -27,6 +27,13 @@ export const DesktopBrowserEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("shown"), ...TabKey, shown: Schema.Boolean }),
   /** The desktop app's own recorder, which can film a tab that is not on screen, started or stopped. */
   Schema.Struct({ type: Schema.Literal("recording"), ...TabKey, recording: Schema.Boolean }),
+  /** Native hardware video capture for a streamed viewer failed or ended unexpectedly. */
+  Schema.Struct({
+    type: Schema.Literal("videoStreamFailed"),
+    ...TabKey,
+    streamId: TrimmedNonEmptyString,
+    reason: Schema.String,
+  }),
 ]);
 export type DesktopBrowserEvent = typeof DesktopBrowserEvent.Type;
 
@@ -51,6 +58,19 @@ export const DesktopBrowserCommand = Schema.Union([
     type: Schema.Literal("turn"),
     threadId: TrimmedNonEmptyString,
     active: Schema.Boolean,
+  }),
+  /** Starts native GPU video capture for a remote preview viewer into a local loopback encoder URL. */
+  Schema.Struct({
+    type: Schema.Literal("startVideoStream"),
+    ...TabKey,
+    streamId: TrimmedNonEmptyString,
+    encoderUrl: TrimmedNonEmptyString,
+  }),
+  /** Stops a previously started native GPU video capture session. */
+  Schema.Struct({
+    type: Schema.Literal("stopVideoStream"),
+    ...TabKey,
+    streamId: TrimmedNonEmptyString,
   }),
 ]);
 export type DesktopBrowserCommand = typeof DesktopBrowserCommand.Type;

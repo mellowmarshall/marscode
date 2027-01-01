@@ -41,7 +41,6 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
-import * as NodeNet from "node:net";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -49,6 +48,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
+import { isLanAddress, racePeerUrlsPreferringLan } from "./peerLinkUrls.ts";
 
 const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.metadata)
@@ -201,14 +201,6 @@ const sendsInClear = (url: string | URL) => {
   const { protocol, hostname } = url instanceof URL ? url : new URL(url);
   return protocol === "http:" && !isLocalLoopbackHost(hostname) && !isTailnetHost(hostname);
 };
-
-/**
- * An RFC 1918 address, as a home or office LAN hands out. Not the shared
- * 100.64.0.0/10 space carrier-grade NAT uses, nor link-local or test ranges:
- * plain http to those can cross networks the user doesn't control.
- */
-const isLanAddress = (host: string) =>
-  NodeNet.isIPv4(host) && /^(?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\./.test(host);
 
 /**
  * The base URL a peer is reached at, normalised to its origin. The pairing
@@ -951,29 +943,21 @@ const make = Effect.gen(function* () {
       });
     }
     // The token goes only to an address that still answers as this peer,
-    // so one that now answers as another machine never receives it. The
-    // addresses race, so a silent one never delays one that answers.
-    const raceAnswers = Effect.raceAll(
-      link.urls.map((url) =>
-        answersAs(
-          url,
-          environmentId,
-          probeTimeoutMs !== undefined ? LIST_PROBE_RETRY_DELAY : undefined,
-        ).pipe(
-          Effect.flatMap(Effect.fromOption),
-          Effect.map((peer) => ({ url, peer })),
-        ),
-      ),
-    );
+    // so one that now answers as another machine never receives it. Direct LAN
+    // addresses get priority over tailnet/relay fallbacks when both exist.
     const answered =
       link.urls.length === 0
         ? Option.none()
-        : yield* probeTimeoutMs !== undefined
-            ? raceAnswers.pipe(
-                Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
-                Effect.orElseSucceed(Option.none),
-              )
-            : raceAnswers.pipe(Effect.option);
+        : yield* racePeerUrlsPreferringLan({
+            urls: link.urls,
+            ...(probeTimeoutMs !== undefined ? { timeout: Duration.millis(probeTimeoutMs) } : {}),
+            probe: (url) =>
+              answersAs(
+                url,
+                environmentId,
+                probeTimeoutMs !== undefined ? LIST_PROBE_RETRY_DELAY : undefined,
+              ),
+          }).pipe(Effect.map(Option.map(({ url, value }) => ({ url, peer: value }))));
     if (Option.isNone(answered)) {
       return yield* LinkedPeerSilent.at(link);
     }

@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE } from "@t3tools/contracts/preview";
+import {
+  encodePreviewVideoFrame,
+  PREVIEW_VIDEO_CODEC_ID_H264,
+} from "@t3tools/shared/previewVideoWire";
 
 import { createPreviewStreamClient, type PreviewStreamControl } from "./serverBrowserStream.ts";
+import { createPreviewVideoPainter } from "./previewVideoPainter.ts";
 
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;
@@ -378,5 +383,157 @@ describe("preview stream downloads", () => {
       sizeBytes: 3,
       url: "http://preview.test/api/preview-stream/download?threadId=thread&tabId=tab&id=d1&wsTicket=ticket",
     });
+  });
+
+  it("advertises WebCodecs codecs, routes T3V1 packets to onVideoFrame, requests keyframes, and falls back cleanly to JPEG", () => {
+    vi.useFakeTimers();
+    try {
+      const onFrame = vi.fn();
+      const onVideoConfig = vi.fn();
+      const onVideoFrame = vi.fn();
+      const client = createPreviewStreamClient(
+        { ...target, codecs: ["h264", "vp8"] },
+        {
+          onFrame,
+          onVideoConfig,
+          onVideoFrame,
+          onViewport: vi.fn(),
+          onConnectedChange: vi.fn(),
+          onUnauthorized: vi.fn(),
+        },
+      );
+      const firstSocket = FakeSocket.current;
+      expect(new URL(firstSocket.url).searchParams.get("codecs")).toBe("h264,vp8");
+
+      firstSocket.message(
+        JSON.stringify({
+          type: "videoConfig",
+          codec: "avc1.42E028",
+          width: 1280,
+          height: 800,
+          generation: 1,
+        }),
+      );
+      expect(onVideoConfig).toHaveBeenCalledWith({
+        codec: "avc1.42E028",
+        width: 1280,
+        height: 800,
+        generation: 1,
+      });
+
+      const videoBytes = encodePreviewVideoFrame({
+        key: true,
+        codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+        generation: 1,
+        timestampUs: 33_333,
+        payload: new Uint8Array([0, 0, 0, 1, 0x65]),
+      });
+      firstSocket.message(
+        videoBytes.buffer.slice(
+          videoBytes.byteOffset,
+          videoBytes.byteOffset + videoBytes.byteLength,
+        ),
+      );
+      expect(onVideoFrame).toHaveBeenCalledTimes(1);
+      expect(onFrame).not.toHaveBeenCalled();
+      expect(firstSocket.sent).toEqual(['{"type":"ack"}']);
+
+      // Unpausing requests an immediate keyframe.
+      client.setPaused(true);
+      client.setPaused(false);
+      expect(firstSocket.sent).toContain('{"type":"requestKeyframe"}');
+
+      // Falling back notifies the server and drops codecs= on reconnect.
+      client.fallbackToJpeg();
+      expect(firstSocket.sent).toContain('{"type":"videoFallback"}');
+      firstSocket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
+      vi.advanceTimersByTime(500);
+      expect(new URL(FakeSocket.current.url).searchParams.get("codecs")).toBeNull();
+      client.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-triggers onFallback when configure() is called on a painter that already fell back", () => {
+    const onFallback = vi.fn();
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => null,
+    } as unknown as HTMLCanvasElement;
+    const painter = createPreviewVideoPainter(fakeCanvas, { onFallback });
+    painter.configure({ codec: "avc1.42E028", width: 640, height: 360, generation: 1 });
+    painter.configure({ codec: "avc1.42E028", width: 640, height: 360, generation: 2 });
+    expect(onFallback).toHaveBeenCalledTimes(2);
+    painter.stop();
+  });
+
+  it("drops broken GOP prefix and requests a keyframe if packets overflow while configuring VideoDecoder", async () => {
+    const decoded: Array<{ type: string; timestamp: number }> = [];
+    const onRequestKeyframe = vi.fn();
+    let resolveSupport!: (value: { supported: boolean }) => void;
+    class FakeEncodedVideoChunk {
+      readonly type: string;
+      readonly timestamp: number;
+      constructor(init: { type: string; timestamp: number }) {
+        this.type = init.type;
+        this.timestamp = init.timestamp;
+      }
+    }
+    class FakeVideoDecoder {
+      static isConfigSupported = () =>
+        new Promise<{ supported: boolean }>((resolve) => {
+          resolveSupport = resolve;
+        });
+      state = "unconfigured";
+      decodeQueueSize = 0;
+      configure() {
+        this.state = "configured";
+      }
+      decode(chunk: FakeEncodedVideoChunk) {
+        decoded.push({ type: chunk.type, timestamp: chunk.timestamp });
+      }
+      close() {
+        this.state = "closed";
+      }
+    }
+    vi.stubGlobal("VideoDecoder", FakeVideoDecoder);
+    vi.stubGlobal("EncodedVideoChunk", FakeEncodedVideoChunk);
+
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage: vi.fn() }),
+    } as unknown as HTMLCanvasElement;
+    const painter = createPreviewVideoPainter(fakeCanvas, { onRequestKeyframe });
+    painter.configure({ codec: "avc1.42E028", width: 640, height: 360, generation: 1 });
+
+    // Send 1 keyframe + 8 deltas (> MAX_PENDING_CONFIG_PACKETS=8) before isConfigSupported resolves.
+    painter.paint({
+      key: true,
+      codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+      generation: 1,
+      timestampUs: 1000,
+      payload: new Uint8Array([1]),
+    });
+    for (let i = 1; i <= 8; i += 1) {
+      painter.paint({
+        key: false,
+        codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+        generation: 1,
+        timestampUs: 1000 + i * 33_333,
+        payload: new Uint8Array([2]),
+      });
+    }
+
+    resolveSupport({ supported: true });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Overflowed GOP prefix must NOT be decoded; painter requests a fresh keyframe instead.
+    expect(decoded).toEqual([]);
+    expect(onRequestKeyframe).toHaveBeenCalledTimes(1);
+    painter.stop();
   });
 });

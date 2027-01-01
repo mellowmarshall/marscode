@@ -1,5 +1,6 @@
 import {
   isLocalLoopbackHost,
+  isMachineLocalUrlHost,
   isPrivateNetworkHost,
   isSharedAddressSpaceHost,
   isTailnetHost,
@@ -362,8 +363,8 @@ export function mergeLearnedRoutes(input: {
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") continue;
     if (url.protocol === "http:" && !input.allowInsecure) continue;
-    // A loopback address names whichever device opens it, never the server.
-    if (isLocalLoopbackHost(url.hostname)) continue;
+    // A machine-local address names whichever device opens it, never the server.
+    if (isMachineLocalUrlHost(url.hostname)) continue;
     reported.set(url.origin, url);
     if (endpoint.kind === "tailnet") tailscaleOrigins.add(url.origin);
   }

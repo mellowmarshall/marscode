@@ -14,6 +14,11 @@ import {
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   PreviewStreamHostSetup,
 } from "@t3tools/contracts/preview";
+import {
+  encodePreviewVideoFrame,
+  isPreviewVideoFrame,
+  PREVIEW_VIDEO_CODEC_ID_H264,
+} from "@t3tools/shared/previewVideoWire";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -692,4 +697,146 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     expect(yield* Queue.take(frameCaps)).toEqual([1600, 4320]);
     expect(attachments).toHaveLength(1);
   }),
+);
+
+it.effect(
+  "negotiates video codecs, streams T3V1 packets, handles keyframe/fallback, and transitions cleanly to JPEG",
+  () =>
+    Effect.gen(function* () {
+      const attachments: Parameters<ServerBrowser.ServerBrowser["Service"]["attachViewer"]>[0][] =
+        [];
+      const keyframeRequests = yield* Queue.unbounded<void>();
+      const videoDisables = yield* Queue.unbounded<void>();
+      const receivedMarks = yield* Queue.unbounded<string>();
+      const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
+      const browser = ServerBrowser.ServerBrowser.of({
+        clearProfile: () => Effect.void,
+        profileReporter: Effect.succeed(() => Effect.void),
+        openDownload: () => Effect.succeedNone,
+        answerFileChooser: () => Effect.succeed(false),
+        attachViewer: (input) =>
+          Effect.sync(() => {
+            attachments.push(input);
+            return {
+              output,
+              setPaused: () => Effect.void,
+              setFrameCap: () => Effect.void,
+              requestKeyframe: () => Queue.offer(keyframeRequests, undefined).pipe(Effect.asVoid),
+              disableVideo: () => Queue.offer(videoDisables, undefined).pipe(Effect.asVoid),
+              setVideoBitrate: () => Effect.void,
+              input: () => Effect.void,
+            };
+          }),
+      });
+      const services = yield* Layer.build(
+        HttpRouter.serve(
+          routeLayer.pipe(
+            Layer.provide(Layer.succeed(ServerBrowser.ServerBrowser, browser)),
+            Layer.provide(platformLayer),
+          ),
+          { disableListenLog: true },
+        ).pipe(
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provideMerge(makeRealAuthLayer()),
+        ),
+      );
+      const server = Context.get(services, HttpServer.HttpServer);
+      const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+      const { ticket } = yield* issueMediaTicket(auth, [AuthOrchestrationReadScope]);
+      const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+      const configs: Array<Record<string, unknown>> = [];
+      const videoPackets: Array<Uint8Array> = [];
+      const jpegFrames: Array<Uint8Array> = [];
+      let onVideoPacket = Promise.withResolvers<void>();
+      let onJpegFrame = Promise.withResolvers<void>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(
+          () =>
+            new WebSocket(
+              `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&codecs=vp8,h264&wsTicket=${ticket}`,
+            ),
+        ),
+        (socket) => Effect.sync(() => socket.close()),
+      );
+      socket.binaryType = "arraybuffer";
+      const opened = Promise.withResolvers<void>();
+      socket.addEventListener("open", () => opened.resolve(), { once: true });
+      socket.addEventListener("message", (event) => {
+        if (typeof event.data === "string") {
+          const parsed = JSON.parse(event.data) as Record<string, unknown>;
+          if (parsed.type === "videoConfig") configs.push(parsed);
+          return;
+        }
+        const bytes = new Uint8Array(event.data as ArrayBuffer);
+        socket.send(JSON.stringify({ type: "ack" }));
+        if (bytes.byteLength === 0) return;
+        if (isPreviewVideoFrame(bytes)) {
+          videoPackets.push(bytes);
+          onVideoPacket.resolve();
+        } else {
+          jpegFrames.push(bytes);
+          onJpegFrame.resolve();
+        }
+      });
+
+      yield* Effect.promise(() => opened.promise);
+      expect(attachments[0]?.codecs).toEqual(["h264", "vp8"]);
+
+      const sentMarks: string[] = [];
+      const keyPacket = encodePreviewVideoFrame({
+        key: true,
+        codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+        generation: 1,
+        timestampUs: 1000,
+        payload: new Uint8Array([1, 2, 3, 4]),
+      });
+      const droppedDeltaPacket = encodePreviewVideoFrame({
+        key: false,
+        codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+        generation: 1,
+        timestampUs: 500,
+        payload: new Uint8Array([9, 9, 9]),
+      });
+      yield* Queue.offerAll(output, [
+        { _tag: "videoConfig", codec: "avc1.42E028", width: 1280, height: 800, generation: 1 },
+        // A delta before the initial keyframe is dropped by VideoPacer and must not invoke onSent.
+        {
+          _tag: "videoFrame",
+          data: droppedDeltaPacket,
+          key: false,
+          onSent: () => void sentMarks.push("dropped-delta"),
+        },
+        {
+          _tag: "videoFrame",
+          data: keyPacket,
+          key: true,
+          onSent: () => void sentMarks.push("video-1"),
+          onReceived: () => void Queue.offerUnsafe(receivedMarks, "video-1"),
+        },
+      ]);
+      yield* Effect.promise(() => onVideoPacket.promise);
+      expect(yield* Queue.take(receivedMarks)).toBe("video-1");
+      expect(sentMarks).toEqual(["video-1"]);
+      expect(configs).toEqual([
+        { type: "videoConfig", codec: "avc1.42E028", width: 1280, height: 800, generation: 1 },
+      ]);
+      expect(videoPackets).toHaveLength(1);
+
+      socket.send(JSON.stringify({ type: "requestKeyframe" }));
+      yield* Queue.take(keyframeRequests);
+
+      socket.send(JSON.stringify({ type: "videoFallback" }));
+      yield* Queue.take(videoDisables);
+
+      // Mid-stream fallback to JPEG works cleanly with unified binary ack tracking.
+      yield* Queue.offer(output, {
+        _tag: "frame",
+        data: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+        ack: Effect.void,
+        onReceived: () => void Queue.offerUnsafe(receivedMarks, "jpeg-1"),
+      });
+      yield* Effect.promise(() => onJpegFrame.promise);
+      expect(yield* Queue.take(receivedMarks)).toBe("jpeg-1");
+      expect(jpegFrames).toHaveLength(1);
+    }),
 );

@@ -87,7 +87,10 @@ import {
 import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
-import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+import {
+  holdBackgroundThrottlingOff,
+  holdGuestBackgroundThrottlingOff,
+} from "../window/backgroundThrottling.ts";
 import pictureInPictureHtml from "./pictureInPicture.html?raw";
 
 export type PreviewNavStatus =
@@ -752,7 +755,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         operation: "frameCapture.setBackgroundThrottling",
         webContentsId: wc.id,
       },
-      () => wc.setBackgroundThrottling(enabled),
+      () => holdGuestBackgroundThrottlingOff(wc, "frame-capture", !enabled),
     );
   });
   const restoreFrameCaptureWebContentsBackgroundThrottling = Effect.fnUntraced(function* (

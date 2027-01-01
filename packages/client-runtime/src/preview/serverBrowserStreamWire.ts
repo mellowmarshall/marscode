@@ -92,6 +92,7 @@ export function dispatchPreviewStreamServerMessage(
     canOperate,
     controller,
     generation,
+    codec,
     dialog,
     text,
     id,
@@ -109,6 +110,15 @@ export function dispatchPreviewStreamServerMessage(
   const { target, events } = context;
   if (type === "frameCapSupported") {
     context.onFrameCapSupported();
+  } else if (
+    type === "videoConfig" &&
+    typeof codec === "string" &&
+    typeof width === "number" &&
+    typeof height === "number" &&
+    typeof generation === "number"
+  ) {
+    context.onResetFailures();
+    events.onVideoConfig?.({ codec, width, height, generation });
   } else if (type === "hostSetup") {
     context.onHostSetup(decodeHostSetup(raw));
   } else if (type === "unavailable" && typeof reason === "string") {

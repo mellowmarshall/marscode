@@ -64,6 +64,20 @@ export class DesktopBrowserChannel extends Context.Service<
     ) => Effect.Effect<void>;
     /** Never fails. A failed write means a broken channel; the next backend starts with no turns. */
     readonly turn: (threadId: string, active: boolean) => Effect.Effect<void>;
+    /** Starts native GPU video capture for a desktop tab into a loopback WebCodecs encoder URL. */
+    readonly startVideoStream: (
+      key: DesktopTabKey,
+      streamId: string,
+      encoderUrl: string,
+    ) => Effect.Effect<void>;
+    /** Stops native GPU video capture for a desktop tab stream. */
+    readonly stopVideoStream: (key: DesktopTabKey, streamId: string) => Effect.Effect<void>;
+    /** Emits when a desktop video stream fails to start or ends unexpectedly. */
+    readonly videoStreamFailures: Stream.Stream<{
+      readonly key: DesktopTabKey;
+      readonly streamId: string;
+      readonly reason: string;
+    }>;
   }
 >()("t3/preview/DesktopBrowserChannel") {}
 
@@ -77,6 +91,11 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
   const shownTabs = new Map<string, boolean>();
   const recordingTabs = new Set<string>();
   const shownReports = yield* PubSub.unbounded<string>();
+  const videoStreamFailures = yield* PubSub.unbounded<{
+    readonly key: DesktopTabKey;
+    readonly streamId: string;
+    readonly reason: string;
+  }>();
   const loadFailures = new Map<string, PreviewAutomationLoadError>();
   const inbound = new Map<string, Queue.Queue<string>>();
   const writeLock = yield* Semaphore.make(1);
@@ -131,6 +150,12 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
           if (event.recording) recordingTabs.add(id);
           else recordingTabs.delete(id);
           return Effect.void;
+        case "videoStreamFailed":
+          return PubSub.publish(videoStreamFailures, {
+            key,
+            streamId: event.streamId,
+            reason: event.reason,
+          });
       }
     }),
     Effect.catchCause((cause) => Effect.logWarning("desktop browser channel stopped", { cause })),
@@ -264,6 +289,15 @@ export const makeFromInput = Effect.fn("DesktopBrowserChannel.makeFromInput")(fu
     viewerSize: Effect.fn("DesktopBrowserChannel.viewerSize")(function (key, size) {
       return command({ type: "viewerSize", ...key, size });
     }),
+    startVideoStream: Effect.fn("DesktopBrowserChannel.startVideoStream")(
+      function (key, streamId, encoderUrl) {
+        return command({ type: "startVideoStream", ...key, streamId, encoderUrl });
+      },
+    ),
+    stopVideoStream: Effect.fn("DesktopBrowserChannel.stopVideoStream")(function (key, streamId) {
+      return command({ type: "stopVideoStream", ...key, streamId });
+    }),
+    videoStreamFailures: Stream.fromPubSub(videoStreamFailures),
   });
 });
 
@@ -295,6 +329,13 @@ const make = Effect.gen(function* () {
       viewerSize: Effect.fn("DesktopBrowserChannel.viewerSize")(function () {
         return Effect.void;
       }),
+      startVideoStream: Effect.fn("DesktopBrowserChannel.startVideoStream")(function () {
+        return Effect.void;
+      }),
+      stopVideoStream: Effect.fn("DesktopBrowserChannel.stopVideoStream")(function () {
+        return Effect.void;
+      }),
+      videoStreamFailures: Stream.empty,
       isShown: () => false,
       isRecording: () => false,
       awaitShown: Effect.fn("DesktopBrowserChannel.awaitShown")(function () {

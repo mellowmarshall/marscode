@@ -69,9 +69,10 @@ async function prepareStreamScripts() {
       ["packages/client-runtime/src/device", ["stream.ts", "hubAccess.ts"], generateAll],
       [
         "packages/client-runtime/src/preview",
-        ["serverBrowserStream.ts"],
+        ["serverBrowserStream.ts", "serverBrowserStreamWire.ts", "previewVideoPainter.ts"],
         generatePreviewStreamScript,
       ],
+      ["packages/shared/src", ["previewVideoWire.ts"], generatePreviewStreamScript],
     ]) {
       fs.watch(path.join(workspaceRoot, directory), { persistent: false }, (_event, filename) => {
         if (filename && !files.includes(String(filename))) return;

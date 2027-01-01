@@ -1,5 +1,4 @@
 import {
-  createPreviewFramePainter,
   createPreviewStreamClient,
   previewStreamModifiers,
   previewStreamShortcutEditsInput,
@@ -8,7 +7,12 @@ import {
   type PreviewStreamInput,
   type PreviewStreamPointer,
   type PreviewStreamViewport,
+  type PreviewVideoCodecName,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
+import {
+  createPreviewFramePainter,
+  probeSupportedPreviewVideoCodecs,
+} from "@t3tools/client-runtime/preview/video-painter";
 
 import type { PreviewStreamConfiguration, PreviewStreamMessage } from "./preview-stream-document";
 
@@ -138,10 +142,21 @@ export function start(configuration: PreviewStreamConfiguration) {
     streaming = status === "streaming";
     post({ type: "status", status });
   };
-  const painter = createPreviewFramePainter(canvas, () => {
-    if (!streaming && !stopped) reportStatus("streaming");
-    sendPictureInPictureFrame();
-  });
+  let videoDisabled = false;
+  const painter = createPreviewFramePainter(
+    canvas,
+    () => {
+      if (!streaming && !stopped) reportStatus("streaming");
+      sendPictureInPictureFrame();
+    },
+    {
+      onRequestKeyframe: () => client?.requestKeyframe(),
+      onFallback: () => {
+        videoDisabled = true;
+        client?.fallbackToJpeg();
+      },
+    },
+  );
   const send = (message: PreviewStreamInput) => client?.send(message) ?? false;
   const clearInput = () => {
     if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
@@ -157,83 +172,99 @@ export function start(configuration: PreviewStreamConfiguration) {
     input.blur();
   };
 
+  let connectGeneration = 0;
   const connect = () => {
     if (client) reportStatus("connecting");
     client?.stop();
+    client = null;
     control = null;
     clearInput();
     if (!cap || stopped) return;
-    const next = createPreviewStreamClient(
-      {
-        access: configuration.access,
-        threadId: configuration.threadId,
-        tabId: configuration.tabId,
-        maxWidth: cap.width,
-        maxHeight: cap.height,
-        interactive,
-      },
-      {
-        onFrame: (jpeg) => painter.paint(jpeg),
-        onPointer: showAgentCursor,
-        onClipboard: (text) => post({ type: "clipboard", text }),
-        onDownload: (download) => post({ type: "download", ...download }),
-        onFileChooser: (chooser) => post({ type: "fileChooser", chooser }),
-        onSelectMenu: (menu) => post({ type: "selectMenu", menu }),
-        onViewport: (page) => {
-          if (viewport?.width === page.width && viewport.height === page.height) return;
-          viewport = page;
-          post({ type: "viewport", width: page.width, height: page.height });
+    const myGeneration = ++connectGeneration;
+    const currentCap = cap;
+    const openStream = (codecs: ReadonlyArray<PreviewVideoCodecName>) => {
+      if (stopped || myGeneration !== connectGeneration) return;
+      const next = createPreviewStreamClient(
+        {
+          access: configuration.access,
+          threadId: configuration.threadId,
+          tabId: configuration.tabId,
+          maxWidth: currentCap.width,
+          maxHeight: currentCap.height,
+          interactive,
+          ...(codecs.length > 0 ? { codecs } : {}),
         },
-        onProbe: (result) => {
-          if (control?.controller !== "you") return;
-          const current = probe;
-          if (!current || current.x !== result.x || current.y !== result.y) return;
-          probeCache = {
-            clientX: current.clientX,
-            clientY: current.clientY,
-            editable: result.editable,
-            time: performance.now(),
-          };
-          if (current.end === "touching") {
-            current.editable = result.editable;
-            return;
-          }
-          probe = null;
-          if (current.end === "panned") return;
-          if (current.end === "acted" && current.editable === result.editable) return;
-          if (result.editable) input.focus({ preventScroll: true });
-          else input.blur();
+        {
+          onFrame: (jpeg) => painter.paint(jpeg),
+          onVideoConfig: (config) => painter.configureVideo(config),
+          onVideoFrame: (packet) => painter.paintVideo(packet),
+          onPointer: showAgentCursor,
+          onClipboard: (text) => post({ type: "clipboard", text }),
+          onDownload: (download) => post({ type: "download", ...download }),
+          onFileChooser: (chooser) => post({ type: "fileChooser", chooser }),
+          onSelectMenu: (menu) => post({ type: "selectMenu", menu }),
+          onViewport: (page) => {
+            if (viewport?.width === page.width && viewport.height === page.height) return;
+            viewport = page;
+            post({ type: "viewport", width: page.width, height: page.height });
+          },
+          onProbe: (result) => {
+            if (control?.controller !== "you") return;
+            const current = probe;
+            if (!current || current.x !== result.x || current.y !== result.y) return;
+            probeCache = {
+              clientX: current.clientX,
+              clientY: current.clientY,
+              editable: result.editable,
+              time: performance.now(),
+            };
+            if (current.end === "touching") {
+              current.editable = result.editable;
+              return;
+            }
+            probe = null;
+            if (current.end === "panned") return;
+            if (current.end === "acted" && current.editable === result.editable) return;
+            if (result.editable) input.focus({ preventScroll: true });
+            else input.blur();
+          },
+          onControl: (nextControl) => {
+            const previous = control;
+            control = nextControl;
+            // An HTTP challenge can pause the page before it draws the first frame.
+            if (nextControl.dialog?.type === "auth" && !streaming && !stopped)
+              reportStatus("streaming");
+            post({ type: "control", ...nextControl });
+            if (nextControl.controller === "you") agentCursor.style.opacity = "0";
+            if (nextControl.controller !== "you") clearInput();
+            else {
+              input.disabled = !interactive;
+              if (interactive && size && previous?.controller !== "you")
+                next.send({ type: "resize", ...size });
+            }
+          },
+          onConnectedChange: (connected) => {
+            if (!connected) {
+              painter.resetVideo?.();
+              control = null;
+              clearInput();
+              if (streaming) reportStatus("connecting");
+              return;
+            }
+          },
+          onUnauthorized: () => post({ type: "unauthorized" }),
+          onGone: () => post({ type: "gone" }),
+          onHostSetup: (setup) => post({ type: "hostSetup", ...setup }),
+          onUnavailable: (reason) => post({ type: "status", status: "error", detail: reason }),
         },
-        onControl: (nextControl) => {
-          const previous = control;
-          control = nextControl;
-          // An HTTP challenge can pause the page before it draws the first frame.
-          if (nextControl.dialog?.type === "auth" && !streaming && !stopped)
-            reportStatus("streaming");
-          post({ type: "control", ...nextControl });
-          if (nextControl.controller === "you") agentCursor.style.opacity = "0";
-          if (nextControl.controller !== "you") clearInput();
-          else {
-            input.disabled = !interactive;
-            if (interactive && size && previous?.controller !== "you")
-              next.send({ type: "resize", ...size });
-          }
-        },
-        onConnectedChange: (connected) => {
-          if (!connected) {
-            control = null;
-            clearInput();
-            if (streaming) reportStatus("connecting");
-            return;
-          }
-        },
-        onUnauthorized: () => post({ type: "unauthorized" }),
-        onGone: () => post({ type: "gone" }),
-        onHostSetup: (setup) => post({ type: "hostSetup", ...setup }),
-        onUnavailable: (reason) => post({ type: "status", status: "error", detail: reason }),
-      },
-    );
-    client = next;
+      );
+      client = next;
+    };
+    if (videoDisabled) {
+      openStream([]);
+    } else {
+      void probeSupportedPreviewVideoCodecs().then(openStream, () => openStream([]));
+    }
   };
 
   const measure = () => {
