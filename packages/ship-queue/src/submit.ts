@@ -279,7 +279,7 @@ export async function checkSubmission(
       `${input.branch} carries the unmerged commits of ${stacked}: stacked branches do not ship; ship that one first`,
     );
   }
-  if (input.body !== undefined) {
+  if (input.body !== undefined && !input.autoDeps) {
     const premiseWhy = premiseProblem(deps.root, repo, input.branch, input.body);
     if (premiseWhy) return refuse(premiseWhy);
   }

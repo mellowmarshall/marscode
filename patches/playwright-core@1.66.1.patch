@@ -1,21 +1,21 @@
 diff --git a/lib/coreBundle.js b/lib/coreBundle.js
-index c09d4f4..5dbc5b0 100644
+index cd5de24..dad4aa8 100644
 --- a/lib/coreBundle.js
 +++ b/lib/coreBundle.js
-@@ -18220,7 +18220,8 @@ var init_validator = __esm({
-       mode: tOptional(tEnum(["ai", "default"])),
-       selector: tOptional(tString),
-       depth: tOptional(tInt),
--      boxes: tOptional(tBoolean)
-+      boxes: tOptional(tBoolean),
-+      minLength: tOptional(tInt)
+@@ -18565,7 +18565,8 @@ var init_validator = __esm({
+       mode: tEnum(["ai", "default"]),
+       selector: tString,
+       depth: tInt,
+-      boxes: tBoolean
++      boxes: tBoolean,
++      minLength: tInt
      });
      scheme.FrameAriaSnapshotResult = tObject({
        snapshot: tString
-@@ -23749,12 +23750,38 @@ async function ariaSnapshotJSONForFrame(progress2, frame, selector, options = {}
+@@ -24260,12 +24261,38 @@ async function ariaSnapshotWithBaseURIForFrame(progress2, frame, selector, optio
    const snapshot3 = await frame.retryWithProgressAndTimeouts(progress2, [1e3, 2e3, 4e3, 8e3], async (progress3, continuePolling) => {
      try {
-       const resolved = await progress3.race(frame.selectors.callOnSelector({ selector: selector || "body,frameset", strict: options.strict ?? !!selector }, ({ injected, elements }, ariaOptions) => {
+       const resolved = await progress3.race(frame.selectors.callOnSelector({ selector: selector || documentRootSelector, strict: options.strict ?? !!selector }, ({ injected, elements }, ariaOptions) => {
 -        return injected.ariaSnapshotJSON(elements[0], ariaOptions);
 +        const snapshot = injected.ariaSnapshotJSON(elements[0], ariaOptions);
 +        if (!ariaOptions.minLength)
@@ -53,7 +53,7 @@ index c09d4f4..5dbc5b0 100644
        }));
        if (!resolved) {
          if (selector)
-@@ -64082,7 +64109,7 @@ var init_page2 = __esm({
+@@ -65043,7 +65070,7 @@ var init_page2 = __esm({
          return result2.pdf;
        }
        async ariaSnapshot(options = {}) {
@@ -63,10 +63,10 @@ index c09d4f4..5dbc5b0 100644
        }
        async ariaSnapshotJSON(options = {}) {
 diff --git a/types/types.d.ts b/types/types.d.ts
-index f77ad4a..17f644d 100644
+index da546a8..2c35dd0 100644
 --- a/types/types.d.ts
 +++ b/types/types.d.ts
-@@ -2118,6 +2118,12 @@ export interface Page {
+@@ -2121,6 +2121,12 @@ export interface Page {
       */
      mode?: "ai"|"default";
  

@@ -33,8 +33,6 @@ function shellQuote(value: string): string {
 }
 
 function defaultRenovateBin(): string {
-  const fromEnv = process.env.SHIP_QUEUE_RENOVATE_BIN?.trim();
-  if (fromEnv) return fromEnv;
   return NodePath.join(
     NodeOS.homedir(),
     ".local",
@@ -108,6 +106,7 @@ export async function runSinglePassRenovate(input: {
   readonly baseBranch: string;
   readonly paths: ReadonlyArray<string>;
   readonly pinsText?: string | undefined;
+  readonly patchedPackages?: ReadonlyArray<string> | undefined;
   readonly renovateBin?: string | undefined;
   readonly shipQueueBin?: string | undefined;
   readonly run: ProcessRunner;
@@ -168,11 +167,26 @@ export async function runSinglePassRenovate(input: {
       ...(cacheDir ? { cacheDir } : {}),
       enabledManagers,
       customManagers,
+      ...(input.patchedPackages && input.patchedPackages.length > 0
+        ? { npm: { ignoreDeps: [...input.patchedPackages] } }
+        : {}),
       packageRules: [
         ...renovateEcosystemPackageRules(),
         { matchUpdateTypes: ["major"], enabled: false },
         { matchCurrentVersion: "/^v?0\\./", matchUpdateTypes: ["minor"], enabled: false },
-        { matchFileNames: ["**/pnpm-workspace.yaml"], enabled: false },
+        {
+          matchDepTypes: ["pnpm-workspace.overrides", "pnpm.overrides", "overrides"],
+          enabled: false,
+        },
+        ...(input.patchedPackages && input.patchedPackages.length > 0
+          ? [
+              {
+                matchManagers: ["npm"],
+                matchPackageNames: [...input.patchedPackages],
+                enabled: false,
+              },
+            ]
+          : []),
         ...(pins ? buildPinPackageRules(pins) : []),
       ],
       allowedCommands: [`^${escapeRegExp(exportCmd)}$`],

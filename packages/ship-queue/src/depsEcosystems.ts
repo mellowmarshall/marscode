@@ -339,3 +339,93 @@ export function buildSafeRenovateEnv(
 export function renovateEcosystemPackageRules(): ReadonlyArray<Record<string, unknown>> {
   return [{ matchDepTypes: ["indirect"], enabled: true }];
 }
+
+function parsePatchedPackageName(rawKey: string): string | null {
+  let key = rawKey.trim();
+  if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+    key = key.slice(1, -1).trim();
+  }
+  const peerIdx = key.indexOf("(");
+  if (peerIdx > 0) key = key.slice(0, peerIdx);
+  const atIdx = key.indexOf("@", 1);
+  if (atIdx > 0) key = key.slice(0, atIdx);
+  key = key.trim();
+  return key.length > 0 ? key : null;
+}
+
+function addPatchedPackage(found: Set<string>, rawKey: string): void {
+  const pkg = parsePatchedPackageName(rawKey);
+  if (!pkg) return;
+  found.add(pkg);
+  // `playwright` pins exact `playwright-core` version, so keep both aligned when core is patched.
+  if (pkg === "playwright-core") found.add("playwright");
+}
+
+/** Extracts package names from top-level `patchedDependencies:` in `pnpm-workspace.yaml`. */
+export function extractPnpmPatchedPackages(yamlText: string): ReadonlyArray<string> {
+  const found = new Set<string>();
+  const clean = yamlText.replace(/^\uFEFF/, "");
+  let inBlock = false;
+  let blockIndent: number | null = null;
+  for (const rawLine of clean.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (!inBlock) {
+      const header =
+        /^(?:"patchedDependencies"|'patchedDependencies'|patchedDependencies)\s*:(.*)$/.exec(
+          rawLine,
+        );
+      if (!header) continue;
+      const tail = (header[1] ?? "").trim();
+      if (tail.startsWith("{")) {
+        const flow = tail.slice(
+          1,
+          tail.lastIndexOf("}") >= 0 ? tail.lastIndexOf("}") : tail.length,
+        );
+        for (const entry of flow.split(",")) {
+          const m = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^:]+?)\s*:/.exec(entry);
+          if (m?.[1]) addPatchedPackage(found, m[1]);
+        }
+        break;
+      }
+      if (!tail || tail.startsWith("#")) inBlock = true;
+      continue;
+    }
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (indent === 0) break;
+    if (blockIndent === null) blockIndent = indent;
+    if (indent !== blockIndent) continue;
+    const body = rawLine.slice(indent);
+    const explicitKey = /^\?\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|.+?)\s*(?:#.*)?$/.exec(body);
+    if (explicitKey?.[1]) {
+      addPatchedPackage(found, explicitKey[1]);
+      continue;
+    }
+    const match = /^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^:]+?)\s*:(?:\s|$)/.exec(body);
+    if (match?.[1]) addPatchedPackage(found, match[1]);
+  }
+  return [...found].toSorted();
+}
+
+/** Extracts package names from `pnpm.patchedDependencies` in `package.json`. */
+export function extractPackageJsonPatchedPackages(pkgJsonText: string): ReadonlyArray<string> {
+  try {
+    const parsed = JSON.parse(pkgJsonText) as unknown;
+    const pnpm =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as { readonly pnpm?: unknown }).pnpm
+        : null;
+    const patched =
+      pnpm && typeof pnpm === "object" && !Array.isArray(pnpm)
+        ? (pnpm as { readonly patchedDependencies?: unknown }).patchedDependencies
+        : null;
+    if (!patched || typeof patched !== "object" || Array.isArray(patched)) return [];
+    const found = new Set<string>();
+    for (const key of Object.keys(patched as Record<string, unknown>)) {
+      addPatchedPackage(found, key);
+    }
+    return [...found].toSorted();
+  } catch {
+    return [];
+  }
+}
