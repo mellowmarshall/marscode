@@ -23,30 +23,66 @@ export function usageViewKey(
   digest: Digest,
   recent = false,
 ) {
-  return digest(
-    JSON.stringify([
-      USAGE_CONTRACT_VERSION,
-      hostId,
-      input.timeZone,
-      recent ? "past24h" : input.sinceDay,
-      ...(!recent && input.includeHistoricalTotals ? ["historical"] : []),
-      input.modelFilter,
-      settings.usageHistoryRetentionDays,
-      settings.providerInstances,
-      settings.usagePriceOverrides,
-      settings.usageModelAliases,
-      Object.entries(env)
-        .filter(
-          ([name]) =>
-            name.startsWith("T3CODE_USAGE_") ||
-            name === "T3CODE_DESKTOP_HOST_SCOPE" ||
-            name === "HOME" ||
-            name === "USERPROFILE" ||
-            /_(HOME|CONFIG_DIR|DATA_DIR|SESSION_DIR|AGENT_DIR|DB_PATH)$/.test(name),
-        )
-        .sort(([a], [b]) => a.localeCompare(b)),
-    ]),
-  );
+  const environment = Object.entries(env)
+    .filter(
+      ([name]) =>
+        name.startsWith("T3CODE_USAGE_") ||
+        name === "T3CODE_DESKTOP_HOST_SCOPE" ||
+        name === "HOME" ||
+        name === "USERPROFILE" ||
+        /_(HOME|CONFIG_DIR|DATA_DIR|SESSION_DIR|AGENT_DIR|DB_PATH)$/.test(name),
+    )
+    .sort(([a], [b]) => a.localeCompare(b));
+  const identity = [
+    USAGE_CONTRACT_VERSION,
+    hostId,
+    input.timeZone,
+    recent ? "past24h" : input.sinceDay,
+    ...(!recent && input.includeHistoricalTotals ? ["historical"] : []),
+    input.modelFilter,
+    settings.usageHistoryRetentionDays,
+  ];
+  const exactKey = (entries: typeof environment) =>
+    digest(
+      JSON.stringify([
+        ...identity,
+        settings.providerInstances,
+        settings.usagePriceOverrides,
+        settings.usageModelAliases,
+        entries,
+      ]),
+    );
+  const exact = exactKey(environment);
+  if (
+    !recent &&
+    (settings.usageHistoryRetentionDays !== "unlimited" || input.sinceDay !== "2024-01-01")
+  )
+    return { exact };
+  const portable = environment.filter(([name]) => name !== "T3CODE_HOME");
+  const providers = Object.entries(settings.providerInstances)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([id, instance]) => [
+      id,
+      instance.driver,
+      instance.usageAccess,
+      instance.config,
+      instance.environment,
+    ]);
+  const slot = recent ? "recent" : input.includeHistoricalTotals ? "history" : "daily";
+  return {
+    exact,
+    legacy: portable.length === environment.length ? undefined : exactKey(portable),
+    baseline: {
+      slot: input.modelFilter ? slot + "-filtered" : slot,
+      key: digest(
+        JSON.stringify([
+          ...identity,
+          providers,
+          portable.filter(([name]) => name !== "VP_HOME" && name !== "ANDROID_HOME"),
+        ]),
+      ),
+    },
+  };
 }
 
 type Segment = { records: UsageRecord[]; source: string; session: string; t3: boolean };
@@ -234,7 +270,12 @@ export class DailyUsage {
     return { buckets };
   }
 
-  commit(summary: UsageSummary, key: string, startedAtMs: number, ratesDigest: string | undefined) {
+  commit(
+    summary: UsageSummary,
+    key: ReturnType<typeof usageViewKey>,
+    startedAtMs: number,
+    ratesDigest: string | undefined,
+  ) {
     this.#store?.save(
       this.#scope,
       key,

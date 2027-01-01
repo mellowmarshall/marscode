@@ -1107,6 +1107,14 @@ describe("UsageService", () => {
           const first = yield* service.readSummary(window);
           assert.strictEqual(totalOutputTokens(first), 80);
           yield* service.awaitPersisted;
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const db = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, USAGE_SQLITE_INDEX_FILE));
+          try {
+            assert.isDefined(db.prepare("SELECT 1 FROM usage_baselines WHERE slot='recent'").get());
+            db.exec("DELETE FROM usage_recent");
+          } finally {
+            db.close();
+          }
           yield* TestClock.adjust(Duration.minutes(25));
           const restarted = yield* UsageService.make;
           const shifted = {
@@ -1116,6 +1124,7 @@ describe("UsageService", () => {
           };
           const preview = yield* restarted.readSummary({ ...shifted, provisional: true });
           assert.strictEqual(totalOutputTokens(preview), 30);
+          assert.isFalse(preview.sources.some((s) => s.refreshing && s.status === "partial"));
           assert.strictEqual(preview.buckets.length, 1);
           assert.strictEqual(preview.buckets[0]?.sessions, 1);
           assert.isTrue(preview.sources.some((s) => s.refreshing));
@@ -1126,6 +1135,117 @@ describe("UsageService", () => {
           yield* restarted.awaitPersisted;
         }).pipe(Effect.provide(layerService({ prefix: "recent-usage", home, settings })));
       }),
+  );
+
+  it.effect("retains All and rolling previews across eviction, relocation and repricing", () =>
+    Effect.gen(function* () {
+      const { home, settings, transcript } = yield* setup;
+      yield* TestClock.setTime(Date.parse("2026-08-02T09:00:00Z"));
+      const all = {
+        ...WINDOW,
+        sinceDay: UsageDay.make("2024-01-01"),
+        includeHistoricalTotals: true,
+      };
+      const recent = {
+        ...WINDOW,
+        resolution: "hour" as const,
+        sinceDay: UsageDay.make("2026-08-01"),
+        sinceTime: "2026-08-01T09:00:00Z",
+        untilTime: "2026-08-02T09:00:00Z",
+      };
+      const options = {
+        prefix: "usage-retained",
+        home,
+        settings: { ...settings, usageHistoryRetentionDays: "unlimited" as const },
+      };
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        yield* service.readSummary(all);
+        yield* service.awaitPersisted;
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const db = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, USAGE_SQLITE_INDEX_FILE));
+        try {
+          db.exec("DELETE FROM usage_baselines");
+        } finally {
+          db.close();
+        }
+      }).pipe(Effect.provide(layerService(options)));
+      yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(2, 17)));
+      yield* Effect.gen(function* () {
+        const upgraded = yield* UsageService.make;
+        for (const input of [all, recent]) {
+          const preview = yield* upgraded.readSummary({ ...input, provisional: true });
+          assert.strictEqual(totalOutputTokens(preview), 5);
+          assert.isTrue(preview.sources.some((s) => s.refreshing));
+        }
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const db = new NodeSqlite.DatabaseSync(NodePath.join(stateDir, USAGE_SQLITE_INDEX_FILE));
+        try {
+          db.exec("DELETE FROM usage_daily_views; DELETE FROM usage_recent");
+        } finally {
+          db.close();
+        }
+        const config = yield* ServerSettings.ServerSettingsService;
+        yield* config.updateSettings({
+          usageModelAliases: { "claude-fable-5": "repriced" },
+          usagePriceOverrides: {
+            repriced: { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 8 },
+          },
+        });
+        const restarted = yield* UsageService.make;
+        for (const input of [all, recent]) {
+          const preview = yield* restarted.readSummary({ ...input, provisional: true });
+          assert.strictEqual(totalOutputTokens(preview), 5);
+          assert.isUndefined(preview.revision);
+          assert.isTrue(preview.sources.some((s) => s.refreshing));
+        }
+        const refreshed = yield* restarted.readSummary({ ...all, maxStaleMs: 60_000 });
+        assert.isFalse(refreshed.sources.some((s) => s.refreshing));
+        assert.strictEqual(totalOutputTokens(refreshed), 22);
+        assert.strictEqual(refreshed.buckets[0]?.model, "repriced");
+        assert.closeTo(refreshed.buckets[0]!.costUsd, 0.000216, 1e-12);
+        yield* restarted.awaitPersisted;
+        const next = yield* UsageService.make;
+        assert.strictEqual(
+          totalOutputTokens(yield* next.readSummary({ ...all, provisional: true })),
+          22,
+        );
+        yield* config.updateSettings({
+          providerInstances: {
+            ...settings.providerInstances,
+            [ProviderInstanceId.make("claudeAgent")]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              usageAccess: "denied",
+            },
+          },
+        });
+        const denied = yield* UsageService.make;
+        assert.isEmpty((yield* denied.readSummary({ ...all, provisional: true })).buckets);
+        yield* denied.awaitPersisted;
+        const index = new UsageSqliteIndex(stateDir);
+        try {
+          index.daily.prune();
+          const check = new NodeSqlite.DatabaseSync(
+            NodePath.join(stateDir, USAGE_SQLITE_INDEX_FILE),
+          );
+          try {
+            assert.isUndefined(check.prepare("SELECT slot FROM usage_baselines LIMIT 1").get());
+          } finally {
+            check.close();
+          }
+        } finally {
+          index.close();
+        }
+      }).pipe(
+        Effect.provide(
+          layerService({
+            ...options,
+            environment: { T3CODE_HOME: NodePath.join(home, "relocated") },
+          }),
+        ),
+      );
+    }),
   );
 
   it.effect("keeps pricing metadata paired with the rates used during a concurrent refresh", () =>

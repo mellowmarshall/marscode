@@ -80,6 +80,12 @@ CREATE TABLE IF NOT EXISTS usage_daily (
   payload TEXT NOT NULL,
   PRIMARY KEY (scope, day)
 );
+CREATE TABLE IF NOT EXISTS usage_baselines (
+  slot TEXT PRIMARY KEY,
+  key TEXT NOT NULL,
+  started_ms INTEGER NOT NULL,
+  payload TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage_recent (
   slot INTEGER PRIMARY KEY CHECK(slot = 1),
   key TEXT NOT NULL,
