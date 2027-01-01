@@ -9,6 +9,7 @@
     "./messageTimestamp": "./src/messageTimestamp.ts",
     "./markdownFileIcon": "./src/markdownFileIcon.ts",
     "./png": "./src/png.ts",
+    "./previewVideoWire": "./src/previewVideoWire.ts",
     "./pullRequestAnchor": "./src/pullRequestAnchor.ts",
     "./pullRequestArtifact": "./src/pullRequestArtifact.ts",
     "./changedFileKind": "./src/changedFileKind.ts",

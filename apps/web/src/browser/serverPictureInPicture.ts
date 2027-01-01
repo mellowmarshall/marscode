@@ -1,8 +1,8 @@
 import {
-  createPreviewFramePainter,
   createPreviewStreamClient,
   type PreviewStreamClient,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
+import { createPreviewFramePainter } from "@t3tools/client-runtime/preview/video-painter";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { previewPdfAssetUrl } from "@t3tools/shared/preview";

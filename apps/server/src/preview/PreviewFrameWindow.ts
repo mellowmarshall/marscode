@@ -1,15 +1,17 @@
 const MAX_FRAMES_IN_FLIGHT = 6;
-const STALE_AFTER_MS = 2_000;
+const STALE_AFTER_MS = 60_000;
 const FRAME_INTERVAL_MS = 33;
-const FRAMES_TO_SWITCH = 2;
+const FRAMES_TO_FAST = 2;
+const FRAMES_TO_SLOW = 4;
+const LATENCY_EWMA_ALPHA = 0.25;
+const TRANSFER_EWMA_ALPHA = 0.35;
 
-// Whether a viewer's link is fast: it carries a frame in less time than frames arrive, so
-// several can be unacked without one waiting behind another. An empty message sent ahead of
-// a frame on an idle link returns in the link's latency; what the frame takes beyond that is
-// its transfer time. Any other link gets one frame at a time, as before this existed.
+// Tracks link speed via probe latency and EWMA transfer time so Wi-Fi jitter spikes and
+// short reading pauses do not collapse pipelining back to 1 frame per RTT.
 export const makePreviewFrameWindow = () => {
   let lastAckAt = Number.NEGATIVE_INFINITY;
   let latency = Number.POSITIVE_INFINITY;
+  let ewmaTransfer = Number.POSITIVE_INFINITY;
   let fast = false;
   let contrary = 0;
   const inFlight: Array<{ readonly sentAt: number; readonly probe: boolean }> = [];
@@ -17,6 +19,7 @@ export const makePreviewFrameWindow = () => {
   const forgetStale = (now: number) => {
     if (now - lastAckAt <= STALE_AFTER_MS) return;
     latency = Number.POSITIVE_INFINITY;
+    ewmaTransfer = Number.POSITIVE_INFINITY;
     fast = false;
     contrary = 0;
   };
@@ -25,6 +28,8 @@ export const makePreviewFrameWindow = () => {
     /** An idle link can be measured: send an empty message and report it before the frame. */
     idle: () => inFlight.length === 0,
     fast: () => fast,
+    inFlightFrames: () => inFlight.filter((sent) => !sent.probe).length,
+    estimatedLatencyMs: () => latency,
     canSend: (now: number) => {
       forgetStale(now);
       if (inFlight.length === 0) return true;
@@ -39,19 +44,31 @@ export const makePreviewFrameWindow = () => {
       if (acked === undefined) return undefined;
       forgetStale(now);
       lastAckAt = now;
-      const roundTrip = now - acked.sentAt;
+      const roundTrip = Math.max(0, now - acked.sentAt);
       if (acked.probe) {
-        latency = roundTrip;
+        latency = Number.isFinite(latency)
+          ? latency * (1 - LATENCY_EWMA_ALPHA) + roundTrip * LATENCY_EWMA_ALPHA
+          : roundTrip;
         return "probe" as const;
       }
       if (!Number.isFinite(latency)) return "frame" as const;
-      // One frame does not decide: a late ack is not a slow link, and an empty message
-      // whose ack was held up until its image arrived makes a slow link look fast.
-      if (roundTrip - latency <= FRAME_INTERVAL_MS === fast) {
+      const transfer = Math.max(0, roundTrip - latency);
+      ewmaTransfer = Number.isFinite(ewmaTransfer)
+        ? ewmaTransfer * (1 - TRANSFER_EWMA_ALPHA) + transfer * TRANSFER_EWMA_ALPHA
+        : transfer;
+      // Both entering and leaving fast mode use the EWMA transfer estimate so periodic Wi-Fi
+      // jitter spikes cannot phase-lock the link out of fast mode or stall an active stream.
+      const sampleIsFast = fast
+        ? ewmaTransfer <= FRAME_INTERVAL_MS || transfer <= FRAME_INTERVAL_MS
+        : ewmaTransfer <= FRAME_INTERVAL_MS;
+      if (sampleIsFast === fast) {
         contrary = 0;
-      } else if (++contrary >= FRAMES_TO_SWITCH) {
-        fast = !fast;
-        contrary = 0;
+      } else {
+        const threshold = fast ? FRAMES_TO_SLOW : FRAMES_TO_FAST;
+        if (++contrary >= threshold) {
+          fast = !fast;
+          contrary = 0;
+        }
       }
       return "frame" as const;
     },

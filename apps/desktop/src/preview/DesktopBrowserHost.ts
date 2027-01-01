@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { createCdpRelayConnection, type CdpRelayConnection } from "./CdpRelay.ts";
+import { DesktopVideoStreamer } from "./DesktopVideoStreamer.ts";
 import {
   type FrameDetachWatch,
   type PointerRoute,
@@ -214,6 +215,8 @@ interface AttachedTab {
   focusReleasing: boolean;
   /** The sessions sharing the guest's one Chromium screencast; it stops with the last of them. */
   readonly screencasts: Map<string | undefined, { started: boolean; pending: number }>;
+  /** Active native WebCodecs video stream IDs capturing this tab's GPU surface. */
+  readonly videoStreams: Set<string>;
   readonly onMessage: (
     event: Electron.Event,
     method: string,
@@ -307,6 +310,14 @@ export const make = Effect.gen(function* () {
   const isShown = (key: DesktopBrowserTabKey) => shownTabs.get(keyOf(key)) === true;
   const drawnTabs = new Set<string>();
   const drawWaiters = new Map<string, Set<() => void>>();
+  const videoStreamer = new DesktopVideoStreamer();
+  const stopTabVideoStreams = (tab: AttachedTab) => {
+    if (tab.videoStreams.size === 0) return;
+    for (const streamId of tab.videoStreams) {
+      videoStreamer.stop(streamId);
+    }
+    tab.videoStreams.clear();
+  };
   const emit = (event: DesktopBrowserEventType) => runFork(PubSub.publish(outbox, event));
   const announcement = (key: DesktopBrowserTabKey): ReadonlyArray<DesktopBrowserEventType> => {
     const shown = shownTabs.get(keyOf(key));
@@ -423,7 +434,12 @@ export const make = Effect.gen(function* () {
         } while (uses !== tab.focusUses);
         tab.focusReleasing = false;
         // The last pending command to settle starts another idle wait.
-        if (tab.focusPending.size > 0 || tab.screencasts.size > 0 || waitingHolds(tab)) {
+        if (
+          tab.focusPending.size > 0 ||
+          tab.screencasts.size > 0 ||
+          tab.videoStreams.size > 0 ||
+          waitingHolds(tab)
+        ) {
           return;
         }
         // The agent pauses to think between steps; its tab stays focused until the turn ends.
@@ -443,6 +459,7 @@ export const make = Effect.gen(function* () {
     const active =
       tabs.get(keyOf(tab.key)) === tab &&
       (tab.screencasts.size > 0 ||
+        tab.videoStreams.size > 0 ||
         tab.capturing.size > 0 ||
         tab.frameStalled ||
         tab.waitingScreenshots.some((waiting) => waiting.live()));
@@ -915,6 +932,7 @@ export const make = Effect.gen(function* () {
     tabs.delete(id);
     const announced = tab.stopWaiting === null;
     tab.stopWaiting?.();
+    stopTabVideoStreams(tab);
     tab.relay = null;
     tab.downloadCompletions.clear();
     tab.debuggee.debugger.off("message", tab.onMessage);
@@ -972,6 +990,7 @@ export const make = Effect.gen(function* () {
       agentUsed: false,
       focusReleasing: false,
       screencasts: new Map(),
+      videoStreams: new Set(),
       onMessage: (_event, method, params, sessionId) => {
         if (method === "Page.downloadWillBegin") {
           const guid = (params as { guid?: unknown } | undefined)?.guid;
@@ -1140,11 +1159,48 @@ export const make = Effect.gen(function* () {
         return;
       }
       if (command.value.type === "release") {
+        stopTabVideoStreams(tab);
         dropRelay(tab);
+        syncPainting(tab);
+        releaseFocusWhenIdle(tab);
         return;
       }
       if (command.value.type === "viewerSize") {
         setViewerSize(tab, command.value.size);
+        return;
+      }
+      if (command.value.type === "startVideoStream") {
+        const { streamId, encoderUrl } = command.value;
+        tab.videoStreams.add(streamId);
+        tab.focusUses += 1;
+        setFocusEmulation(tab, true);
+        syncPainting(tab);
+        const started = videoStreamer.start({
+          streamId,
+          webContents: tab.debuggee.webContents,
+          encoderUrl,
+          onFailed: (reason) => {
+            if (tab.videoStreams.delete(streamId)) {
+              syncPainting(tab);
+              releaseFocusWhenIdle(tab);
+            }
+            emit({ type: "videoStreamFailed", ...tab.key, streamId, reason });
+          },
+        });
+        if (!started) {
+          tab.videoStreams.delete(streamId);
+          syncPainting(tab);
+          releaseFocusWhenIdle(tab);
+        }
+        return;
+      }
+      if (command.value.type === "stopVideoStream") {
+        const { streamId } = command.value;
+        videoStreamer.stop(streamId);
+        if (tab.videoStreams.delete(streamId)) {
+          syncPainting(tab);
+          releaseFocusWhenIdle(tab);
+        }
         return;
       }
       if (AGENT_INPUT_COMMAND.test(command.value.message)) tab.agentInputAt = performance.now();
@@ -1201,7 +1257,12 @@ export const make = Effect.gen(function* () {
       // The backend that asked for these sizes has gone.
       Stream.ensuring(
         Effect.sync(() => {
-          for (const tab of tabs.values()) setViewerSize(tab, null);
+          videoStreamer.stopAll();
+          for (const tab of tabs.values()) {
+            tab.videoStreams.clear();
+            syncPainting(tab);
+            setViewerSize(tab, null);
+          }
         }),
       ),
     ),

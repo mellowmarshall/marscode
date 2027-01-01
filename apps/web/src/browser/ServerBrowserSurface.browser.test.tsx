@@ -24,9 +24,19 @@ const mocks = vi.hoisted(() => ({
 vi.mock(import("@t3tools/client-runtime/preview/server-browser-stream"), async (original) => ({
   ...(await original()),
   createPreviewStreamClient: mocks.createClient as never,
+}));
+
+vi.mock(import("@t3tools/client-runtime/preview/video-painter"), async (original) => ({
+  ...(await original()),
   createPreviewFramePainter: (_canvas, onPainted) => {
     mocks.painted = onPainted ?? null;
-    return { paint: () => undefined, stop: () => undefined };
+    return {
+      paint: () => undefined,
+      configureVideo: () => undefined,
+      paintVideo: () => undefined,
+      resetVideo: () => undefined,
+      stop: () => undefined,
+    };
   },
 }));
 

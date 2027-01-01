@@ -6,9 +6,18 @@ import {
   type PreviewStreamHostSetup,
   type PreviewViewportSetting,
 } from "@t3tools/contracts/preview";
+import {
+  decodePreviewVideoFrame,
+  isPreviewVideoFrame,
+  type PreviewVideoCodecName,
+  type PreviewVideoConfig,
+  type PreviewVideoFramePacket,
+} from "@t3tools/shared/previewVideoWire";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { decodeHostSetup, dispatchPreviewStreamServerMessage } from "./serverBrowserStreamWire.ts";
+
+export type { PreviewVideoCodecName, PreviewVideoConfig, PreviewVideoFramePacket };
 
 export const PREVIEW_STREAM_BASE_PATH = "/api/preview-stream";
 
@@ -209,10 +218,14 @@ export interface PreviewStreamTarget {
   readonly interactive?: boolean;
   /** Starts with frame streaming paused while keeping viewer presence attached. */
   readonly paused?: boolean;
+  /** Video codecs this viewer can decode via WebCodecs; empty or omitted uses JPEG. */
+  readonly codecs?: ReadonlyArray<PreviewVideoCodecName>;
 }
 
 export interface PreviewStreamEvents {
   readonly onFrame: (jpeg: ArrayBuffer) => void;
+  readonly onVideoConfig?: (config: PreviewVideoConfig) => void;
+  readonly onVideoFrame?: (packet: PreviewVideoFramePacket) => void;
   readonly onViewport: (viewport: PreviewStreamViewport) => void;
   readonly onProbe?: (probe: PreviewStreamProbe) => void;
   readonly onPointer?: (pointer: PreviewStreamPointer) => void;
@@ -240,12 +253,18 @@ export interface PreviewStreamClient {
    * False when the server cannot (an older one, or not connected yet): reconnect instead.
    */
   readonly setFrameCap: (maxWidth: number, maxHeight: number) => boolean;
+  /** Asks the video encoder for an immediate IDR keyframe (e.g., after resume or decode reset). */
+  readonly requestKeyframe: () => void;
+  /** Switches this session cleanly from WebCodecs video back to JPEG frames. */
+  readonly fallbackToJpeg: () => void;
   readonly stop: () => void;
 }
 
 const ACK_MESSAGE = JSON.stringify({ type: "ack" });
 const PAUSE_MESSAGE = JSON.stringify({ type: "pause" });
 const RESUME_MESSAGE = JSON.stringify({ type: "resume" });
+const KEYFRAME_MESSAGE = JSON.stringify({ type: "requestKeyframe" });
+const FALLBACK_MESSAGE = JSON.stringify({ type: "videoFallback" });
 export function createPreviewStreamClient(
   target: PreviewStreamTarget,
   events: PreviewStreamEvents,
@@ -263,9 +282,13 @@ export function createPreviewStreamClient(
     });
     if (target.interactive === false) query.set("interactive", "false");
     if (paused) query.set("paused", "true");
+    if (!videoDisabled && target.codecs && target.codecs.length > 0 && events.onVideoFrame) {
+      query.set("codecs", target.codecs.join(","));
+    }
     return withDeviceHubQuery(`${target.access.wsBase}/ws?${query.toString()}`, target.access);
   };
   let stopped = false;
+  let videoDisabled = false;
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
@@ -311,6 +334,12 @@ export function createPreviewStreamClient(
         ws.send(ACK_MESSAGE);
         // An empty message is the server timing the link by its ack.
         if (event.data.byteLength === 0) return;
+        if (isPreviewVideoFrame(event.data)) {
+          if (paused) return;
+          const packet = decodePreviewVideoFrame(event.data);
+          if (packet !== null) events.onVideoFrame?.(packet);
+          return;
+        }
         if (paused) pausedFrame = event.data;
         else events.onFrame(event.data);
         return;
@@ -401,6 +430,9 @@ export function createPreviewStreamClient(
       paused = nextPaused;
       if (socket?.readyState === WebSocket.OPEN) {
         socket.send(nextPaused ? PAUSE_MESSAGE : RESUME_MESSAGE);
+        if (!nextPaused && !videoDisabled && events.onVideoFrame) {
+          socket.send(KEYFRAME_MESSAGE);
+        }
       }
       const frame = pausedFrame;
       pausedFrame = null;
@@ -416,6 +448,18 @@ export function createPreviewStreamClient(
       socket.send(JSON.stringify({ type: "frameCap", maxWidth, maxHeight }));
       return true;
     },
+    requestKeyframe: () => {
+      if (!stopped && !videoDisabled && socket?.readyState === WebSocket.OPEN) {
+        socket.send(KEYFRAME_MESSAGE);
+      }
+    },
+    fallbackToJpeg: () => {
+      if (stopped || videoDisabled) return;
+      videoDisabled = true;
+      if (socket?.readyState === WebSocket.OPEN) {
+        socket.send(FALLBACK_MESSAGE);
+      }
+    },
     stop: () => {
       stopped = true;
       if (retryTimer !== null) clearTimeout(retryTimer);
@@ -426,57 +470,6 @@ export function createPreviewStreamClient(
       withdrawFileChooser();
       withdrawSelectMenu();
       ws?.close();
-    },
-  };
-}
-
-export interface PreviewFramePainter {
-  readonly paint: (jpeg: ArrayBuffer) => void;
-  readonly stop: () => void;
-}
-
-/** One decode at a time, keeping only the latest waiting frame for slow viewers. */
-export function createPreviewFramePainter(
-  canvas: HTMLCanvasElement,
-  onPainted?: () => void,
-): PreviewFramePainter {
-  const context = canvas.getContext("2d");
-  let stopped = false;
-  let decoding = false;
-  let waiting: ArrayBuffer | null = null;
-  const draw = (jpeg: ArrayBuffer) => {
-    decoding = true;
-    void createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }))
-      .then((bitmap) => {
-        if (stopped || !context) {
-          bitmap.close();
-          return;
-        }
-        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-          canvas.width = bitmap.width;
-          canvas.height = bitmap.height;
-        }
-        context.drawImage(bitmap, 0, 0);
-        bitmap.close();
-        onPainted?.();
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        decoding = false;
-        const next = waiting;
-        waiting = null;
-        if (next && !stopped) draw(next);
-      });
-  };
-  return {
-    paint: (jpeg) => {
-      if (stopped) return;
-      if (decoding) waiting = jpeg;
-      else draw(jpeg);
-    },
-    stop: () => {
-      stopped = true;
-      waiting = null;
     },
   };
 }

@@ -63,6 +63,10 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
+import {
+  PREVIEW_VIDEO_FLAG_KEY,
+  type PreviewVideoCodecName,
+} from "@t3tools/shared/previewVideoWire";
 import { resolvePreviewViewport } from "@t3tools/shared/previewViewport";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -103,6 +107,10 @@ import * as PreviewManager from "./Manager.ts";
 import * as ServerBrowserPage from "./ServerBrowserPage.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
+import {
+  createPreviewViewerVideoBridge,
+  type PreviewViewerVideoBridge,
+} from "./PreviewViewerVideoBridge.ts";
 import {
   grantPreviewPermissions,
   pagePainting,
@@ -258,6 +266,20 @@ export type ServerBrowserViewerOutput =
       /** Called once the viewer has the frame, unlike `ack`, which a fast link runs early. */
       readonly onReceived?: () => void;
     }
+  | {
+      readonly _tag: "videoConfig";
+      readonly codec: string;
+      readonly width: number;
+      readonly height: number;
+      readonly generation: number;
+    }
+  | {
+      readonly _tag: "videoFrame";
+      readonly data: Uint8Array;
+      readonly key: boolean;
+      /** Called once the viewer acknowledges this video packet. */
+      readonly onReceived?: () => void;
+    }
   | { readonly _tag: "viewport"; readonly width: number; readonly height: number }
   | {
       readonly _tag: "control";
@@ -320,6 +342,12 @@ export interface ServerBrowserViewer {
   readonly setPaused: (paused: boolean) => Effect.Effect<void>;
   /** Changes the frame size cap without detaching, so control stays with this viewer. */
   readonly setFrameCap: (maxWidth: number, maxHeight: number) => Effect.Effect<void>;
+  /** Requests an immediate video IDR keyframe when WebCodecs video streaming is active. */
+  readonly requestKeyframe?: () => Effect.Effect<void>;
+  /** Switches this viewer cleanly from WebCodecs video back to JPEG frames. */
+  readonly disableVideo?: () => Effect.Effect<void>;
+  /** Adjusts the WebCodecs video encoder target bitrate in bits per second. */
+  readonly setVideoBitrate?: (bitrate: number) => Effect.Effect<void>;
 }
 
 export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effect<void>;
@@ -335,6 +363,7 @@ export class ServerBrowser extends Context.Service<
       readonly quality: number;
       readonly canOperate: boolean;
       readonly paused?: boolean;
+      readonly codecs?: ReadonlyArray<PreviewVideoCodecName>;
     }) => Effect.Effect<
       ServerBrowserViewer,
       ServerBrowserTabNotFoundError | ServerBrowserLaunchError,
@@ -669,6 +698,7 @@ const make = Effect.gen(function* () {
   const launchersDir = NodePath.join(config.stateDir, "server-browser", "launchers");
 
   const tabs = new Map<string, ServerTab>();
+  const desktopVideoFailureListeners = new Map<string, (reason: string) => void>();
   const pendingTabs = new Map<
     string,
     {
@@ -4079,12 +4109,21 @@ const make = Effect.gen(function* () {
     let liveFrameGeneration = 0;
     let maxWidth = Math.max(1, Math.round(input.maxWidth));
     let maxHeight = Math.max(1, Math.round(input.maxHeight));
+    let videoBridge: PreviewViewerVideoBridge | null = null;
+    yield* Effect.addFinalizer(() =>
+      videoBridge
+        ? Effect.promise(() => videoBridge!.close().catch(Function.constVoid))
+        : Effect.void,
+    );
+    const isVideoActive = () => videoBridge?.active() === true;
+    const isDisplayVideoActive = () => isVideoActive() && videoBridge?.mode === "display";
+    const isFramesVideoActive = () => isVideoActive() && videoBridge?.mode === "frames";
     const startScreencast = (scale: number) => {
       screencastScale = scale;
       screencastParams = screencastParams.then(async () => {
-        if (tab.capturing > 0 || streamPaused || viewerClosed) return;
+        if (tab.capturing > 0 || streamPaused || viewerClosed || isDisplayVideoActive()) return;
         await session.send("Page.stopScreencast").catch(Function.constVoid);
-        if (tab.capturing > 0 || streamPaused || viewerClosed) return;
+        if (tab.capturing > 0 || streamPaused || viewerClosed || isDisplayVideoActive()) return;
         await session
           .send("Page.startScreencast", {
             format: "jpeg",
@@ -4095,6 +4134,20 @@ const make = Effect.gen(function* () {
           .catch(Function.constVoid);
       });
       return screencastParams;
+    };
+    const pushVideoFrame = (packet: Uint8Array) => {
+      if (viewerClosed || streamPaused) return;
+      const size = currentPageSize(tab);
+      const sent = { size, resized: sizesDiffer(size, lastFrame?.size) };
+      const onReceived = () => {
+        receivedFrame = sent;
+      };
+      const key = (packet[4]! & PREVIEW_VIDEO_FLAG_KEY) !== 0;
+      if (Queue.offerUnsafe(output, { _tag: "videoFrame", data: packet, key, onReceived })) {
+        lastFrame = sent;
+        return;
+      }
+      videoBridge?.requestKeyframe();
     };
     const pushFrame = (data: Buffer, size: PageSize | null, ack: Effect.Effect<void>) => {
       if (isDuplicateFrame(data, size)) {
@@ -4129,6 +4182,7 @@ const make = Effect.gen(function* () {
       }, SCREENCAST_SETTLE_MS);
     };
     const pushStill = async (crispRecovery: boolean) => {
+      if (isDisplayVideoActive()) return;
       const requestedGeneration = liveFrameGeneration;
       const requestedStreamGeneration = streamGeneration;
       let captureGeneration = requestedGeneration;
@@ -4137,6 +4191,7 @@ const make = Effect.gen(function* () {
         if (
           viewerClosed ||
           streamPaused ||
+          isDisplayVideoActive() ||
           streamGeneration !== requestedStreamGeneration ||
           (!crispRecovery && liveFrameGeneration !== requestedGeneration)
         ) {
@@ -4151,7 +4206,13 @@ const make = Effect.gen(function* () {
           ...(tab.dialog === null ? { maxWidth, maxHeight } : {}),
         });
       }).catch(() => null);
-      if (viewerClosed || streamPaused || streamGeneration !== requestedStreamGeneration || !data) {
+      if (
+        viewerClosed ||
+        streamPaused ||
+        isDisplayVideoActive() ||
+        streamGeneration !== requestedStreamGeneration ||
+        !data
+      ) {
         return;
       }
       if (liveFrameGeneration !== captureGeneration) {
@@ -4164,10 +4225,12 @@ const make = Effect.gen(function* () {
         }
         return;
       }
-      if (
-        pushFrame(Buffer.from(data, "base64"), size, Effect.void) === "dropped" &&
-        !crispRecovery
-      ) {
+      const buffer = Buffer.from(data, "base64");
+      if (isFramesVideoActive() && videoBridge?.pushJpegFrame(buffer)) {
+        lastFrameData = buffer;
+        return;
+      }
+      if (pushFrame(buffer, size, Effect.void) === "dropped" && !crispRecovery) {
         mayHaveDropped = true;
         scheduleSettle();
       }
@@ -4190,10 +4253,14 @@ const make = Effect.gen(function* () {
       refusedButtons.add(message.button);
       // Chromium can draw no frame after a resize, and an idle page never sends another.
       if (sizesDiffer(lastFrame?.size, current) && !recovering) {
-        recovering = true;
-        void pushStill(true).finally(() => {
-          recovering = false;
-        });
+        if (isDisplayVideoActive()) {
+          videoBridge?.requestKeyframe();
+        } else {
+          recovering = true;
+          void pushStill(true).finally(() => {
+            recovering = false;
+          });
+        }
       }
       return true;
     };
@@ -4213,6 +4280,8 @@ const make = Effect.gen(function* () {
             mayHaveDropped = true;
             if (settleTimer === null) scheduleSettle();
           }
+        } else if (next._tag === "videoFrame") {
+          videoBridge?.requestKeyframe();
         }
         // State a stalled viewer cannot miss compacts its backlog. It runs
         // synchronously so an older compaction can never land after a newer one.
@@ -4222,6 +4291,7 @@ const make = Effect.gen(function* () {
             "reconnect",
             "control",
             "viewport",
+            "videoConfig",
             "fileChooser",
             "selectMenu",
             "selectMenuClosed",
@@ -4231,22 +4301,33 @@ const make = Effect.gen(function* () {
           if (dropped._tag === "Failure") return;
           const items = [...dropped.value, next];
           // Without its latest size and control the viewer cannot map input at all.
-          const state = (["control", "viewport"] as const).flatMap(
+          const state = (["control", "viewport", "videoConfig"] as const).flatMap(
             (tag) => items.findLast((item) => item._tag === tag) ?? [],
           );
           // Everything else is one-time; if it no longer fits, the oldest goes first.
           const rest = items.filter(
-            (item) => item._tag !== "frame" && item._tag !== "control" && item._tag !== "viewport",
+            (item) =>
+              item._tag !== "frame" &&
+              item._tag !== "videoFrame" &&
+              item._tag !== "control" &&
+              item._tag !== "viewport" &&
+              item._tag !== "videoConfig",
           );
           for (const item of [...rest.slice(state.length - VIEWER_OUTPUT_LIMIT), ...state])
             Queue.offerUnsafe(output, item);
           let droppedFrame = false;
+          let droppedVideoFrame = false;
           for (const item of dropped.value) {
             if (item._tag === "frame") {
               droppedFrame = true;
               lastFrameData = null;
               runFork(item.ack);
+            } else if (item._tag === "videoFrame") {
+              droppedVideoFrame = true;
             }
+          }
+          if (droppedVideoFrame && !viewerClosed && !streamPaused) {
+            videoBridge?.requestKeyframe();
           }
           if (droppedFrame && !viewerClosed && !streamPaused) {
             mayHaveDropped = true;
@@ -4255,12 +4336,13 @@ const make = Effect.gen(function* () {
         }
       },
       pause: () => {
+        if (isDisplayVideoActive()) return Promise.resolve();
         screencastParams = screencastParams.then(() =>
           session.send("Page.stopScreencast").then(Function.constVoid, Function.constVoid),
         );
         return screencastParams;
       },
-      resume: () => startScreencast(screencastScale),
+      resume: () => (isDisplayVideoActive() ? Promise.resolve() : startScreencast(screencastScale)),
       paused: streamPaused,
       scrolledAt: 0,
       requestedSize: null,
@@ -4309,8 +4391,56 @@ const make = Effect.gen(function* () {
         settleTimer = null;
       }),
     );
+    const requestedCodecs = input.codecs ?? [];
+    if (requestedCodecs.length > 0) {
+      const videoMode = tab.desktop && desktopChannel.available ? "display" : "frames";
+      videoBridge = createPreviewViewerVideoBridge({
+        mode: videoMode,
+        codecs: requestedCodecs,
+        maxWidth,
+        maxHeight,
+        paused: streamPaused,
+        ...(videoMode === "display"
+          ? {
+              startDesktop: (streamId, encoderUrl, onFailed) => {
+                const key = { threadId: tab.threadId, tabId: tab.tabId };
+                desktopVideoFailureListeners.set(streamId, onFailed);
+                runFork(
+                  desktopChannel.startVideoStream(key, streamId, encoderUrl).pipe(Effect.ignore),
+                );
+                return async () => {
+                  desktopVideoFailureListeners.delete(streamId);
+                  await runPromise(
+                    desktopChannel.stopVideoStream(key, streamId).pipe(Effect.ignore),
+                  );
+                };
+              },
+            }
+          : { openScratchPage: () => contexts.scratchPage() }),
+        callbacks: {
+          onConfig: (config) => {
+            if (viewerClosed) return;
+            viewer.push({ _tag: "videoConfig", ...config });
+          },
+          onPacket: (packet) => {
+            pushVideoFrame(packet);
+          },
+          onFallback: () => {
+            if (viewerClosed || streamPaused) return;
+            lastFrameData = null;
+            if (videoMode === "display") {
+              void startScreencast(1).then(() => {
+                if (!viewerClosed && !streamPaused) void pushStill(false);
+              });
+            } else {
+              void pushStill(false);
+            }
+          },
+        },
+      });
+    }
     session.on("Page.screencastFrame", (frame) => {
-      if (viewerClosed || streamPaused) {
+      if (viewerClosed || streamPaused || isDisplayVideoActive()) {
         void session
           .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
           .catch(Function.constVoid);
@@ -4342,6 +4472,12 @@ const make = Effect.gen(function* () {
         if (!motion || settleTimer === null) scheduleSettle();
         return;
       }
+      if (isFramesVideoActive() && videoBridge?.pushJpegFrame(data)) {
+        lastFrameData = data;
+        runFork(ack);
+        scheduleSettle();
+        return;
+      }
       const arrivedAt = Date.now();
       recentFrames.push(arrivedAt);
       while (recentFrames[0]! < arrivedAt - SCREENCAST_MOTION_WINDOW_MS) recentFrames.shift();
@@ -4363,7 +4499,7 @@ const make = Effect.gen(function* () {
       scheduleSettle();
     });
     void broadcastViewport(tab).catch(Function.constVoid);
-    if (!streamPaused) {
+    if (!streamPaused && !isDisplayVideoActive()) {
       const generationBeforeStart = liveFrameGeneration;
       yield* Effect.promise(() => untilEnded(tab, startScreencast(1)));
       // An idle page does not repaint for a new screencast, so the viewer
@@ -4378,6 +4514,7 @@ const make = Effect.gen(function* () {
           if (viewerClosed || streamPaused === paused) return;
           streamPaused = paused;
           viewer.paused = paused;
+          videoBridge?.setPaused(paused);
           syncPainting(tab);
           if (!paused) tab.onViewerActive?.();
           streamGeneration += 1;
@@ -4403,6 +4540,7 @@ const make = Effect.gen(function* () {
             return;
           }
           lastFrameData = null;
+          if (isDisplayVideoActive()) return;
           const generationBeforeStart = liveFrameGeneration;
           await startScreencast(1);
           if (
@@ -4423,7 +4561,8 @@ const make = Effect.gen(function* () {
           if (viewerClosed || (nextWidth === maxWidth && nextHeight === maxHeight)) return;
           maxWidth = nextWidth;
           maxHeight = nextHeight;
-          if (streamPaused) return;
+          videoBridge?.setFrameCap(nextWidth, nextHeight);
+          if (streamPaused || isDisplayVideoActive()) return;
           const currentStreamGeneration = streamGeneration;
           const generationBeforeStart = liveFrameGeneration;
           await startScreencast(screencastScale);
@@ -4437,10 +4576,25 @@ const make = Effect.gen(function* () {
           }
         }),
     );
+    const requestKeyframe: NonNullable<ServerBrowserViewer["requestKeyframe"]> = () =>
+      Effect.sync(() => {
+        if (!viewerClosed) videoBridge?.requestKeyframe();
+      });
+    const disableVideo: NonNullable<ServerBrowserViewer["disableVideo"]> = () =>
+      Effect.sync(() => {
+        if (!viewerClosed) videoBridge?.disable("viewer requested JPEG fallback");
+      });
+    const setVideoBitrate: NonNullable<ServerBrowserViewer["setVideoBitrate"]> = (bitrate) =>
+      Effect.sync(() => {
+        if (!viewerClosed) videoBridge?.setBitrate(bitrate);
+      });
     return {
       output,
       setPaused,
       setFrameCap,
+      requestKeyframe,
+      disableVideo,
+      setVideoBitrate,
       input: (raw: unknown) => {
         // Read before the input queues, while it is still the picture the viewer aimed at.
         const aimedAt = receivedFrame;
@@ -4546,6 +4700,14 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         const tab = tabs.get(tabKey(key.threadId, key.tabId));
         if (tab?.desktop) dropTab(tab, false);
+      }),
+    ),
+    Effect.forkScoped,
+  );
+  yield* desktopChannel.videoStreamFailures.pipe(
+    Stream.runForEach((event) =>
+      Effect.sync(() => {
+        desktopVideoFailureListeners.get(event.streamId)?.(event.reason);
       }),
     ),
     Effect.forkScoped,

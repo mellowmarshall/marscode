@@ -395,7 +395,11 @@ export function mergeLearnedRoutes(input: {
       url.protocol === "http:" &&
       sharedCredential !== undefined &&
       !tailscaleOrigins.has(url.origin) &&
-      !tokenAllowsPlainHttp(saved, sharedCredential)
+      !tokenAllowsPlainHttp(
+        saved,
+        sharedCredential,
+        directAddressKind(url.hostname, tailscaleOrigins.has(url.origin)),
+      )
     ) {
       continue;
     }
@@ -435,20 +439,19 @@ export function mergeLearnedRoutes(input: {
   return signature(saved) === signature(next) ? null : next;
 }
 
-// A paired token goes to a plain HTTP address outside the tailnet only when
-// it was paired that way, so a token paired over HTTPS, loopback, or the
-// tailnet keeps to the transports it was issued for.
+// Allows plain HTTP for tokens paired over plain HTTP on LAN/public, or onto private LAN
+// when paired over plain HTTP on tailnet (never downgrading HTTPS/loopback tokens).
 function tokenAllowsPlainHttp(
   routes: ReadonlyArray<ConnectionRoute>,
   credentialId: string,
+  targetKind: ConnectionRouteKind,
 ): boolean {
   const credentialRoute = routes.find((route) => connectionRouteId(route.target) === credentialId);
-  return (
-    credentialRoute !== undefined &&
-    routeHttpBaseUrl(credentialRoute)?.startsWith("http:") === true &&
-    (connectionRouteKind(credentialRoute) === "lan" ||
-      connectionRouteKind(credentialRoute) === "public")
-  );
+  if (credentialRoute === undefined) return false;
+  if (routeHttpBaseUrl(credentialRoute)?.startsWith("http:") !== true) return false;
+  const credentialKind = connectionRouteKind(credentialRoute);
+  if (credentialKind === "lan" || credentialKind === "public") return true;
+  return credentialKind === "tailnet" && targetKind === "lan";
 }
 
 /**
@@ -470,7 +473,8 @@ export function sendsTokenInClear(
   }
   const credentialId = credentialConnectionId(connectionRouteId(route.target));
   return (
-    credentialId !== connectionRouteId(route.target) && !tokenAllowsPlainHttp(routes, credentialId)
+    credentialId !== connectionRouteId(route.target) &&
+    !tokenAllowsPlainHttp(routes, credentialId, connectionRouteKind(route))
   );
 }
 

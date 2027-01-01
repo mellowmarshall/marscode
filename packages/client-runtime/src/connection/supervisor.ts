@@ -573,12 +573,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       );
       handled = updated === undefined ? undefined : fingerprint;
       if (updated === undefined) return false;
+      if (!(yield* isLiveLease(lease))) return true;
       if (Option.isSome(updated)) {
-        if (!(yield* isLiveLease(lease))) return true;
         yield* Ref.set(currentEntry, updated.value);
-        if (requestUpgrade) {
-          yield* requestBetterRouteCheck(lease);
-        }
+      }
+      if (requestUpgrade && (Option.isSome(updated) || reported.length > 0)) {
+        // Clear silent-route backoff so a peer returning to the LAN upgrades immediately.
+        yield* forgetSilentRoutes;
+        yield* requestBetterRouteCheck(lease);
       }
       return true;
     });

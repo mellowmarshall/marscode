@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE } from "@t3tools/contracts/preview";
+import {
+  encodePreviewVideoFrame,
+  PREVIEW_VIDEO_CODEC_ID_H264,
+} from "@t3tools/shared/previewVideoWire";
 
 import { createPreviewStreamClient, type PreviewStreamControl } from "./serverBrowserStream.ts";
 
@@ -378,5 +382,75 @@ describe("preview stream downloads", () => {
       sizeBytes: 3,
       url: "http://preview.test/api/preview-stream/download?threadId=thread&tabId=tab&id=d1&wsTicket=ticket",
     });
+  });
+
+  it("advertises WebCodecs codecs, routes T3V1 packets to onVideoFrame, requests keyframes, and falls back cleanly to JPEG", () => {
+    vi.useFakeTimers();
+    try {
+      const onFrame = vi.fn();
+      const onVideoConfig = vi.fn();
+      const onVideoFrame = vi.fn();
+      const client = createPreviewStreamClient(
+        { ...target, codecs: ["h264", "vp8"] },
+        {
+          onFrame,
+          onVideoConfig,
+          onVideoFrame,
+          onViewport: vi.fn(),
+          onConnectedChange: vi.fn(),
+          onUnauthorized: vi.fn(),
+        },
+      );
+      const firstSocket = FakeSocket.current;
+      expect(new URL(firstSocket.url).searchParams.get("codecs")).toBe("h264,vp8");
+
+      firstSocket.message(
+        JSON.stringify({
+          type: "videoConfig",
+          codec: "avc1.42E028",
+          width: 1280,
+          height: 800,
+          generation: 1,
+        }),
+      );
+      expect(onVideoConfig).toHaveBeenCalledWith({
+        codec: "avc1.42E028",
+        width: 1280,
+        height: 800,
+        generation: 1,
+      });
+
+      const videoBytes = encodePreviewVideoFrame({
+        key: true,
+        codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+        generation: 1,
+        timestampUs: 33_333,
+        payload: new Uint8Array([0, 0, 0, 1, 0x65]),
+      });
+      firstSocket.message(
+        videoBytes.buffer.slice(
+          videoBytes.byteOffset,
+          videoBytes.byteOffset + videoBytes.byteLength,
+        ),
+      );
+      expect(onVideoFrame).toHaveBeenCalledTimes(1);
+      expect(onFrame).not.toHaveBeenCalled();
+      expect(firstSocket.sent).toEqual(['{"type":"ack"}']);
+
+      // Unpausing requests an immediate keyframe.
+      client.setPaused(true);
+      client.setPaused(false);
+      expect(firstSocket.sent).toContain('{"type":"requestKeyframe"}');
+
+      // Falling back notifies the server and drops codecs= on reconnect.
+      client.fallbackToJpeg();
+      expect(firstSocket.sent).toContain('{"type":"videoFallback"}');
+      firstSocket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
+      vi.advanceTimersByTime(500);
+      expect(new URL(FakeSocket.current.url).searchParams.get("codecs")).toBeNull();
+      client.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

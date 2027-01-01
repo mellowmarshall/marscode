@@ -5,6 +5,7 @@ import {
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   PreviewStreamHostSetup,
 } from "@t3tools/contracts/preview";
+import { parseRequestedPreviewVideoCodecs } from "@t3tools/shared/previewVideoWire";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -25,6 +26,7 @@ import { assetResponseHeaders } from "../http.ts";
 import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { makePreviewFrameWindow } from "./PreviewFrameWindow.ts";
+import { makePreviewVideoPacer } from "./PreviewVideoPacer.ts";
 import * as ServerBrowser from "./ServerBrowser.ts";
 import { requestUrl } from "../requestUrl.ts";
 
@@ -50,14 +52,13 @@ const intParam = (params: URLSearchParams, name: string, fallback: number, max: 
 
 type Frame = Extract<ServerBrowser.ServerBrowserViewerOutput, { readonly _tag: "frame" }>;
 
-const isAck = (message: unknown) =>
-  typeof message === "object" && message !== null && "type" in message && message.type === "ack";
+type InFlightBinary =
+  | { readonly kind: "probe" }
+  | { readonly kind: "jpeg"; readonly frame: Frame; readonly ack: Effect.Effect<void> | null }
+  | { readonly kind: "video"; readonly sentAt: number; readonly onReceived?: () => void };
 
-const isPause = (message: unknown) =>
-  typeof message === "object" && message !== null && "type" in message && message.type === "pause";
-
-const isResume = (message: unknown) =>
-  typeof message === "object" && message !== null && "type" in message && message.type === "resume";
+const isMessageType = (message: unknown, type: string) =>
+  typeof message === "object" && message !== null && "type" in message && message.type === type;
 
 const asFrameCap = (message: unknown) =>
   typeof message === "object" &&
@@ -104,6 +105,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
   const canOperate =
     session.scopes.includes(AuthPreviewOperateScope) && params.get("interactive") !== "false";
   const paused = params.get("paused") === "true";
+  const codecs = parseRequestedPreviewVideoCodecs(params.get("codecs"));
   const threadId = params.get("threadId") ?? "";
   const tabId = params.get("tabId") ?? "";
   if (threadId.length === 0 || tabId.length === 0) {
@@ -121,6 +123,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
           maxHeight: intParam(params, "maxHeight", 800, MAX_FRAME_HEIGHT),
           quality: intParam(params, "quality", DEFAULT_QUALITY, 100),
           ...(paused ? { paused: true } : {}),
+          ...(codecs.length > 0 ? { codecs } : {}),
         })
         .pipe(
           Effect.map((viewer) => ({ _tag: "attached" as const, viewer })),
@@ -175,10 +178,11 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       // it, so replies never queue behind stale images on a slow link. Only a link measured
       // as fast carries several unacked frames.
       const window = makePreviewFrameWindow();
+      const videoPacer = makePreviewVideoPacer();
       let streamPaused = paused;
       let pending: Frame | null = null;
-      // Each unacked frame, with Chromium's ack unless it has been released.
-      const held: Array<{ readonly frame: Frame; readonly ack: Effect.Effect<void> | null }> = [];
+      // Unified FIFO queue matching every binary WebSocket message to its viewer `ack`.
+      const inFlight: Array<InFlightBinary> = [];
       const disconnectSlowViewer = Effect.sync(() => transport.destroy()).pipe(
         Effect.andThen(Effect.interrupt),
       );
@@ -201,16 +205,28 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         // Viewers ack every binary message and cannot decode an empty one, so it paints
         // nothing and its ack times the link without an image on it.
         const probing = window.idle();
-        if (probing) window.sent(now, true);
+        if (probing) {
+          window.sent(now, true);
+          inFlight.push({ kind: "probe" });
+        }
         window.sent(now, false);
         // On a fast link Chromium is released at once: waiting for the viewer would cap
         // capture at the frames Chromium leaves unacked per round trip.
         const release = window.fast();
-        held.push({ frame, ack: release ? null : frame.ack });
+        inFlight.push({ kind: "jpeg", frame, ack: release ? null : frame.ack });
         // One write, so no other frame can come between the empty message and its image.
         yield* writeAll(probing ? [LATENCY_PROBE, frame.data] : [frame.data]);
         if (release) yield* Effect.forkScoped(frame.ack);
       });
+      const applyVideoHints = (requestKeyframe: boolean, nextBitrate: number | null) =>
+        Effect.andThen(
+          nextBitrate !== null && viewer.setVideoBitrate
+            ? viewer.setVideoBitrate(nextBitrate).pipe(Effect.forkScoped, Effect.asVoid)
+            : Effect.void,
+          requestKeyframe && viewer.requestKeyframe
+            ? viewer.requestKeyframe().pipe(Effect.forkScoped, Effect.asVoid)
+            : Effect.void,
+        );
       const sendOutput = Effect.zip(Queue.take(viewer.output), Clock.currentTimeMillis).pipe(
         Effect.flatMap(([output, now]) => {
           switch (output._tag) {
@@ -227,6 +243,27 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
                 superseded ? Effect.forkScoped(superseded.ack) : Effect.void,
                 sending ? sendFrame(output, now) : Effect.void,
               );
+            }
+            case "videoConfig": {
+              videoPacer.onConfig();
+              const { _tag: type, ...data } = output;
+              return write(JSON.stringify({ type, ...data }));
+            }
+            case "videoFrame": {
+              if (streamPaused) return Effect.void;
+              const decision = videoPacer.admit({
+                key: output.key,
+                writableLength: transport.writableLength,
+                now,
+              });
+              const hints = applyVideoHints(decision.requestKeyframe, decision.nextBitrate);
+              if (decision.decision === "drop") return hints;
+              inFlight.push({
+                kind: "video",
+                sentAt: now,
+                ...(output.onReceived ? { onReceived: output.onReceived } : {}),
+              });
+              return Effect.andThen(hints, write(output.data));
             }
             case "viewport":
             case "control":
@@ -254,15 +291,26 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       // Incoming messages share the session span; frame acknowledgements are frequent.
       const receive = Effect.fnUntraced(function* (chunk: Uint8Array | string) {
         const message = parseMessage(chunk);
-        if (isPause(message) || isResume(message)) {
-          const nextPaused = isPause(message);
+        if (isMessageType(message, "pause") || isMessageType(message, "resume")) {
+          const nextPaused = isMessageType(message, "pause");
           streamPaused = nextPaused;
+          if (nextPaused) videoPacer.onPaused();
           const dropped = nextPaused ? pending : null;
           if (nextPaused) pending = null;
           return yield* Effect.andThen(
             dropped ? Effect.forkScoped(dropped.ack) : Effect.void,
             viewer.setPaused(nextPaused).pipe(Effect.forkScoped, Effect.asVoid),
           );
+        }
+        if (isMessageType(message, "requestKeyframe")) {
+          return yield* viewer.requestKeyframe
+            ? viewer.requestKeyframe().pipe(Effect.forkScoped, Effect.asVoid)
+            : Effect.void;
+        }
+        if (isMessageType(message, "videoFallback")) {
+          return yield* viewer.disableVideo
+            ? viewer.disableVideo().pipe(Effect.forkScoped, Effect.asVoid)
+            : Effect.void;
         }
         const frameCap = asFrameCap(message);
         if (frameCap !== null) {
@@ -273,18 +321,26 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         }
         // Ownership serializes actions in the service. Keep reading so dialog
         // replies and takeover can unblock an action already waiting on the page.
-        if (!isAck(message))
+        if (!isMessageType(message, "ack"))
           return yield* canOperate
             ? viewer.input(message).pipe(Effect.forkScoped, Effect.asVoid)
             : Effect.void;
         const now = yield* Clock.currentTimeMillis;
-        const received = window.acked(now) === "frame" ? held.shift() : undefined;
-        received?.frame.onReceived?.();
+        const entry = inFlight.shift();
+        if (entry === undefined) return;
+        if (entry.kind === "video") {
+          entry.onReceived?.();
+          const { nextBitrate } = videoPacer.onAck(entry.sentAt, now);
+          return yield* applyVideoHints(false, nextBitrate);
+        }
+        window.acked(now);
+        if (entry.kind === "probe") return;
+        entry.frame.onReceived?.();
         const next = !streamPaused && window.canSend(now) ? pending : null;
         if (next !== null) pending = null;
         // Forked: Chromium acks are paced and must not hold up input.
         return yield* Effect.andThen(
-          received?.ack ? Effect.forkScoped(received.ack) : Effect.void,
+          entry.ack ? Effect.forkScoped(entry.ack) : Effect.void,
           next ? sendFrame(next, now) : Effect.void,
         );
       });

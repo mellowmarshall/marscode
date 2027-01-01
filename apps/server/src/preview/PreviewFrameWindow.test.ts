@@ -104,3 +104,15 @@ it("a link that gets slower goes back to one frame at a time once its acks say s
   link.stream(3_000);
   expect(link.stream(120_000).mostInFlight).toBe(1);
 });
+
+it("stays fast through periodic Wi-Fi jitter spikes and retains fast mode across short reading pauses", () => {
+  const link = makeLink({ latencyMs: 12, transferMs: 5, lateAck: { every: 4, ms: 38 } });
+  link.stream(1_000);
+  const steady = link.stream(5_000);
+  expect(steady.sent).toBeGreaterThan(140);
+
+  // Reading a page for 10 seconds does not discard the measured link speed.
+  link.idle(10_000);
+  const resumed = link.stream(1_000);
+  expect(resumed.sent).toBeGreaterThan(25);
+});

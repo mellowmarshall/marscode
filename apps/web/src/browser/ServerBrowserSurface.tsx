@@ -1,5 +1,4 @@
 import {
-  createPreviewFramePainter,
   createPreviewStreamClient,
   previewStreamControlLabel,
   previewStreamModifiers,
@@ -8,6 +7,7 @@ import {
   type PreviewStreamControl,
   type PreviewStreamDownload,
   type PreviewStreamFileChooser,
+  type PreviewVideoCodecName,
   uploadPreviewStreamFiles,
   type PreviewStreamInput,
   type PreviewStreamMouseButton,
@@ -16,6 +16,10 @@ import {
   type PreviewStreamViewport,
   previewStreamHostSetupMessage,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
+import {
+  createPreviewFramePainter,
+  probeSupportedPreviewVideoCodecs,
+} from "@t3tools/client-runtime/preview/video-painter";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PreviewStreamHostSetup, PreviewViewportSetting } from "@t3tools/contracts/preview";
 import {
@@ -548,123 +552,149 @@ export function ServerBrowserSurface(props: {
     )
       return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-    const painter = createPreviewFramePainter(canvas, () => {
-      if (hasFrameRef.current) return;
-      hasFrameRef.current = true;
-      syncNoFrameTimer(true);
-      setFramesStalled(false);
-      firstFrame();
-    });
-    const client = createPreviewStreamClient(
-      {
-        access,
-        threadId,
-        tabId,
-        maxWidth: cap.width,
-        maxHeight: cap.height,
-        paused: getDocumentHidden(),
+    let disposed = false;
+    let activeClient: PreviewStreamClient | null = null;
+    const painter = createPreviewFramePainter(
+      canvas,
+      () => {
+        if (hasFrameRef.current) return;
+        hasFrameRef.current = true;
+        syncNoFrameTimer(true);
+        setFramesStalled(false);
+        firstFrame();
       },
       {
-        onFrame: (jpeg) => {
-          unauthorizedRef.current = 0;
-          painter.paint(jpeg);
-        },
-        onProbe: (result) => {
-          if (controlRef.current?.controller !== "you") return;
-          lastProbeRef.current = { ...result, at: performance.now() };
-          const probe = probeRef.current;
-          if (!probe || probe.x !== result.x || probe.y !== result.y) return;
-          probe.editable = result.editable;
-          probe.answered = true;
-          if (!probe.tapped) return;
-          probeRef.current = null;
-          if (result.editable) inputRef.current?.focus({ preventScroll: true });
-          else inputRef.current?.blur();
-        },
-        onPointer: (pointer) => {
-          const placed = placeAgentCursor(pointer, canvasRef.current, viewportRef.current);
-          if (placed) setAgentCursor(placed);
-        },
-        onClipboard: (text) => void copyPageText(text),
-        onDownload: (download) => downloadReady(download),
-        onPopup: popupOpened,
-        onFileChooser: setFileChooser,
-        onSelectMenu: setSelectMenu,
-        onViewport: (viewport) => {
-          viewportRef.current = viewport;
-          viewportChanged(viewport);
-        },
-        onControl: (next) => {
-          const previous = controlRef.current;
-          controlRef.current = next;
-          setControl(next);
-          controlChanged(next);
-          const instanceId = next.dialog?.dialogId ?? next.dialog?.authChallengeId;
-          const nextDialogIdentity: DialogIdentity | null =
-            next.dialog && instanceId
-              ? {
-                  environmentId,
-                  threadId,
-                  tabId,
-                  dialogId: instanceId,
-                }
-              : null;
-          const sameDialog =
-            next.dialog === null
-              ? dialogIdentityRef.current === null && (previous?.dialog ?? null) === null
-              : nextDialogIdentity !== null
-                ? sameDialogIdentity(dialogIdentityRef.current, nextDialogIdentity)
-                : sameUnidentifiedDialog(previous?.dialog ?? null, next.dialog);
-          if (!sameDialog) {
-            dialogIdentityRef.current = nextDialogIdentity;
-            setPromptText(next.dialog?.defaultValue ?? "");
-            setPassword("");
-          }
-          if (next.controller !== "you") {
-            setSelectMenu(null);
-            clearInput();
-          } else if (previous?.controller !== "you") {
-            const size = sizeRef.current;
-            if (followSize && size) client.send({ type: "resize", ...size });
-          }
-        },
-        onConnectedChange: (connected) => {
-          connectedRef.current = connected;
-          if (connected) {
-            syncNoFrameTimer(getDocumentHidden());
-            return;
-          }
-          syncNoFrameTimer(true);
-          setFileChooser(null);
-          controlRef.current = null;
-          setControl(null);
-          controlChanged(null);
-          clearInput();
-        },
-        onHostSetup: setHostSetup,
-        onUnavailable: setUnavailable,
-        onUnauthorized: () => {
-          const refusals = ++unauthorizedRef.current;
-          if (refusals >= MAX_UNAUTHORIZED_REFUSALS) {
-            inputRef.current?.blur();
-            setAccessDenied(true);
-            return;
-          }
-          refreshTimer = setTimeout(
-            () => refreshPreviewStreamAccess(environmentId),
-            refusals === 1 ? 0 : 1_000 * 2 ** (refusals - 1),
-          );
-        },
+        onRequestKeyframe: () => activeClient?.requestKeyframe(),
+        onFallback: () => activeClient?.fallbackToJpeg(),
       },
     );
-    clientRef.current = client;
+    const startClient = (codecs: ReadonlyArray<PreviewVideoCodecName>) => {
+      if (disposed) return;
+      const client = createPreviewStreamClient(
+        {
+          access,
+          threadId,
+          tabId,
+          maxWidth: cap.width,
+          maxHeight: cap.height,
+          paused: getDocumentHidden(),
+          ...(codecs.length > 0 ? { codecs } : {}),
+        },
+        {
+          onFrame: (jpeg) => {
+            unauthorizedRef.current = 0;
+            painter.paint(jpeg);
+          },
+          onVideoConfig: (config) => {
+            unauthorizedRef.current = 0;
+            painter.configureVideo(config);
+          },
+          onVideoFrame: (packet) => {
+            unauthorizedRef.current = 0;
+            painter.paintVideo(packet);
+          },
+          onProbe: (result) => {
+            if (controlRef.current?.controller !== "you") return;
+            lastProbeRef.current = { ...result, at: performance.now() };
+            const probe = probeRef.current;
+            if (!probe || probe.x !== result.x || probe.y !== result.y) return;
+            probe.editable = result.editable;
+            probe.answered = true;
+            if (!probe.tapped) return;
+            probeRef.current = null;
+            if (result.editable) inputRef.current?.focus({ preventScroll: true });
+            else inputRef.current?.blur();
+          },
+          onPointer: (pointer) => {
+            const placed = placeAgentCursor(pointer, canvasRef.current, viewportRef.current);
+            if (placed) setAgentCursor(placed);
+          },
+          onClipboard: (text) => void copyPageText(text),
+          onDownload: (download) => downloadReady(download),
+          onPopup: popupOpened,
+          onFileChooser: setFileChooser,
+          onSelectMenu: setSelectMenu,
+          onViewport: (viewport) => {
+            viewportRef.current = viewport;
+            viewportChanged(viewport);
+          },
+          onControl: (next) => {
+            const previous = controlRef.current;
+            controlRef.current = next;
+            setControl(next);
+            controlChanged(next);
+            const instanceId = next.dialog?.dialogId ?? next.dialog?.authChallengeId;
+            const nextDialogIdentity: DialogIdentity | null =
+              next.dialog && instanceId
+                ? {
+                    environmentId,
+                    threadId,
+                    tabId,
+                    dialogId: instanceId,
+                  }
+                : null;
+            const sameDialog =
+              next.dialog === null
+                ? dialogIdentityRef.current === null && (previous?.dialog ?? null) === null
+                : nextDialogIdentity !== null
+                  ? sameDialogIdentity(dialogIdentityRef.current, nextDialogIdentity)
+                  : sameUnidentifiedDialog(previous?.dialog ?? null, next.dialog);
+            if (!sameDialog) {
+              dialogIdentityRef.current = nextDialogIdentity;
+              setPromptText(next.dialog?.defaultValue ?? "");
+              setPassword("");
+            }
+            if (next.controller !== "you") {
+              setSelectMenu(null);
+              clearInput();
+            } else if (previous?.controller !== "you") {
+              const size = sizeRef.current;
+              if (followSize && size) client.send({ type: "resize", ...size });
+            }
+          },
+          onConnectedChange: (connected) => {
+            connectedRef.current = connected;
+            if (connected) {
+              syncNoFrameTimer(getDocumentHidden());
+              return;
+            }
+            syncNoFrameTimer(true);
+            painter.resetVideo?.();
+            setFileChooser(null);
+            controlRef.current = null;
+            setControl(null);
+            controlChanged(null);
+            clearInput();
+          },
+          onHostSetup: setHostSetup,
+          onUnavailable: setUnavailable,
+          onUnauthorized: () => {
+            const refusals = ++unauthorizedRef.current;
+            if (refusals >= MAX_UNAUTHORIZED_REFUSALS) {
+              inputRef.current?.blur();
+              setAccessDenied(true);
+              return;
+            }
+            refreshTimer = setTimeout(
+              () => refreshPreviewStreamAccess(environmentId),
+              refusals === 1 ? 0 : 1_000 * 2 ** (refusals - 1),
+            );
+          },
+        },
+      );
+      activeClient = client;
+      clientRef.current = client;
+    };
+    void probeSupportedPreviewVideoCodecs().then(startClient, () => startClient([]));
     return () => {
+      disposed = true;
       painter.stop();
       connectedRef.current = false;
       syncNoFrameTimer(true);
       if (refreshTimer !== null) clearTimeout(refreshTimer);
-      client.stop();
-      if (clientRef.current === client) clientRef.current = null;
+      activeClient?.stop();
+      if (activeClient !== null && clientRef.current === activeClient) clientRef.current = null;
+      activeClient = null;
       controlRef.current = null;
       setControl(null);
       controlChanged(null);

@@ -277,6 +277,43 @@ describe("learned routes", () => {
     ]);
   });
 
+  it("learns private LAN ahead of tailnet over a plain HTTP tailnet token, but never plain HTTP public", () => {
+    const plainTailnet = direct("ts-http", "http://desk.tail1234.ts.net:3773/");
+    const entry = entryWithRoutes(relayOnly, [plainTailnet, RELAY]);
+    const routes = mergeLearnedRoutes({
+      entry,
+      activeRoute: plainTailnet,
+      reported: [
+        { kind: "lan", httpBaseUrl: "http://192.168.1.42:3773/" },
+        { kind: "public", httpBaseUrl: "http://203.0.113.10:3773/" },
+      ],
+      allowInsecure: true,
+    });
+    expect(ids(routes)).toEqual([
+      `learned:${ENVIRONMENT_ID}:http://192.168.1.42:3773@ts-http`,
+      "ts-http",
+      "relay",
+    ]);
+    const updated = entryWithRoutes(entry, routes!);
+    expect(sendsTokenInClear(routes!, routes![0]!)).toBe(false);
+    expect(ids(usableRoutes(updated))).toEqual([
+      `learned:${ENVIRONMENT_ID}:http://192.168.1.42:3773@ts-http`,
+      "ts-http",
+      "relay",
+    ]);
+
+    // An HTTPS tailnet token still refuses plain HTTP LAN.
+    const httpsEntry = entryWithRoutes(relayOnly, [TAILNET, RELAY]);
+    expect(
+      mergeLearnedRoutes({
+        entry: httpsEntry,
+        activeRoute: TAILNET,
+        reported: [{ kind: "lan", httpBaseUrl: "http://192.168.1.42:3773/" }],
+        allowInsecure: true,
+      }),
+    ).toBeNull();
+  });
+
   it("skips plain HTTP from an HTTPS page and never learns loopback", () => {
     expect(
       mergeLearnedRoutes({
