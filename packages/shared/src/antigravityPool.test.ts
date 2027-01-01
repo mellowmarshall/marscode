@@ -1,5 +1,9 @@
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import type {
+  ServerProviderUsageWindow,
+  UsageLimitSourceSnapshots,
+} from "@t3tools/contracts/providerUsageLimits";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
@@ -421,5 +425,209 @@ describe("antigravityPool", () => {
 
     expect(result.selection).toEqual(fallbackSelection);
     expect(result.fallback?.provider.instanceId).toBe("codex");
+  });
+
+  it("uses 5-hour session reset to break ties within the 30m weekly equivalence band and enforces the 31m boundary", () => {
+    const withinBandA = agyProvider("antigravity", [
+      windowEntry("gemini-5h", 20, hoursFromNow(4)),
+      windowEntry("gemini-weekly", 30, hoursFromNow(40), "weekly"),
+    ]);
+    const withinBandB = agyProvider("antigravity_2", [
+      windowEntry("gemini-5h", 20, hoursFromNow(1)),
+      windowEntry("gemini-weekly", 30, hoursFromNow(40 + 20 / 60), "weekly"),
+    ]);
+    const outsideBandC = agyProvider("antigravity_3", [
+      windowEntry("gemini-5h", 20, hoursFromNow(0.5)),
+      windowEntry("gemini-weekly", 30, hoursFromNow(40 + 31 / 60), "weekly"),
+    ]);
+
+    const rankedWithin = rankAntigravityPoolAccounts({
+      providers: [withinBandA, withinBandB],
+      now: NOW,
+      model: "gemini-4-neon",
+    });
+    expect(rankedWithin.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity_2",
+      "antigravity",
+    ]);
+
+    const rankedOutside = rankAntigravityPoolAccounts({
+      providers: [withinBandA, outsideBandC],
+      now: NOW,
+      model: "gemini-4-neon",
+    });
+    expect(rankedOutside.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity",
+      "antigravity_3",
+    ]);
+  });
+
+  it("classifies monthly and >=24h windows as long-cadence, ranks active weekly ahead of 5h-only, and clamps invalid resetEquivalenceMs", () => {
+    const monthly = agyProvider("antigravity", [
+      windowEntry("gemini-5h", 10, hoursFromNow(4)),
+      windowEntry("gemini-monthly", 20, hoursFromNow(48), "monthly"),
+    ]);
+    const multiDayOther = agyProvider("antigravity_2", [
+      windowEntry("gemini-5h", 10, hoursFromNow(1)),
+      {
+        ...windowEntry("gemini-custom", 20, hoursFromNow(72), "other"),
+        windowDurationMins: 24 * 60,
+      },
+    ]);
+    const sessionOnly = agyProvider("antigravity_3", [
+      windowEntry("gemini-5h", 10, hoursFromNow(0.5)),
+    ]);
+
+    const ranked = rankAntigravityPoolAccounts({
+      providers: [sessionOnly, multiDayOther, monthly],
+      now: NOW,
+      model: "gemini-4-neon",
+    });
+    expect(ranked.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity",
+      "antigravity_2",
+      "antigravity_3",
+    ]);
+
+    const negativeBand = rankAntigravityPoolAccounts({
+      providers: [monthly, multiDayOther],
+      now: NOW,
+      model: "gemini-4-neon",
+      resetEquivalenceMs: -60_000,
+    });
+    const nanBand = rankAntigravityPoolAccounts({
+      providers: [monthly, multiDayOther],
+      now: NOW,
+      model: "gemini-4-neon",
+      resetEquivalenceMs: Number.NaN,
+    });
+    expect(negativeBand.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity",
+      "antigravity_2",
+    ]);
+    expect(nanBand.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity",
+      "antigravity_2",
+    ]);
+  });
+
+  it("excludes exhausted hub sub-accounts from overageOnly and reset aggregation without mixing resets across sub-accounts", () => {
+    const hubEndpoint = "http://127.0.0.1:8317";
+    const overageHub: ServerProvider = {
+      ...agyProvider("antigravity", []),
+      auth: { status: "authenticated", endpoint: hubEndpoint },
+      usageLimits: undefined,
+    };
+    const directHealthy = agyProvider("antigravity_2", [
+      windowEntry("gemini-5h", 20, hoursFromNow(4)),
+      windowEntry("gemini-weekly", 20, hoursFromNow(24), "weekly"),
+    ]);
+    const overageSources: UsageLimitSourceSnapshots = [
+      {
+        id: UsageLimitSourceId.make("hub-1"),
+        kind: "cliproxy",
+        label: "Hub",
+        origin: hubEndpoint,
+        checkedAt: CHECKED_AT,
+        accounts: [
+          {
+            id: "exhausted-sub",
+            driver: ProviderDriverKind.make("antigravity"),
+            models: ["gemini-4-neon"],
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                windowEntry("gemini-5h", 100, hoursFromNow(1)),
+                windowEntry("gemini-weekly", 100, hoursFromNow(2), "weekly"),
+              ],
+            },
+          },
+          {
+            id: "overage-sub",
+            driver: ProviderDriverKind.make("antigravity"),
+            models: ["gemini-4-neon"],
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                { ...windowEntry("gemini-5h", 100, hoursFromNow(3)), overageAllowed: true },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+
+    const overageRanked = rankAntigravityPoolAccounts({
+      providers: [overageHub, directHealthy],
+      now: NOW,
+      model: "gemini-4-neon",
+      usageLimitSources: overageSources,
+    });
+    expect(overageRanked.map((entry) => [entry.provider.instanceId, entry.healthTier])).toEqual([
+      ["antigravity_2", 0],
+      ["antigravity", 2],
+    ]);
+
+    const mixedHealthySources: UsageLimitSourceSnapshots = [
+      {
+        id: UsageLimitSourceId.make("hub-1"),
+        kind: "cliproxy",
+        label: "Hub",
+        origin: hubEndpoint,
+        checkedAt: CHECKED_AT,
+        accounts: [
+          {
+            id: "exhausted-fast-reset-sub",
+            driver: ProviderDriverKind.make("antigravity"),
+            models: ["gemini-4-neon"],
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                windowEntry("gemini-5h", 100, hoursFromNow(0.5)),
+                windowEntry("gemini-weekly", 100, hoursFromNow(2), "weekly"),
+              ],
+            },
+          },
+          {
+            id: "healthy-soon-weekly-slow-5h-sub",
+            driver: ProviderDriverKind.make("antigravity"),
+            models: ["gemini-4-neon"],
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                windowEntry("gemini-5h", 20, hoursFromNow(4.5)),
+                windowEntry("gemini-weekly", 30, hoursFromNow(48), "weekly"),
+              ],
+            },
+          },
+          {
+            id: "healthy-late-weekly-fast-5h-sub",
+            driver: ProviderDriverKind.make("antigravity"),
+            models: ["gemini-4-neon"],
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                windowEntry("gemini-5h", 20, hoursFromNow(1)),
+                windowEntry("gemini-weekly", 30, hoursFromNow(150), "weekly"),
+              ],
+            },
+          },
+        ],
+      },
+    ];
+
+    const mixedRanked = rankAntigravityPoolAccounts({
+      providers: [overageHub, directHealthy],
+      now: NOW,
+      model: "gemini-4-neon",
+      usageLimitSources: mixedHealthySources,
+    });
+    expect(mixedRanked.map((entry) => entry.provider.instanceId)).toEqual([
+      "antigravity_2",
+      "antigravity",
+    ]);
+    const hubEntry = mixedRanked.find((entry) => entry.provider.instanceId === "antigravity")!;
+    expect(hubEntry.weeklyResetMs).toBe(Date.parse(hoursFromNow(48)));
+    expect(hubEntry.sessionResetMs).toBe(Date.parse(hoursFromNow(4.5)));
   });
 });

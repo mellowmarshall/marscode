@@ -24,7 +24,6 @@ export interface AntigravityAccountMetrics {
   readonly overageOnly: boolean;
   readonly weeklyResetMs: number;
   readonly sessionResetMs: number;
-  readonly soonestResetMs: number;
 }
 
 export function earliestResetIso(resets: ReadonlyArray<string | undefined>): string | null {
@@ -147,7 +146,6 @@ function metricsFromLimits(
     overageOnly: hardActive.length === 0 && pctWindows.some((window) => window.usedPercent >= 100),
     weeklyResetMs,
     sessionResetMs,
-    soonestResetMs: Number.isFinite(weeklyResetMs) ? weeklyResetMs : sessionResetMs,
   };
 }
 
@@ -157,6 +155,7 @@ export function antigravityAccountWindowStats(
   now: number,
   providers: readonly ServerProvider[] = [provider],
   sources: UsageLimitSourceSnapshots = [],
+  equivalenceMs = 30 * 60_000,
 ): AntigravityAccountMetrics {
   const direct = metricsFromLimits(provider.usageLimits, provider, model, now);
   if (direct) return { provider, ...direct };
@@ -171,12 +170,25 @@ export function antigravityAccountWindowStats(
           .map((account) => metricsFromLimits(account.usageLimits, provider, model, now))
           .filter((entry): entry is Omit<AntigravityAccountMetrics, "provider"> => entry !== null);
         if (parsed.length > 0) {
-          const allExhausted = parsed.every((entry) => entry.exhausted);
-          const remaining = parsed
+          const usable = parsed.filter((entry) => !entry.exhausted);
+          const allExhausted = usable.length === 0;
+          const overageOnly = usable.length > 0 && usable.every((entry) => entry.overageOnly);
+          const activePool = allExhausted
+            ? parsed
+            : overageOnly
+              ? usable
+              : usable.filter((entry) => !entry.overageOnly);
+          const remaining = activePool
             .map((entry) => entry.minRemainingPct)
             .filter((value): value is number => value !== null);
-          const weeklyResetMs = Math.min(...parsed.map((entry) => entry.weeklyResetMs));
-          const sessionResetMs = Math.min(...parsed.map((entry) => entry.sessionResetMs));
+          const weeklyResetMs = Math.min(...activePool.map((entry) => entry.weeklyResetMs));
+          const weeklyGroup = activePool.filter((entry) =>
+            Number.isFinite(weeklyResetMs)
+              ? Number.isFinite(entry.weeklyResetMs) &&
+                entry.weeklyResetMs <= weeklyResetMs + equivalenceMs
+              : !Number.isFinite(entry.weeklyResetMs),
+          );
+          const sessionResetMs = Math.min(...weeklyGroup.map((entry) => entry.sessionResetMs));
           return {
             provider,
             exhausted: allExhausted,
@@ -184,10 +196,9 @@ export function antigravityAccountWindowStats(
               ? earliestResetIso(parsed.map((entry) => entry.exhaustedResetAt ?? undefined))
               : null,
             minRemainingPct: remaining.length > 0 ? Math.max(...remaining) : null,
-            overageOnly: parsed.every((entry) => entry.overageOnly),
+            overageOnly,
             weeklyResetMs,
             sessionResetMs,
-            soonestResetMs: Number.isFinite(weeklyResetMs) ? weeklyResetMs : sessionResetMs,
           };
         }
       }
@@ -207,6 +218,5 @@ export function antigravityAccountWindowStats(
     overageOnly: false,
     weeklyResetMs: Number.POSITIVE_INFINITY,
     sessionResetMs: Number.POSITIVE_INFINITY,
-    soonestResetMs: Number.POSITIVE_INFINITY,
   };
 }

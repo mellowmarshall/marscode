@@ -342,23 +342,26 @@ const make = Effect.gen(function* () {
         return cached.instanceId;
       }
     }
-    const current = ranked.find(
+    const currentIndex = ranked.findIndex(
       (candidate) => candidate.provider.instanceId === input.currentInstanceId,
     );
+    const current = currentIndex >= 0 ? ranked[currentIndex] : undefined;
     const best = ranked[0] ?? null;
     if (best === null) return input.currentInstanceId;
     let chosen: ProviderInstanceId = input.currentInstanceId;
     if (current === undefined || best.healthTier < current.healthTier) {
       chosen = best.provider.instanceId;
-    } else if (best.healthTier === current.healthTier) {
+    } else if (currentIndex > 0 && best.healthTier === current.healthTier) {
       if (shouldSwitchStickyAntigravityAccount(current, best)) {
         chosen = best.provider.instanceId;
       } else {
-        const urgentCandidate = ranked.find(
-          (candidate) =>
-            candidate.healthTier === current.healthTier &&
-            shouldSwitchStickyAntigravityAccount(current, candidate),
-        );
+        const urgentCandidate = ranked
+          .slice(0, currentIndex)
+          .find(
+            (candidate) =>
+              candidate.healthTier === current.healthTier &&
+              shouldSwitchStickyAntigravityAccount(current, candidate),
+          );
         if (urgentCandidate !== undefined) {
           chosen = urgentCandidate.provider.instanceId;
         }

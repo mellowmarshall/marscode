@@ -151,6 +151,11 @@ function providerSupportsModel(
   );
 }
 
+function normalizeEquivalenceMs(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) return ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS;
+  return Math.max(0, raw);
+}
+
 function isResetTimestampSooner(
   candidateMs: number,
   currentMs: number,
@@ -166,13 +171,14 @@ export function isAntigravityPoolResetMateriallySooner(
   current: Pick<AntigravityAccountMetrics, "weeklyResetMs" | "sessionResetMs">,
   equivalenceMs = ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS,
 ): boolean {
-  if (isResetTimestampSooner(candidate.weeklyResetMs, current.weeklyResetMs, equivalenceMs)) {
+  const bandMs = normalizeEquivalenceMs(equivalenceMs);
+  if (isResetTimestampSooner(candidate.weeklyResetMs, current.weeklyResetMs, bandMs)) {
     return true;
   }
-  if (isResetTimestampSooner(current.weeklyResetMs, candidate.weeklyResetMs, equivalenceMs)) {
+  if (isResetTimestampSooner(current.weeklyResetMs, candidate.weeklyResetMs, bandMs)) {
     return false;
   }
-  return isResetTimestampSooner(candidate.sessionResetMs, current.sessionResetMs, equivalenceMs);
+  return isResetTimestampSooner(candidate.sessionResetMs, current.sessionResetMs, bandMs);
 }
 
 function compareWithinEquivalentResetGroup(
@@ -248,7 +254,7 @@ export function rankAntigravityPoolAccounts(
   input: RankAntigravityPoolAccountsInput,
 ): ReadonlyArray<RankedAntigravityPoolAccount> {
   const lowHeadroomPct = input.lowHeadroomPct ?? ANTIGRAVITY_POOL_LOW_HEADROOM_PCT;
-  const equivalenceMs = input.resetEquivalenceMs ?? ANTIGRAVITY_POOL_RESET_EQUIVALENCE_MS;
+  const equivalenceMs = normalizeEquivalenceMs(input.resetEquivalenceMs);
   const sources = input.usageLimitSources ?? [];
   const requireModel = input.requireAdvertisedModel !== false;
   const candidates: RankedAntigravityPoolAccount[] = [];
@@ -266,6 +272,7 @@ export function rankAntigravityPoolAccounts(
       input.now,
       input.providers,
       sources,
+      equivalenceMs,
     );
     if (metrics.exhausted) continue;
 
