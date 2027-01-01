@@ -7,6 +7,9 @@ import {
 } from "@t3tools/contracts/usage";
 import * as Schema from "effect/Schema";
 import { readRecentUsage } from "./usageRecent.ts";
+import type { usageViewKey } from "./usageDaily.ts";
+
+type ViewKey = ReturnType<typeof usageViewKey>;
 
 export type Digest = (value: string) => string;
 export type SavedDay = { day: string; signature: string; payload: string };
@@ -35,32 +38,81 @@ export class UsageDailyStore {
 
   prune() {
     this.db.exec(
-      "DELETE FROM usage_daily_views; DELETE FROM usage_daily; DELETE FROM usage_recent",
+      "DELETE FROM usage_baselines; DELETE FROM usage_daily_views; DELETE FROM usage_daily; DELETE FROM usage_recent",
     );
   }
 
-  readRecent(key: string, input: UsageSummaryInput, digest: Digest) {
-    try {
+  #remember(key: ViewKey, started: number, payload: string, now: number | null) {
+    if (!key.baseline) return;
+    this.db
+      .prepare(
+        `INSERT INTO usage_baselines(slot,key,started_ms,payload) VALUES(?,?,?,?)
+       ON CONFLICT(slot) DO UPDATE SET key=excluded.key,started_ms=excluded.started_ms,payload=excluded.payload
+       WHERE usage_baselines.started_ms <= excluded.started_ms OR usage_baselines.started_ms > ?`,
+      )
+      .run(key.baseline.slot, key.baseline.key, started, payload, now);
+  }
+
+  #preview(
+    key: ViewKey,
+    recent: boolean,
+    decode: (raw: unknown) => UsageSummary | undefined,
+    digest: Digest,
+  ) {
+    const read = (payload: unknown) => {
+      if (typeof payload !== "string") return;
+      try {
+        const raw = unpack(payload, digest);
+        if (raw !== undefined) return { summary: decode(raw) };
+      } catch {
+        return;
+      }
+    };
+    if (key.baseline) {
       const row = this.db
-        .prepare("SELECT payload FROM usage_recent WHERE slot=1 AND key=?")
-        .get(key);
-      if (typeof row?.payload !== "string") return undefined;
-      return readRecentUsage(unpack(row.payload, digest), input);
+        .prepare("SELECT payload FROM usage_baselines WHERE slot=? AND key=?")
+        .get(key.baseline.slot, key.baseline.key);
+      const saved = read(row?.payload);
+      if (saved) return saved.summary;
+    }
+    const lookup = recent
+      ? this.db.prepare("SELECT started_ms,payload FROM usage_recent WHERE slot=1 AND key=?")
+      : this.db.prepare("SELECT started_ms,payload FROM usage_daily_views WHERE key=?");
+    for (const candidate of [key.exact, key.legacy]) {
+      if (candidate === undefined) continue;
+      const row = lookup.get(candidate);
+      if (typeof row?.payload !== "string" || typeof row.started_ms !== "number") continue;
+      const saved = read(row.payload);
+      if (!saved) continue;
+      if (!saved.summary) return;
+      try {
+        this.#remember(key, row.started_ms, row.payload, null);
+      } catch {
+        return saved.summary;
+      }
+      return saved.summary;
+    }
+    return;
+  }
+
+  readRecent(key: ViewKey, input: UsageSummaryInput, digest: Digest) {
+    try {
+      return this.#preview(key, true, (raw) => readRecentUsage(raw, input), digest);
     } catch {
       return undefined;
     }
   }
 
-  saveRecent(key: string, started: number, payload: unknown, digest: Digest, now: number) {
-    try {
+  saveRecent(key: ViewKey, started: number, payload: unknown, digest: Digest, now: number) {
+    const packed = pack(payload, digest);
+    this.#transaction(() => {
+      this.#remember(key, started, packed, now);
       this.db
         .prepare(`INSERT INTO usage_recent(slot,key,started_ms,payload) VALUES(1,?,?,?)
         ON CONFLICT(slot) DO UPDATE SET key=excluded.key,started_ms=excluded.started_ms,payload=excluded.payload
         WHERE usage_recent.started_ms <= excluded.started_ms OR usage_recent.started_ms > ?`)
-        .run(key, started, pack(payload, digest), now);
-    } catch {
-      return;
-    }
+        .run(key.exact, started, packed, now);
+    });
   }
 
   load(scope: string, since: string, until: string) {
@@ -86,7 +138,7 @@ export class UsageDailyStore {
   }
 
   readView(
-    key: string,
+    key: ViewKey,
     input: UsageSummaryInput,
     digest: Digest,
     now: number,
@@ -94,58 +146,77 @@ export class UsageDailyStore {
     fetchedAt: string | null,
   ): UsageSummary | undefined {
     try {
-      const row = this.db.prepare("SELECT payload FROM usage_daily_views WHERE key = ?").get(key);
-      if (typeof row?.payload !== "string") return undefined;
-      const raw = unpack(row.payload, digest);
-      const summary = decodeSummary(raw);
-      if (
-        summary.contractVersion !== USAGE_CONTRACT_VERSION ||
-        summary.timeZone !== input.timeZone ||
-        summary.sinceDay !== input.sinceDay ||
-        summary.untilDay > input.untilDay ||
-        summary.buckets.length === 0 ||
-        (!input.includeHistoricalTotals &&
-          summary.buckets.some((bucket) => bucket.periodStart !== undefined)) ||
-        summary.sources.length === 0
-      )
-        return undefined;
-      const elapsed = now - Date.parse(summary.readAt);
-      if (input.provisional !== true) {
-        if (
-          ratesDigest === undefined ||
-          summary.pricing.fetchedAt !== fetchedAt ||
-          typeof raw !== "object" ||
-          raw === null ||
-          !("ratesDigest" in raw) ||
-          raw.ratesDigest !== ratesDigest
-        )
-          return undefined;
-        const ttl = Math.min(60_000, input.maxStaleMs ?? 0);
-        return ttl > 0 && elapsed >= 0 && elapsed <= ttl && summary.untilDay === input.untilDay
-          ? summary
-          : undefined;
+      if (input.provisional) {
+        return this.#preview(
+          key,
+          false,
+          (raw) => this.#decodeView(raw, input, now, ratesDigest, fetchedAt),
+          digest,
+        );
       }
-      const { revision: _revision, ...saved } = summary;
-      const providers = new Set(summary.buckets.map((bucket) => bucket.provider));
-      const sources = summary.sources.map((source) =>
-        source.status !== "missing" && providers.has(source.fingerprint.provider)
-          ? { ...source, refreshing: true as const }
-          : source,
-      );
-      if (!sources.some((source) => source.refreshing)) return undefined;
-      return {
-        ...saved,
-        untilDay: input.untilDay,
-        sources,
-      };
+      const row = this.db
+        .prepare("SELECT payload FROM usage_daily_views WHERE key = ?")
+        .get(key.exact);
+      if (typeof row?.payload !== "string") return undefined;
+      return this.#decodeView(unpack(row.payload, digest), input, now, ratesDigest, fetchedAt);
     } catch {
       return undefined;
     }
   }
 
+  #decodeView(
+    raw: unknown,
+    input: UsageSummaryInput,
+    now: number,
+    ratesDigest: string | undefined,
+    fetchedAt: string | null,
+  ) {
+    const summary = decodeSummary(raw);
+    if (
+      summary.contractVersion !== USAGE_CONTRACT_VERSION ||
+      summary.timeZone !== input.timeZone ||
+      summary.sinceDay !== input.sinceDay ||
+      summary.untilDay > input.untilDay ||
+      summary.buckets.length === 0 ||
+      (!input.includeHistoricalTotals &&
+        summary.buckets.some((bucket) => bucket.periodStart !== undefined)) ||
+      summary.sources.length === 0
+    )
+      return undefined;
+    const elapsed = now - Date.parse(summary.readAt);
+    if (input.provisional !== true) {
+      if (
+        ratesDigest === undefined ||
+        summary.pricing.fetchedAt !== fetchedAt ||
+        typeof raw !== "object" ||
+        raw === null ||
+        !("ratesDigest" in raw) ||
+        raw.ratesDigest !== ratesDigest
+      )
+        return undefined;
+      const ttl = Math.min(60_000, input.maxStaleMs ?? 0);
+      return ttl > 0 && elapsed >= 0 && elapsed <= ttl && summary.untilDay === input.untilDay
+        ? summary
+        : undefined;
+    }
+    const { revision: _revision, ...saved } = summary;
+    const providers = new Set(summary.buckets.map((bucket) => bucket.provider));
+    const sources = summary.sources.map((source) =>
+      source.status !== "missing" && providers.has(source.fingerprint.provider)
+        ? { ...source, refreshing: true as const }
+        : source,
+    );
+    if (!sources.some((source) => source.refreshing)) return undefined;
+    return {
+      ...saved,
+      untilDay: input.untilDay,
+      sources,
+    };
+  }
+
   save(
     scope: string,
-    key: string,
+    key: ViewKey,
     startedMs: number,
     days: readonly SavedDay[],
     summary: UsageSummary,
@@ -153,20 +224,16 @@ export class UsageDailyStore {
     ratesDigest: string | undefined,
   ) {
     const payload = pack({ ...summary, ratesDigest }, digest);
-    try {
-      this.db.exec("BEGIN IMMEDIATE");
-    } catch {
-      return;
-    }
-    try {
+    this.#transaction(() => {
       const written = this.db
         .prepare(
           `INSERT INTO usage_daily_views(key,scope,started_ms,payload) VALUES(?,?,?,?)
          ON CONFLICT(key) DO UPDATE SET started_ms=excluded.started_ms,payload=excluded.payload,scope=excluded.scope
          WHERE excluded.started_ms >= usage_daily_views.started_ms OR usage_daily_views.started_ms > ?`,
         )
-        .run(key, scope, startedMs, payload, Date.parse(summary.readAt));
+        .run(key.exact, scope, startedMs, payload, Date.parse(summary.readAt));
       if (written.changes) {
+        this.#remember(key, startedMs, payload, Date.parse(summary.readAt));
         const kept = new Set(
           summary.buckets.filter((bucket) => !bucket.periodStart).map((bucket) => bucket.day),
         );
@@ -200,6 +267,17 @@ export class UsageDailyStore {
             .run(row.scope, row.scope);
         }
       }
+    });
+  }
+
+  #transaction(write: () => void) {
+    try {
+      this.db.exec("BEGIN IMMEDIATE");
+    } catch {
+      return;
+    }
+    try {
+      write();
       this.db.exec("COMMIT");
     } catch {
       try {
