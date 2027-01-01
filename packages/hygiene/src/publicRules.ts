@@ -59,6 +59,7 @@ const TAILNET_PLACEHOLDERS = new Set([
   "example",
   "other-tail",
   "tail",
+  "tail-net",
   "tail1234",
   "tail9f3a",
   "tailnet",

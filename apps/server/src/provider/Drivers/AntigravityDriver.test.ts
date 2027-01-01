@@ -1795,6 +1795,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const h = yield* makeHarness({
           savedUsageAccess: "denied",
           trustedProviders: trustedRegistry,
+          environment: [{ name: "T3CODE_ANTIGRAVITY_SHARED_PROCESS", value: "1" }],
         });
         const sharedExec = yield* h.makeExecutable("1.6.7", { agentVersion: "1.6.7" });
         h.controls.selected = sharedExec;

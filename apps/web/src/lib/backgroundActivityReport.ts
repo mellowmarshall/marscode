@@ -5,6 +5,8 @@ import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as DateTime from "effect/DateTime";
 import type * as Fiber from "effect/Fiber";
 
+import { browserDeviceType } from "../connection/clientMetadata";
+import { useThreadPopoutStore } from "../threadPopoutStore";
 import { isPageInView } from "./documentActivity";
 import { randomUUID } from "./utils";
 
@@ -96,7 +98,10 @@ function getClientId(): string {
 }
 
 function resolveClientKind(): ClientActivityReportInput["clientKind"] {
-  return window.desktopBridge ? "desktop-renderer" : "web";
+  if (window.desktopBridge) return "desktop-renderer";
+  const device = browserDeviceType(navigator);
+  // The web app on a phone or tablet is not someone at a computer.
+  return device === "mobile" || device === "tablet" ? "mobile" : "web";
 }
 
 export function wasRecentlyInteracted(lastInteractionAtMs: number, observedAtMs: number): boolean {
@@ -195,4 +200,37 @@ export function listRetainedBackgroundScopes(
   return Array.from(retainedScopes.values(), (entry) =>
     entry.environmentId === environmentId ? entry.scope : null,
   ).filter((scope): scope is BackgroundScope => scope !== null);
+}
+
+function listenForInput(view: Window, onInteraction: () => void): void {
+  view.addEventListener("pointermove", onInteraction);
+  view.addEventListener("keydown", onInteraction);
+  view.addEventListener("wheel", onInteraction, { passive: true });
+  view.addEventListener("touchstart", onInteraction, { passive: true });
+}
+
+export function subscribeWindowActivityListeners(handlers: {
+  readonly onReport: () => void;
+  readonly onOnline: () => void;
+  readonly onInteraction: () => void;
+}): () => void {
+  window.addEventListener("focus", handlers.onReport);
+  window.addEventListener("blur", handlers.onReport);
+  window.addEventListener("online", handlers.onOnline);
+  listenForInput(window, handlers.onInteraction);
+  const stopWatchingPopouts = useThreadPopoutStore.subscribe(({ popouts }, previous) => {
+    for (const popout of popouts) {
+      if (!previous.popouts.includes(popout)) listenForInput(popout.window, handlers.onInteraction);
+    }
+  });
+  return () => {
+    stopWatchingPopouts();
+    window.removeEventListener("focus", handlers.onReport);
+    window.removeEventListener("blur", handlers.onReport);
+    window.removeEventListener("online", handlers.onOnline);
+    window.removeEventListener("pointermove", handlers.onInteraction);
+    window.removeEventListener("keydown", handlers.onInteraction);
+    window.removeEventListener("wheel", handlers.onInteraction);
+    window.removeEventListener("touchstart", handlers.onInteraction);
+  };
 }

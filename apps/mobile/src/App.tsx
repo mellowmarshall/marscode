@@ -5,11 +5,11 @@ import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
 import { requireNativeModule } from "expo";
 import { useLocale } from "gt-react-native";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AppState, Platform, processColor, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { initialWindowMetrics, SafeAreaProvider } from "react-native-safe-area-context";
 import {
   CommonActions,
   createPathConfigForStaticNavigation,
@@ -122,6 +122,7 @@ import { installSubscriptionUsageRefresh } from "./widgets/useSubscriptionUsage"
 import { GlobalVoiceInputControl } from "./features/voice-input/GlobalVoiceInputControl";
 import {
   launchSplashHomeRowsPending,
+  coverLaunchSplashHome,
   settleLaunchSplashHomeRows,
   splashCanHide,
   useLaunchSplashHomeRowsPending,
@@ -132,6 +133,7 @@ import {
 } from "./features/settings/settings-navigation";
 import {
   hydrateWorkspaceSelections,
+  launchOpensOnList,
   launchWorkspaceURL,
   markWorkspaceThreadReopened,
   recordWorkspaceSelections,
@@ -150,9 +152,15 @@ import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { pruneNewTaskBranchCheckouts } from "./features/threads/NewTaskDraftRouteScreen";
 import { installAppUpdateChecks } from "./features/updates/app-updates";
 import { installStoreUpdateChecks } from "./features/app-store/storeUpdate";
-import { markLaunchSettled } from "./lib/launchSettled";
+import { enableIdleFrames } from "./lib/idleFrames";
+import { openLaunchPaintGate } from "./lib/launchPaintGate";
+import { knownLaunchURL } from "./lib/launchURL";
+import { markLaunchSettled, whenLaunchQuiet, whenLaunchSettled } from "./lib/launchSettled";
 import { perfProbe } from "./features/development/perf-probe-hooks";
 
+// Bare, so that it loads now: it returns unsent answers to the draft when a request resolves, which
+// can happen before a thread opens.
+import "./state/use-selected-thread-requests";
 import "../global.css";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
@@ -181,6 +189,24 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
 
 const configuredAppSchemes = resolveConfiguredAppSchemes();
 
+const launchOpensHome = (url: string | null) =>
+  url === null
+    ? launchOpensOnList()
+    : !shouldHandleAppLink(url, hasCloudPublicConfig(), configuredAppSchemes);
+
+async function readInitialURL(): Promise<string | null> {
+  const url = await consumeInitialAppURL({
+    getInitialURL: () => Linking.getInitialURL(),
+    clearInitialURL: () => Linking.clearInitialURL(),
+    consumeNativeLaunchIntent: (launchURL) =>
+      Platform.OS === "ios" ? consumeIosLaunchURL(launchURL) : consumeAndroidLaunchIntent("url"),
+    cloudConfigured: hasCloudPublicConfig(),
+    isAndroid: Platform.OS === "android",
+    schemes: configuredAppSchemes,
+  });
+  return url ?? (await launchWorkspaceURL());
+}
+
 const appLinking = {
   prefixes: Array.from(
     new Set([
@@ -202,16 +228,16 @@ const appLinking = {
       return () => subscription.remove();
     },
   }),
-  getInitialURL: async () =>
-    (await consumeInitialAppURL({
-      getInitialURL: () => Linking.getInitialURL(),
-      clearInitialURL: () => Linking.clearInitialURL(),
-      consumeNativeLaunchIntent: (url) =>
-        Platform.OS === "ios" ? consumeIosLaunchURL(url) : consumeAndroidLaunchIntent("url"),
-      cloudConfigured: hasCloudPublicConfig(),
-      isAndroid: Platform.OS === "android",
-      schemes: configuredAppSchemes,
-    })) ?? (await launchWorkspaceURL()),
+  // Not async: React Navigation renders nothing until a promise resolves.
+  getInitialURL: () => {
+    const launch = knownLaunchURL();
+    // A link that came after the launch URL was read shows up in the second one.
+    return launch !== undefined &&
+      launch.url === Linking.getLinkingURL() &&
+      launchOpensHome(launch.url)
+      ? launch.url
+      : readInitialURL();
+  },
   getActionFromState: (
     state: Parameters<typeof getActionFromState>[0],
     options: Parameters<typeof getActionFromState>[1],
@@ -250,7 +276,10 @@ function handleNavigationStateChange(state: NavigationState | undefined): void {
   resolvePendingThreadPromptLink(state);
   if (!state) return;
   // A launch that opens another route has no Home rows for the splash to wait for.
-  if (state.routes[state.index]?.name !== "Home") settleLaunchSplashHomeRows();
+  if (state.routes[state.index]?.name !== "Home") {
+    coverLaunchSplashHome();
+    openLaunchPaintGate();
+  }
   const workspacePathname = workspaceLocationFromState(state).pathname;
   setAgentNotificationPathname(workspacePathname);
   setActiveApprovalRouteThread(resolveActiveApprovalRouteThread(state));
@@ -324,6 +353,12 @@ disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.ho
   for (const dispose of appServiceDisposers) dispose();
 });
 
+// The Markdown parser behind thread links is the one slow module that only an open thread uses. Load
+// it once Home is at rest, or the first thread to open waits for it.
+void whenLaunchSettled().then(() => {
+  setTimeout(() => void require("@t3tools/shared/threadLinks"), 1_000);
+});
+
 // Cached shells are local reads that end in a fraction of this time; the limit keeps a failed
 // read, or a list that does not lay out, from holding the splash screen.
 const SPLASH_WAIT_MS = 1_500;
@@ -349,6 +384,7 @@ function ConnectLaunch() {
       const routes = rootNavigationRef.getRootState()?.routes;
       if (routes?.length !== 1 || routes[0]?.name !== "Home") return;
       holdLaunchSplashForWelcome();
+      openLaunchPaintGate();
       // Welcome opens over the splash, so its first frame must already hold the decoded artwork.
       void Promise.race([
         preloadWelcomeArt(colorScheme).catch(() => {}),
@@ -401,7 +437,12 @@ function SplashScreenCoordinator({
     void SplashScreen.hide();
     markLaunchSplashHidden();
     // hide() lets Android draw. Give the first frame a chance to paint before other startup work.
-    requestAnimationFrame(() => requestAnimationFrame(markLaunchSettled));
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        markLaunchSettled();
+        enableIdleFrames();
+      }),
+    );
   }, [isReady, shellCachesRead, homeRowsPending, waitEnded, welcomeHeld, welcomePending]);
 
   return null;
@@ -417,6 +458,14 @@ function QuickActionsLanguage() {
     republishAppShortcuts();
   }, [locale]);
   return null;
+}
+
+/** For what draws nothing and follows every machine: it mounts once they had time to connect. */
+function AfterLaunch(props: { readonly children: ReactNode }) {
+  const [ready, setReady] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the launch ends outside React, with the native splash and a timer
+  useEffect(() => void whenLaunchQuiet().then(() => setReady(true)), []);
+  return ready ? props.children : null;
 }
 
 export default function App() {
@@ -461,8 +510,10 @@ function AppContent() {
     <>
       {hasCloudPublicConfig() ? <ConnectLaunch /> : <SplashScreenCoordinator />}
       <QuickActionsLanguage />
-      <SubscriptionUsageCoordinator />
-      <ConnectDeviceApprovalCoordinator />
+      <AfterLaunch>
+        <SubscriptionUsageCoordinator />
+        <ConnectDeviceApprovalCoordinator />
+      </AfterLaunch>
       <GestureHandlerRootView
         className="flex-1"
         style={
@@ -475,7 +526,7 @@ function AppContent() {
         onTouchCancelCapture={perfProbe?.touchEnd}
       >
         <KeyboardProvider statusBarTranslucent navigationBarTranslucent>
-          <SafeAreaProvider>
+          <SafeAreaProvider initialMetrics={initialWindowMetrics}>
             <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />
             {/* native-stack needs the theme's dark flag to select dark native headers. */}
             <GlobalVoiceInputControl>

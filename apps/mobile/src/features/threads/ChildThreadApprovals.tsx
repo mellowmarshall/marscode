@@ -76,7 +76,7 @@ export function ChildThreadApprovals({
   const visibleApprovals = approvals.filter(
     (entry) => !isServerApprovalRequestId(entry.approval.requestId),
   );
-  const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
+  const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(280, maxHeight.value / 2) }));
   if (visibleApprovals.length === 0) return null;
   return (
     <Animated.View style={heightStyle} className="overflow-hidden">

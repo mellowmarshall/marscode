@@ -52,7 +52,7 @@ export interface EncodedStoredPayload {
   readonly savedBytes: number;
 }
 
-function isSettledProjectionStatus(status: string): boolean {
+export function isSettledProjectionStatus(status: string): boolean {
   return SETTLED_STATUS_SET.has(status);
 }
 
@@ -135,6 +135,13 @@ function compressWithStub(payloadJson: string, stubJson: string): EncodedStoredP
     storedBytes,
     savedBytes: rawBytes - storedBytes,
   };
+}
+
+export function isSettledCompressibleTurnItem(input: {
+  readonly type: string;
+  readonly status: string;
+}): boolean {
+  return isSettledProjectionStatus(input.status) && isCompressibleTurnItemType(input.type);
 }
 
 export function encodeTurnItemStoragePayload(input: {
