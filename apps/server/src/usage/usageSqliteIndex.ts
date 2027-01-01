@@ -22,6 +22,7 @@ import {
 import {
   USAGE_SQLITE_INDEX_FILE,
   openUsageSqliteDatabase,
+  readUsageFileRows,
   type AntigravityCachedPayload,
   type ArchiveDirState,
   type ArchiveRootState,
@@ -146,6 +147,15 @@ export class UsageSqliteIndex {
     return typeof row?.max_idx === "number" && Number.isFinite(row.max_idx) ? row.max_idx : 0;
   }
 
+  nextFileRangeStart(since: number, before: number): number {
+    const row = this.#db
+      .prepare(
+        "SELECT mtime_ms FROM usage_files WHERE mtime_ms >= ? AND mtime_ms < ? ORDER BY mtime_ms DESC LIMIT 1 OFFSET 127",
+      )
+      .get(since, before);
+    return typeof row?.mtime_ms === "number" ? row.mtime_ms : since;
+  }
+
   loadFilesRange(
     formats: ReadonlyMap<UsageProviderKind, TranscriptUsageFormat<unknown>>,
     minMtimeMs: number,
@@ -155,27 +165,7 @@ export class UsageSqliteIndex {
     const out: IndexedCachedFile[] = [];
     if (this.#closed) return out;
     const validators = makeStateValidators(formats);
-    type FileRow = {
-      path: string;
-      provider: UsageProviderKind;
-      size: number;
-      mtime_ms: number;
-      order_idx: number;
-      payload: Uint8Array;
-    };
-    const rows = (
-      minMtimeMs === -Infinity && maxMtimeMsExclusive === Infinity
-        ? this.#db
-            .prepare(
-              "SELECT path, provider, size, mtime_ms, order_idx, payload FROM usage_files ORDER BY order_idx ASC",
-            )
-            .all()
-        : this.#db
-            .prepare(
-              "SELECT path, provider, size, mtime_ms, order_idx, payload FROM usage_files WHERE mtime_ms >= ? AND mtime_ms < ? ORDER BY order_idx ASC",
-            )
-            .all(minMtimeMs, maxMtimeMsExclusive)
-    ) as FileRow[];
+    const rows = readUsageFileRows(this.#db, minMtimeMs, maxMtimeMsExclusive);
     const corrupt: Array<{ path: string; provider: UsageProviderKind }> = [];
     for (const row of rows) {
       const validate = validators.get(row.provider);

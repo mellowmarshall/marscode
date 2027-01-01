@@ -280,30 +280,60 @@ describe("Spec: Server Usage Summary", () => {
     },
   );
 
-  it.effect("does not persist hourly usage summary windows to query cache", () => {
+  it.effect("reuses one hourly cache slot only for the exact time window", () => {
     const host = Server.host("env-usage-hourly", {
       label: "Usage Hourly Host",
       httpBaseUrl: "https://usage-hourly.example.test",
     });
-
-    return Story.make({ name: "usage-hourly-not-persisted", hosts: [host] })(
+    const hourly = (minute: string) =>
+      Server.usageInput({
+        resolution: "hour",
+        sinceDay: UsageDay.make("2026-09-03"),
+        sinceTime: "2026-09-03T12:" + minute + ":00.000Z",
+        untilTime: "2026-09-04T12:" + minute + ":00.000Z",
+      });
+    return Story.make({ name: "usage-hourly-persistence", hosts: [host] })(
       Server.connect(host),
-      Server.mountUsageSummary(
-        host,
-        Server.usageInput({
-          resolution: "hour",
-          sinceTime: "2026-09-03T12:00:00.000Z",
-          untilTime: "2026-09-04T12:00:00.000Z",
-        }),
-      ),
+      Server.mountUsageSummary(host, hourly("00")),
       Server.expectUsageSummary(
         host,
-        "hourly window does not write to queryCache",
+        "persists one window",
         (_summary, { queryCacheDelta }) => {
+          expect(queryCacheDelta).toBe(1);
+        },
+        { yieldAfter: true },
+      ),
+      Server.restart(host),
+      Server.mountUsageSummary(host, hourly("00"), { gateFirst: true }),
+      Server.expectUsageSummary(
+        host,
+        "same window hydrates before the response",
+        (cached) => {
+          expect(cached.sinceDay).toBe(hourly("00").sinceDay);
+        },
+        { awaitCached: true },
+      ),
+      Server.awaitUsageRequestStarted(host, (requests) => {
+        expect(requests[0]?.provisional).toBeUndefined();
+      }),
+      Server.releaseUsageRequest(host),
+      Server.expectUsageSummary(host, "same window settles", () => {}, { yieldAfter: true }),
+      Server.restart(host),
+      Server.mountUsageSummary(host, hourly("01")),
+      Server.expectUsageSummary(
+        host,
+        "new window misses and replaces the same row",
+        (_summary, { requests, queryCacheDelta }) => {
+          expect(requests[0]?.provisional).toBe(true);
           expect(queryCacheDelta).toBe(0);
         },
         { yieldAfter: true },
       ),
+      Server.restart(host),
+      Server.mountUsageSummary(host, hourly("00")),
+      Server.expectUsageSummary(host, "old window was evicted", (_summary, { requests }) => {
+        expect(requests[0]?.provisional).toBe(true);
+      }),
     );
   });
 

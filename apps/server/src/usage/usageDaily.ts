@@ -21,13 +21,15 @@ export function usageViewKey(
   hostId: string,
   env: NodeJS.ProcessEnv,
   digest: Digest,
+  recent = false,
 ) {
   return digest(
     JSON.stringify([
       USAGE_CONTRACT_VERSION,
       hostId,
       input.timeZone,
-      input.sinceDay,
+      recent ? "past24h" : input.sinceDay,
+      ...(!recent && input.includeHistoricalTotals ? ["historical"] : []),
       input.modelFilter,
       settings.usageHistoryRetentionDays,
       settings.providerInstances,
@@ -189,12 +191,18 @@ export class DailyUsage {
     );
   }
 
-  finish() {
+  async finish() {
     const saved = this.#store?.load(this.#scope, this.#options.sinceDay, this.#options.untilDay);
     const buckets: UsageBucket[] = [];
     const pending = new Map<string, string>();
     const agg = new UsageAggregator(this.#options);
+    let work = 0;
     for (const [day, group] of this.#days) {
+      for (const segment of group.segments) work += segment.records.length;
+      if (work >= 2048) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        work = 0;
+      }
       const signature = this.#signature(group);
       const row = saved?.get(day);
       const hit =

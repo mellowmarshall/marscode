@@ -243,6 +243,7 @@ const runUsage = Effect.fn("cli.usage")(
                 sinceDay,
                 untilDay,
                 timeZone: "UTC",
+                includeHistoricalTotals: true,
               });
               return usageReport(name, summary);
             }).pipe(

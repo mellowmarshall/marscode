@@ -25,7 +25,8 @@ export function usageSummaryInput(
   input: UsageSummaryInput,
   modelFilter: UsageModelFilter | undefined,
 ): UsageSummaryInput {
-  return modelFilter === undefined ? input : { ...input, modelFilter };
+  const window = input.resolution === "day" ? { ...input, includeHistoricalTotals: true } : input;
+  return modelFilter === undefined ? window : { ...window, modelFilter };
 }
 
 export function withoutUsageProviders<E extends { readonly summary: UsageSummary | null }>(

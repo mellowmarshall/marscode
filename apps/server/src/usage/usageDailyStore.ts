@@ -6,6 +6,7 @@ import {
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
 import * as Schema from "effect/Schema";
+import { readRecentUsage } from "./usageRecent.ts";
 
 export type Digest = (value: string) => string;
 export type SavedDay = { day: string; signature: string; payload: string };
@@ -33,7 +34,33 @@ export class UsageDailyStore {
   }
 
   prune() {
-    this.db.exec("DELETE FROM usage_daily_views; DELETE FROM usage_daily");
+    this.db.exec(
+      "DELETE FROM usage_daily_views; DELETE FROM usage_daily; DELETE FROM usage_recent",
+    );
+  }
+
+  readRecent(key: string, input: UsageSummaryInput, digest: Digest) {
+    try {
+      const row = this.db
+        .prepare("SELECT payload FROM usage_recent WHERE slot=1 AND key=?")
+        .get(key);
+      if (typeof row?.payload !== "string") return undefined;
+      return readRecentUsage(unpack(row.payload, digest), input);
+    } catch {
+      return undefined;
+    }
+  }
+
+  saveRecent(key: string, started: number, payload: unknown, digest: Digest, now: number) {
+    try {
+      this.db
+        .prepare(`INSERT INTO usage_recent(slot,key,started_ms,payload) VALUES(1,?,?,?)
+        ON CONFLICT(slot) DO UPDATE SET key=excluded.key,started_ms=excluded.started_ms,payload=excluded.payload
+        WHERE usage_recent.started_ms <= excluded.started_ms OR usage_recent.started_ms > ?`)
+        .run(key, started, pack(payload, digest), now);
+    } catch {
+      return;
+    }
   }
 
   load(scope: string, since: string, until: string) {
@@ -77,6 +104,8 @@ export class UsageDailyStore {
         summary.sinceDay !== input.sinceDay ||
         summary.untilDay > input.untilDay ||
         summary.buckets.length === 0 ||
+        (!input.includeHistoricalTotals &&
+          summary.buckets.some((bucket) => bucket.periodStart !== undefined)) ||
         summary.sources.length === 0
       )
         return undefined;
@@ -138,7 +167,9 @@ export class UsageDailyStore {
         )
         .run(key, scope, startedMs, payload, Date.parse(summary.readAt));
       if (written.changes) {
-        const kept = new Set(summary.buckets.map((bucket) => bucket.day));
+        const kept = new Set(
+          summary.buckets.filter((bucket) => !bucket.periodStart).map((bucket) => bucket.day),
+        );
         const prior = this.db
           .prepare("SELECT day FROM usage_daily WHERE scope = ? AND day BETWEEN ? AND ?")
           .all(scope, summary.sinceDay, summary.untilDay);
