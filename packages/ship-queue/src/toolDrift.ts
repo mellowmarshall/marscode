@@ -91,17 +91,18 @@ interface ProbedHostInfo {
   readonly os: string;
 }
 
-function repoExcludedByToolOs(
+function repoExcludedByToolPlatform(
   manifest: CiHostsManifest,
   requiredTools: ReadonlyArray<string>,
   hostOs: string,
+  hostArch: string,
 ): boolean {
-  if (!hostOs) return false;
+  if (!hostOs && !hostArch) return false;
   for (const spec of requiredTools) {
     const parsed = parseToolSpec(spec, manifest.toolchain);
     if (!parsed.ok) continue;
     const tool = manifest.toolchain[parsed.name];
-    if (tool && isToolOutOfScope(tool, hostOs)) return true;
+    if (tool && isToolOutOfScope(tool, hostOs, hostArch)) return true;
   }
   return false;
 }
@@ -268,7 +269,12 @@ export function evaluateToolDrift(input: {
     const eligible = probedHosts.filter((h) => {
       if (repo.ciLocalOnly && h.entry.ssh !== null) return false;
       if (archFilter.size > 0 && (!h.arch || !archFilter.has(h.arch))) return false;
-      if (repoExcludedByToolOs(manifest, repo.requiredTools, h.os)) return false;
+      if (
+        repo.repo !== "fleet-toolchain" &&
+        repoExcludedByToolPlatform(manifest, repo.requiredTools, h.os, h.arch)
+      ) {
+        return false;
+      }
       return true;
     });
 
@@ -277,7 +283,16 @@ export function evaluateToolDrift(input: {
       [];
 
     for (const h of eligible) {
-      const lacks = computeHostLacks(manifest, h.probe, "base", repo.requiredTools);
+      const specsForHost =
+        repo.repo === "fleet-toolchain"
+          ? repo.requiredTools.filter((spec) => {
+              const parsed = parseToolSpec(spec, manifest.toolchain);
+              if (!parsed.ok) return true;
+              const tool = manifest.toolchain[parsed.name];
+              return !tool || !isToolOutOfScope(tool, h.os, h.arch);
+            })
+          : repo.requiredTools;
+      const lacks = computeHostLacks(manifest, h.probe, "base", specsForHost);
       if (lacks.length === 0) satisfying.push(h);
       else drifted.push({ info: h, lacks });
     }
@@ -316,7 +331,7 @@ export function evaluateToolDrift(input: {
   if (input.includeManifestNonOptionalWhenNoRepos !== false) {
     for (const h of probedHosts) {
       for (const [toolName, spec] of Object.entries(manifest.toolchain)) {
-        if (spec.optional || !spec.install || isToolOutOfScope(spec, h.os)) continue;
+        if (spec.optional || !spec.install || isToolOutOfScope(spec, h.os, h.arch)) continue;
         const have = h.probe[toolName];
         if (have === undefined || (have === "missing" && !spec.base)) continue;
         if (!versionMatchesRange(have, spec.version)) {

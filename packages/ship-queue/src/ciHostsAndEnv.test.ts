@@ -674,4 +674,85 @@ exit 0
     expect(effectiveCiTimeoutMs(450_000, 1.5)).toBe(450_000);
     expect(effectiveCiTimeoutMs(undefined, 0.45)).toBeUndefined();
   });
+
+  it("validates per-tool arch scoping, evaluates not-for-host on other arches, and exports ANDROID_HOME when present", () => {
+    const valid = validateCiHostsManifest({
+      schema: 1,
+      hosts: [{ name: "ci-1", ssh: null, role: "ci", data_root: "/data/Dev" }],
+      toolchain: {
+        "android-sdk": {
+          version: ">=35.0.0",
+          os: ["linux"],
+          arch: ["x86_64"],
+          probe: "echo 35.0.0",
+          install: "install-sdk 35.0.0",
+        },
+      },
+    });
+    expect(valid.ok).toBe(true);
+    expect(valid.manifest?.toolchain["android-sdk"]?.arch).toEqual(["x86_64"]);
+
+    const invalid = validateCiHostsManifest({
+      schema: 1,
+      hosts: [{ name: "ci-1", ssh: null, role: "ci", data_root: "/data/Dev" }],
+      toolchain: {
+        bad1: { version: "*", arch: ["riscv64"], probe: "true", install: null },
+        bad2: { version: "*", arch: ["x86_64", "x86_64"], probe: "true", install: null },
+        bad3: { version: "*", arch: [], probe: "true", install: null },
+      },
+    });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.errors.filter((e) => e.includes("arch is a list")).length).toBe(3);
+
+    const manifest = valid.manifest!;
+    expect(
+      evaluateToolState("android-sdk", manifest.toolchain, {
+        __os: "linux",
+        __arch: "arm64",
+        "android-sdk": "missing",
+      }),
+    ).toBe("not-for-host");
+    expect(
+      evaluateToolState("android-sdk", manifest.toolchain, {
+        __os: "linux",
+        __arch: "x86_64",
+        "android-sdk": "missing",
+      }),
+    ).toBe("missing");
+    expect(
+      computeHostLacks(
+        manifest,
+        { __os: "linux", __arch: "aarch64", "android-sdk": "missing" },
+        "all",
+      ),
+    ).toEqual([]);
+    expect(
+      computeHostLacks(
+        manifest,
+        { __os: "linux", __arch: "aarch64", "android-sdk": "missing" },
+        "base",
+        ["android-sdk"],
+      ),
+    ).toEqual(["android-sdk@>=35.0.0 (not on linux/aarch64)"]);
+
+    // ANDROID_HOME prefers managed ship-queue-ci/android-sdk, then falls back to ~/Android/Sdk.
+    const fakeHome = mkTempDir("sq-android-home-");
+    expect(
+      buildToolchainEnv({ PATH: "/usr/bin" }, { homeDir: fakeHome }).ANDROID_HOME,
+    ).toBeUndefined();
+    const userSdk = NodePath.join(fakeHome, "Android", "Sdk");
+    NodeFS.mkdirSync(userSdk, { recursive: true });
+    expect(buildToolchainEnv({ PATH: "/usr/bin" }, { homeDir: fakeHome }).ANDROID_HOME).toBe(
+      userSdk,
+    );
+    const managedSdk = NodePath.join(fakeHome, ".local", "share", "ship-queue-ci", "android-sdk");
+    NodeFS.mkdirSync(managedSdk, { recursive: true });
+    expect(buildToolchainEnv({ PATH: "/usr/bin" }, { homeDir: fakeHome }).ANDROID_HOME).toBe(
+      managedSdk,
+    );
+    const setup = buildToolchainShellSetup();
+    expect(setup).toContain(".local/share/ship-queue-ci/android-sdk");
+    expect(setup).toContain('export ANDROID_HOME="$HOME/Android/Sdk"');
+    expect(setup).not.toContain("'");
+  });
 });

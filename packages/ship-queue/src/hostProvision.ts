@@ -276,7 +276,7 @@ async function provisionCiHostUnlocked(
       const spec = manifest.toolchain[toolName];
       if (!spec?.install) return false;
       if (onlyNames && !onlyNames.has(toolName)) return false;
-      if (isToolOutOfScope(spec, probe.__os)) return false;
+      if (isToolOutOfScope(spec, probe.__os, probe.__arch)) return false;
       return lackingNames.has(toolName) || (!onlyNames && Boolean(spec.refresh));
     });
   if (host.ssh !== null && willTouchMarscodeTools && !syncedPayloadSha) {
@@ -298,8 +298,8 @@ async function provisionCiHostUnlocked(
 
   for (const [toolName, spec] of Object.entries(manifest.toolchain)) {
     if (onlyNames && !onlyNames.has(toolName)) continue;
-    // A tool for another OS is never installed, refresh or not (its installer refuses this OS).
-    if (isToolOutOfScope(spec, probe.__os)) continue;
+    // A tool for another OS or CPU arch is never installed, refresh or not (its installer refuses it).
+    if (isToolOutOfScope(spec, probe.__os, probe.__arch)) continue;
     if (!lackingNames.has(toolName) && (onlyNames || !spec.refresh)) continue;
     if (!spec.install) {
       if (lackingNames.has(toolName) && input.allowRoot === false) {

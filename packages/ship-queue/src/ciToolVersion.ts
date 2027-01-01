@@ -61,8 +61,49 @@ export function versionMatchesRange(version: string, range: string): boolean {
   return true;
 }
 
-export function isToolOutOfScope(tool: CiToolEntry, hostOs: string | undefined): boolean {
-  return Boolean(hostOs && tool.os && tool.os.length > 0 && !tool.os.includes(hostOs));
+const TOOL_ARCH_ALIASES: Readonly<Record<string, string>> = {
+  arm64: "aarch64",
+  amd64: "x86_64",
+  x64: "x86_64",
+};
+
+function canonicalToolArch(raw: string | undefined): string {
+  const lowered = (raw ?? "").trim().toLowerCase();
+  return TOOL_ARCH_ALIASES[lowered] ?? lowered;
+}
+
+export function isToolOutOfScope(
+  tool: CiToolEntry,
+  hostOs: string | undefined,
+  hostArch?: string | undefined,
+): boolean {
+  if (hostOs && tool.os && tool.os.length > 0 && !tool.os.includes(hostOs)) return true;
+  const arch = canonicalToolArch(hostArch);
+  if (arch && tool.arch && tool.arch.length > 0 && !tool.arch.includes(arch)) return true;
+  return false;
+}
+
+/**
+ * Intersects explicit `requiredArch` with per-tool `arch` constraints from `requiredTools`.
+ * Returns `null` when unconstrained; an empty set means conflicting constraints (no host fits).
+ */
+export function effectiveRequiredArches(
+  requiredArch: ReadonlyArray<string> | undefined,
+  requiredTools: ReadonlyArray<string>,
+  toolchain: Readonly<Record<string, CiToolEntry>>,
+): ReadonlySet<string> | null {
+  const explicit = (requiredArch ?? []).map(canonicalToolArch).filter(Boolean);
+  let allowed: Set<string> | null = explicit.length > 0 ? new Set(explicit) : null;
+  for (const spec of requiredTools) {
+    const parsed = parseToolSpec(spec, toolchain);
+    if (!parsed.ok) continue;
+    const toolArches = toolchain[parsed.name]?.arch;
+    if (!toolArches || toolArches.length === 0) continue;
+    const toolSet = new Set(toolArches.map(canonicalToolArch).filter(Boolean));
+    allowed =
+      allowed === null ? toolSet : new Set([...allowed].filter((arch) => toolSet.has(arch)));
+  }
+  return allowed;
 }
 
 export function evaluateToolState(
@@ -72,7 +113,7 @@ export function evaluateToolState(
 ): ToolCheckState {
   const tool = toolchain[name];
   if (!tool) return "unknown";
-  if (isToolOutOfScope(tool, probe.__os)) return "not-for-host";
+  if (isToolOutOfScope(tool, probe.__os, probe.__arch)) return "not-for-host";
   const value = probe[name];
   if (value === undefined) return "unknown";
   if (versionMatchesRange(value, tool.version)) return "ok";
@@ -141,11 +182,13 @@ export function computeHostLacks(
     }
   }
   const hostOs = probe.__os;
+  const hostArch = canonicalToolArch(probe.__arch);
+  const hostPlatform = [hostOs, hostArch].filter(Boolean).join("/");
   for (const [name, range] of want) {
     const tool = manifest.toolchain[name];
     if (!tool) continue;
-    if (isToolOutOfScope(tool, hostOs)) {
-      if (asked.has(name)) lacks.push(`${name}@${range} (not on ${hostOs})`);
+    if (isToolOutOfScope(tool, hostOs, hostArch)) {
+      if (asked.has(name)) lacks.push(`${name}@${range} (not on ${hostPlatform || "host"})`);
       continue;
     }
     const have = probe[name] ?? "missing";
