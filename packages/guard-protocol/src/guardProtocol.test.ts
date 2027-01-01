@@ -395,6 +395,9 @@ describe("@t3tools/guard-protocol", () => {
       "host-guards",
     );
     expect(classifyProtectedPath("node_modules/foo/osv-scanner.toml")).toBeNull();
+    expect(classifyProtectedPath("rsi.json")?.gateId).toBe("rsi-manifest");
+    expect(classifyProtectedPath("projects/cernibundus/rsi.json")?.gateId).toBe("rsi-manifest");
+    expect(classifyProtectedPath("node_modules/foo/rsi.json")).toBeNull();
   });
 
   it("validates and matches broker-side scoped task grants and rejects ineligible guards", () => {

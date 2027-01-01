@@ -12,7 +12,7 @@ import {
   useGuardGrant,
 } from "@t3tools/guard-protocol/client";
 import { computeBundleKey, normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
-import { sanitizeText } from "@t3tools/guard-protocol/protocol";
+import { isRsiManifestPath } from "@t3tools/guard-protocol/protected-rules";
 import {
   evaluatePlaybookDeclarationApproval,
   type PlaybookDeclarationApprovalDecision,
@@ -27,6 +27,14 @@ import {
   runRepoHouseStages,
 } from "./houseStagesHelpers.ts";
 import { appendLog, jobBodyPath } from "./jobStore.ts";
+import {
+  evaluateProtectedPlaybookDeclaration,
+  evaluateProtectedRsiManifests,
+  evaluateRsiManifestApproval,
+  RSI_MANIFEST_GATE_ID,
+  type RsiManifestApprovalDecision,
+  type RsiManifestEvaluator,
+} from "./rsiManifestGate.ts";
 import type {
   DeclarationChallenger,
   JobRecord,
@@ -85,8 +93,6 @@ export function shipOverrideCommand(input: {
 }
 
 const RATCHET_EVAL_TIMEOUT_MS = 10_000;
-const RATCHET_CACHE_TTL_MS = 60_000;
-const RATCHET_CACHE_MAX = 64;
 
 /**
  * `#6` guard-protocol: bundle inspection, grant lookup, and OSV advisory waiver broker client.
@@ -101,11 +107,17 @@ export function makeGuardProtocolGuard(options?: {
     readonly ownRepo?: string | undefined;
     readonly signal?: AbortSignal | undefined;
   }) => Promise<PlaybookDeclarationApprovalDecision>;
+  readonly evaluateRsiManifest?: RsiManifestEvaluator | undefined;
 }): ShipGuard {
   const evalPlaybook = options?.evaluatePlaybookDeclaration ?? evaluatePlaybookDeclarationApproval;
+  const evalRsi = options?.evaluateRsiManifest ?? evaluateRsiManifestApproval;
   const cache = new Map<
     string,
     { readonly at: number; readonly decision: PlaybookDeclarationApprovalDecision }
+  >();
+  const rsiCache = new Map<
+    string,
+    { readonly at: number; readonly decision: RsiManifestApprovalDecision }
   >();
   return {
     inspect: async ({ worktree, branch, baseRef, headSha, repo }) => {
@@ -118,44 +130,50 @@ export function makeGuardProtocolGuard(options?: {
         branch,
         baseRef,
       });
-      if (!initial || !initial.protected_paths.includes("playbook.json")) {
-        return initial;
-      }
+      if (!initial) return initial;
+      const hasPlaybook = initial.protected_paths.includes("playbook.json");
+      const rsiPaths = initial.protected_paths.filter(isRsiManifestPath);
+      if (!hasPlaybook && rsiPaths.length === 0) return initial;
       const expectedTip = headSha?.trim().toLowerCase();
-      if (expectedTip && initial.commit_sha !== expectedTip) {
-        return initial;
-      }
-      if (repo && normalizeRepoSlug(repo) !== normalizeRepoSlug(initial.repo)) {
-        return initial;
-      }
+      if (expectedTip && initial.commit_sha !== expectedTip) return initial;
+      if (repo && normalizeRepoSlug(repo) !== normalizeRepoSlug(initial.repo)) return initial;
       const tipSha = expectedTip || initial.commit_sha;
-      const cacheKey = `${worktree}\0${baseRef}\0${tipSha}\0${repo ?? ""}`;
-      const now = performance.now();
-      const hit = cache.get(cacheKey);
-      let decision: PlaybookDeclarationApprovalDecision;
-      if (hit && now - hit.at < RATCHET_CACHE_TTL_MS) {
-        decision = hit.decision;
-      } else {
-        try {
-          decision = await evalPlaybook({
-            root: worktree,
-            baseRef,
-            tipSha,
-            ownRepo: repo,
-            signal: AbortSignal.timeout(RATCHET_EVAL_TIMEOUT_MS),
-          });
-        } catch {
-          return initial;
-        }
-        if (decision.requiresApproval) {
-          if (cache.size >= RATCHET_CACHE_MAX) cache.clear();
-          cache.set(cacheKey, { at: now, decision });
-        } else {
-          cache.delete(cacheKey);
-        }
+
+      const excludePaths: string[] = [];
+      const gateReasons = new Map<string, string>();
+
+      if (hasPlaybook) {
+        const pb = await evaluateProtectedPlaybookDeclaration({
+          worktree,
+          baseRef,
+          tipSha,
+          repo,
+          cache,
+          evaluate: evalPlaybook,
+          timeoutMs: RATCHET_EVAL_TIMEOUT_MS,
+        });
+        if (pb.exclude) excludePaths.push("playbook.json");
+        else if (pb.reason) gateReasons.set("playbook-declaration", pb.reason);
       }
-      if (!decision.requiresApproval) {
-        if (initial.protected_paths.length === 1) return undefined;
+
+      if (rsiPaths.length > 0) {
+        const rsiResult = await evaluateProtectedRsiManifests({
+          worktree,
+          baseRef,
+          tipSha,
+          repo,
+          rsiPaths,
+          cache: rsiCache,
+          evaluate: evalRsi,
+          timeoutMs: RATCHET_EVAL_TIMEOUT_MS,
+        });
+        excludePaths.push(...rsiResult.excludedPaths);
+        if (rsiResult.firstReason) gateReasons.set(RSI_MANIFEST_GATE_ID, rsiResult.firstReason);
+      }
+
+      let bundle: WireGuardBundle = initial;
+      if (excludePaths.length > 0) {
+        if (excludePaths.length === initial.protected_paths.length) return undefined;
         const excluded = inspectWorktreeBundle({
           guard: "ship-queue",
           command,
@@ -163,20 +181,18 @@ export function makeGuardProtocolGuard(options?: {
           worktree,
           branch,
           baseRef,
-          excludePaths: ["playbook.json"],
+          excludePaths,
         });
         if (!excluded || excluded.commit_sha !== tipSha) return initial;
-        return excluded;
+        bundle = excluded;
       }
-      const firstReason = decision.reasons[0];
-      if (!firstReason) return initial;
-      const reason = sanitizeText(`playbook.json ratchet: ${firstReason}`, 180);
-      if (!reason) return initial;
+      if (gateReasons.size === 0) return bundle;
       return {
-        ...initial,
-        gates: initial.gates.map((g) =>
-          g.gate_id === "playbook-declaration" ? { ...g, reason } : g,
-        ),
+        ...bundle,
+        gates: bundle.gates.map((g) => {
+          const next = gateReasons.get(g.gate_id);
+          return next ? { ...g, reason: next } : g;
+        }),
       };
     },
     check: async ({ worktree, branch, bundle, jobId, consume, requestId }) => {
