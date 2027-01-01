@@ -471,12 +471,13 @@ describe("antigravityPoolHandoff", () => {
         }).pipe(Effect.provide(makeRouterLayer(equivalentProviders)));
         assert.strictEqual(pinned, "antigravity");
 
-        // Low-headroom current account (5% left, tier 2) switches to healthy account (50% left, tier 0).
+        // Keeps draining an account down to 0% by default (5% left stays tier 0),
+        // and respects an explicit lowHeadroomPct override when supplied.
         const lowHeadroomProviders = [
           makeAgy("antigravity", 95, 1),
           makeAgy("antigravity_2", 50, 24),
         ];
-        const headroomSwitch = yield* Effect.gen(function* () {
+        const defaultDrainToZero = yield* Effect.gen(function* () {
           const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
           return yield* router.resolveStickyAccount({
             currentInstanceId: ProviderInstanceId.make("antigravity"),
@@ -484,7 +485,85 @@ describe("antigravityPoolHandoff", () => {
             hasActiveRun: false,
           });
         }).pipe(Effect.provide(makeRouterLayer(lowHeadroomProviders)));
-        assert.strictEqual(headroomSwitch, "antigravity_2");
+        assert.strictEqual(defaultDrainToZero, "antigravity");
+
+        const explicitHeadroomSwitch = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          return yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            lowHeadroomPct: 10,
+            hasActiveRun: false,
+          });
+        }).pipe(Effect.provide(makeRouterLayer(lowHeadroomProviders)));
+        assert.strictEqual(explicitHeadroomSwitch, "antigravity_2");
+
+        // Weekly reset urgency beats an active/earlier 5-hour session timer on a later-weekly account.
+        const weeklyVsSessionProviders: ReadonlyArray<ServerProvider> = [
+          {
+            ...makeAgy("antigravity", 1, 5),
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session",
+                  label: "Gemini · 5-hour",
+                  usedPercent: 0,
+                  windowDurationMins: 300,
+                },
+                {
+                  id: "gemini-weekly",
+                  kind: "weekly",
+                  label: "Gemini · Weekly",
+                  usedPercent: 32,
+                  resetsAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 41 * 60 * 60_000)),
+                  windowDurationMins: 10080,
+                },
+              ],
+            },
+          },
+          {
+            ...makeAgy("antigravity_2", 2, 3.5),
+            usageLimits: {
+              checkedAt: CHECKED_AT,
+              windows: [
+                {
+                  id: "gemini-5h",
+                  kind: "session",
+                  label: "Gemini · 5-hour",
+                  usedPercent: 2,
+                  resetsAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 3.5 * 60 * 60_000)),
+                  windowDurationMins: 300,
+                },
+                {
+                  id: "gemini-weekly",
+                  kind: "weekly",
+                  label: "Gemini · Weekly",
+                  usedPercent: 30,
+                  resetsAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 153 * 60 * 60_000)),
+                  windowDurationMins: 10080,
+                },
+              ],
+            },
+          },
+        ];
+        const weeklyPriority = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          const switchToSoonerWeekly = yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity_2"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+          const stayOnSoonerWeekly = yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+          return { switchToSoonerWeekly, stayOnSoonerWeekly };
+        }).pipe(Effect.provide(makeRouterLayer(weeklyVsSessionProviders)));
+        assert.strictEqual(weeklyPriority.switchToSoonerWeekly, "antigravity");
+        assert.strictEqual(weeklyPriority.stayOnSoonerWeekly, "antigravity");
 
         // Current has no active reset timer (Infinity), best has an expiring reset window.
         const finiteVsInfinite = [makeAgy("antigravity", 20), makeAgy("antigravity_2", 40, 2)];
@@ -598,6 +677,185 @@ describe("antigravityPoolHandoff", () => {
           });
         }).pipe(Effect.provide(threeWayLayer));
         assert.strictEqual(threeWayChoice, "antigravity_2");
+
+        // 3-account staggered weekly + session cycle prevention:
+        // A (40h00m weekly / untouched 5h), B (40h20m weekly / 3h30m 5h), C (40h40m weekly / 1h00m 5h).
+        // ranked = [B, A, C]. Sticky resolution must converge to B and never switch away from ranked[0].
+        const makeWeeklyAgy = (
+          instanceId: string,
+          weeklyHours: number,
+          sessionHours?: number,
+          usedPercent = 20,
+        ): ServerProvider => ({
+          ...makeAgy(instanceId, usedPercent),
+          usageLimits: {
+            checkedAt: CHECKED_AT,
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                label: "Gemini · 5-hour",
+                usedPercent: sessionHours === undefined ? 0 : usedPercent,
+                ...(sessionHours === undefined
+                  ? {}
+                  : {
+                      resetsAt: DateTime.formatIso(
+                        DateTime.makeUnsafe(START_MS + sessionHours * 60 * 60_000),
+                      ),
+                    }),
+                windowDurationMins: 300,
+              },
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                label: "Gemini · Weekly",
+                usedPercent,
+                resetsAt: DateTime.formatIso(
+                  DateTime.makeUnsafe(START_MS + weeklyHours * 60 * 60_000),
+                ),
+                windowDurationMins: 10080,
+              },
+            ],
+          },
+        });
+        const staggeredThreeWayLayer = AntigravityPoolRouter.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              ServerSettings.layerTest({
+                antigravityAccountPoolingEnabled: true,
+                providerInstances: {
+                  [ProviderInstanceId.make("antigravity")]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                    config: {},
+                  },
+                  [ProviderInstanceId.make("antigravity_2")]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                    config: {},
+                  },
+                  [ProviderInstanceId.make("antigravity_3")]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                    config: {},
+                  },
+                },
+              }),
+              makeRegistryLayer([
+                makeWeeklyAgy("antigravity", 40, undefined),
+                makeWeeklyAgy("antigravity_2", 40 + 20 / 60, 3.5),
+                makeWeeklyAgy("antigravity_3", 40 + 40 / 60, 1),
+              ]),
+            ),
+          ),
+        );
+        const staggeredChoices = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          const fromB = yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity_2"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+          const fromC = yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity_3"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+          const fromA = yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+          return { fromB, fromC, fromA };
+        }).pipe(Effect.provide(staggeredThreeWayLayer));
+        assert.strictEqual(staggeredChoices.fromB, "antigravity_2");
+        assert.strictEqual(staggeredChoices.fromC, "antigravity");
+        assert.strictEqual(staggeredChoices.fromA, "antigravity_2");
+
+        // Weekly equivalence band boundary in resolveStickyAccount (20m apart -> tie-breaks on 5h; 31m -> stays on sooner weekly).
+        const weeklyBandTieBreak = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          return yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+        }).pipe(
+          Effect.provide(
+            makeRouterLayer([
+              makeWeeklyAgy("antigravity", 40, 4),
+              makeWeeklyAgy("antigravity_2", 40 + 20 / 60, 1),
+            ]),
+          ),
+        );
+        assert.strictEqual(weeklyBandTieBreak, "antigravity_2");
+
+        const weeklyBandOutside = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          return yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+        }).pipe(
+          Effect.provide(
+            makeRouterLayer([
+              makeWeeklyAgy("antigravity", 40, 4),
+              makeWeeklyAgy("antigravity_2", 40 + 31 / 60, 1),
+            ]),
+          ),
+        );
+        assert.strictEqual(weeklyBandOutside, "antigravity");
+
+        // Fractional remaining (99.6% used) stays pinned under default 0% spillover,
+        // while 100%-used overageAllowed (tier 2) switches away to a tier 0 account.
+        const fractionalAndOverage = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          const keptAtFractional = yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+          return keptAtFractional;
+        }).pipe(
+          Effect.provide(
+            makeRouterLayer([makeAgy("antigravity", 99.6, 1), makeAgy("antigravity_2", 20, 24)]),
+          ),
+        );
+        assert.strictEqual(fractionalAndOverage, "antigravity");
+
+        const overageSwitch = yield* Effect.gen(function* () {
+          const router = yield* AntigravityPoolRouter.AntigravityPoolRouter;
+          return yield* router.resolveStickyAccount({
+            currentInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            hasActiveRun: false,
+          });
+        }).pipe(
+          Effect.provide(
+            makeRouterLayer([
+              {
+                ...makeAgy("antigravity", 100, 1),
+                usageLimits: {
+                  checkedAt: CHECKED_AT,
+                  windows: [
+                    {
+                      id: "gemini-5h",
+                      kind: "session",
+                      label: "Gemini · 5-hour",
+                      usedPercent: 100,
+                      overageAllowed: true,
+                      resetsAt: DateTime.formatIso(DateTime.makeUnsafe(START_MS + 60 * 60_000)),
+                      windowDurationMins: 300,
+                    },
+                  ],
+                },
+              },
+              makeAgy("antigravity_2", 20, 24),
+            ]),
+          ),
+        );
+        assert.strictEqual(overageSwitch, "antigravity_2");
       }),
   );
 });
