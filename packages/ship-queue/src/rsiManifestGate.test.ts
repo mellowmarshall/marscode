@@ -3,13 +3,18 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { houseStages, makeGuardProtocolGuard } from "./houseGate.ts";
 import { createJob } from "./jobStore.ts";
 import { nodeProcessRunner } from "./nodeProcess.ts";
 import { currentProcessIdentity } from "./processIdentity.ts";
-import { evaluateRsiManifestApproval, RSI_MANIFEST_GATE_ID } from "./rsiManifestGate.ts";
+import {
+  evaluateProtectedRsiManifests,
+  evaluateRsiManifestApproval,
+  resolveMrpRsiBin,
+  RSI_MANIFEST_GATE_ID,
+} from "./rsiManifestGate.ts";
 import { stepApprovalEnv } from "./stepEnv.ts";
 import type { ShipForge, ShipQueueDeps } from "./types.ts";
 
@@ -35,6 +40,72 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+function makeValidTier2Manifest(tests: ReadonlyArray<string>, atomicPromote = true) {
+  return {
+    schema: "mrp-rsi/v1",
+    tier: 2,
+    regime: "small-model",
+    entrypoint: "scripts/rsi/cycle.py",
+    rsiDir: "scripts/rsi",
+    layers: {
+      l0_execution: {
+        runnerModule: "scripts/rsi/cycle.py",
+        atomicPromote,
+        timeoutHandling: true,
+        contentHashing: true,
+      },
+      l1_data: {
+        curationModule: "scripts/rsi/curate.py",
+        groupSplitKey: "source_id",
+        dataAccumulation: true,
+      },
+      l2_eval: {
+        gateModule: "scripts/rsi/gate.py",
+        statsModule: "scripts/rsi/stats.py",
+        holdoutLedger: "state/holdout.json",
+        maxHoldoutCandidates: 2,
+        fixedAnchorSuites: ["anchor_a"],
+        statMethod: "bootstrap",
+        minPositives: 10,
+        untunedFallback: true,
+        cumulativeAnchorFloor: true,
+      },
+      l3_router: {
+        calibrationFastPath: "scripts/rsi/cal.py",
+        calibrationReplayMin: 200,
+        biasAnchorMode: "gen0-clamped",
+      },
+      l4_adaptation: {
+        trainModule: "scripts/rsi/train.py",
+        interferenceControl: "gradient_projection",
+        mergeStrategy: "none",
+      },
+      l5_memory: {
+        memoryModule: "scripts/rsi/memory.py",
+        attemptLedger: "state/attempts.jsonl",
+        recordsRejects: true,
+      },
+      l6_search: {
+        continuousSweeps: true,
+        singleExplorerDefault: true,
+      },
+      l7_governance: {
+        readOnlyLockedPaths: ["scripts/rsi/gate.py"],
+        editableMetaPaths: [],
+      },
+    },
+    antiPlaybook: {
+      noDeadRegularizers: true,
+      noUnboundedBiasRatchet: true,
+      noMtimeOrSizeHash: true,
+      noSameFamilyJudge: true,
+      noSyntheticReplacement: true,
+      noCoarseBitmaskGrid: true,
+    },
+    tests,
+  };
+}
+
 function makeRsiRepo(branch: string) {
   const dir = makeTempDir("sq-rsi-gate-");
   const repoDir = NodePath.join(dir, "repo");
@@ -49,12 +120,12 @@ function makeRsiRepo(branch: string) {
 
   NodeFS.writeFileSync(
     NodePath.join(repoDir, "rsi.json"),
-    `${JSON.stringify({ schema: "mrp-rsi/v1", tier: 2, tests: ["scripts/rsi/test_a.py"] }, null, 2)}\n`,
+    `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py"]), null, 2)}\n`,
   );
   NodeFS.mkdirSync(NodePath.join(repoDir, "sub"), { recursive: true });
   NodeFS.writeFileSync(
     NodePath.join(repoDir, "sub", "rsi.json"),
-    `${JSON.stringify({ schema: "mrp-rsi/v1", tier: 2, tests: ["sub/test_b.py"] }, null, 2)}\n`,
+    `${JSON.stringify(makeValidTier2Manifest(["sub/test_b.py"]), null, 2)}\n`,
   );
   NodeFS.writeFileSync(
     NodePath.join(repoDir, "playbook.json"),
@@ -100,15 +171,7 @@ describe("ship-queue ratchet-aware rsi-manifest gate", () => {
 
     NodeFS.writeFileSync(
       NodePath.join(repoDir, "rsi.json"),
-      `${JSON.stringify(
-        {
-          schema: "mrp-rsi/v1",
-          tier: 2,
-          tests: ["scripts/rsi/test_a.py", "scripts/rsi/test_c.py"],
-        },
-        null,
-        2,
-      )}\n`,
+      `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py", "scripts/rsi/test_c.py"]), null, 2)}\n`,
     );
     git(repoDir, ["add", "rsi.json"]);
     git(repoDir, ["commit", "-m", "tighten rsi.json"]);
@@ -152,7 +215,7 @@ describe("ship-queue ratchet-aware rsi-manifest gate", () => {
 
     NodeFS.writeFileSync(
       NodePath.join(repoDir, "rsi.json"),
-      `${JSON.stringify({ schema: "mrp-rsi/v1", tier: 2, tests: [] }, null, 2)}\n`,
+      `${JSON.stringify(makeValidTier2Manifest([]), null, 2)}\n`,
     );
     git(repoDir, ["add", "rsi.json"]);
     git(repoDir, ["commit", "-m", "retire obsolete rsi test"]);
@@ -195,19 +258,11 @@ describe("ship-queue ratchet-aware rsi-manifest gate", () => {
 
     NodeFS.writeFileSync(
       NodePath.join(repoDir, "rsi.json"),
-      `${JSON.stringify(
-        {
-          schema: "mrp-rsi/v1",
-          tier: 2,
-          tests: ["scripts/rsi/test_a.py", "scripts/rsi/test_new.py"],
-        },
-        null,
-        2,
-      )}\n`,
+      `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py", "scripts/rsi/test_new.py"]), null, 2)}\n`,
     );
     NodeFS.writeFileSync(
       NodePath.join(repoDir, "sub", "rsi.json"),
-      `${JSON.stringify({ schema: "mrp-rsi/v1", tier: 2, tests: [] }, null, 2)}\n`,
+      `${JSON.stringify(makeValidTier2Manifest([]), null, 2)}\n`,
     );
     git(repoDir, ["add", "."]);
     git(repoDir, ["commit", "-m", "mixed rsi edits"]);
@@ -241,15 +296,7 @@ describe("ship-queue ratchet-aware rsi-manifest gate", () => {
 
     NodeFS.writeFileSync(
       NodePath.join(repoDir, "rsi.json"),
-      `${JSON.stringify(
-        {
-          schema: "mrp-rsi/v1",
-          tier: 2,
-          tests: ["scripts/rsi/test_a.py", "scripts/rsi/test_new.py"],
-        },
-        null,
-        2,
-      )}\n`,
+      `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py", "scripts/rsi/test_new.py"]), null, 2)}\n`,
     );
     NodeFS.writeFileSync(
       NodePath.join(repoDir, "playbook.json"),
@@ -274,21 +321,13 @@ describe("ship-queue ratchet-aware rsi-manifest gate", () => {
     ).toBeUndefined();
   });
 
-  it("fails closed on missing mrp-rsi binary, malformed JSON, mismatched headSha, or wrong repo", async () => {
+  it("fails closed on missing binary, malformed/non-string JSON, manifest mismatch, NUL args, abort/timeout, wrong headSha/repo", async () => {
     const branch = "feat/1115-fail-closed";
     const { dir, repoDir, baseSha } = makeRsiRepo(branch);
 
     NodeFS.writeFileSync(
       NodePath.join(repoDir, "rsi.json"),
-      `${JSON.stringify(
-        {
-          schema: "mrp-rsi/v1",
-          tier: 2,
-          tests: ["scripts/rsi/test_a.py", "scripts/rsi/test_x.py"],
-        },
-        null,
-        2,
-      )}\n`,
+      `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py", "scripts/rsi/test_x.py"]), null, 2)}\n`,
     );
     git(repoDir, ["add", "rsi.json"]);
     git(repoDir, ["commit", "-m", "tighten"]);
@@ -303,47 +342,126 @@ describe("ship-queue ratchet-aware rsi-manifest gate", () => {
     });
     expect(missing.requiresApproval).toBe(true);
 
-    const badBin = NodePath.join(dir, "fake-mrp-rsi.sh");
-    NodeFS.writeFileSync(badBin, "#!/bin/sh\necho 'not-json'\nexit 0\n");
-    NodeFS.chmodSync(badBin, 0o755);
-    const badJson = await evaluateRsiManifestApproval({
+    const nulRef = await evaluateRsiManifestApproval({
       root: repoDir,
-      baseRef: baseSha,
+      baseRef: `${baseSha}\u0000`,
       tipSha: headSha,
       manifestPath: "rsi.json",
-      mrpRsiBin: badBin,
     });
-    expect(badJson.requiresApproval).toBe(true);
+    expect(nulRef.requiresApproval).toBe(true);
 
-    const okBin = NodePath.join(dir, "ok-mrp-rsi.sh");
-    NodeFS.writeFileSync(
-      okBin,
-      '#!/bin/sh\necho \'{"ok":true,"manifest":"rsi.json","errors":[],"ratchetProblems":[]}\'\nexit 0\n',
-    );
-    NodeFS.chmodSync(okBin, 0o755);
-    const okRes = await evaluateRsiManifestApproval({
-      root: repoDir,
+    const dashRoot = await evaluateRsiManifestApproval({
+      root: "-bad-root",
       baseRef: baseSha,
       tipSha: headSha,
       manifestPath: "rsi.json",
-      mrpRsiBin: okBin,
     });
-    expect(okRes).toEqual({ requiresApproval: false, reasons: [] });
+    expect(dashRoot.requiresApproval).toBe(true);
 
-    const failBin = NodePath.join(dir, "fail-mrp-rsi.sh");
-    NodeFS.writeFileSync(
-      failBin,
-      '#!/bin/sh\necho \'{"ok":false,"manifest":"rsi.json","errors":[],"ratchetProblems":["rsi.json: tests dropped x"]}\'\nexit 1\n',
-    );
-    NodeFS.chmodSync(failBin, 0o755);
-    const failRes = await evaluateRsiManifestApproval({
+    const aborted = new AbortController();
+    aborted.abort();
+    const abortRes = await evaluateRsiManifestApproval({
       root: repoDir,
       baseRef: baseSha,
       tipSha: headSha,
       manifestPath: "rsi.json",
-      mrpRsiBin: failBin,
+      signal: aborted.signal,
     });
-    expect(failRes).toEqual({
+    expect(abortRes.requiresApproval).toBe(true);
+
+    const writeBin = (name: string, body: string) => {
+      const p = NodePath.join(dir, name);
+      NodeFS.writeFileSync(p, `#!/bin/sh\n${body}\n`);
+      NodeFS.chmodSync(p, 0o755);
+      return p;
+    };
+
+    const badJsonBin = writeBin("bad-json.sh", "echo 'not-json'\nexit 0");
+    expect(
+      (
+        await evaluateRsiManifestApproval({
+          root: repoDir,
+          baseRef: baseSha,
+          tipSha: headSha,
+          manifestPath: "rsi.json",
+          mrpRsiBin: badJsonBin,
+        })
+      ).requiresApproval,
+    ).toBe(true);
+
+    const nonStringErrBin = writeBin(
+      "non-str.sh",
+      'echo \'{"ok":true,"manifest":"rsi.json","errors":[""],"ratchetProblems":[]}\'\nexit 0',
+    );
+    expect(
+      (
+        await evaluateRsiManifestApproval({
+          root: repoDir,
+          baseRef: baseSha,
+          tipSha: headSha,
+          manifestPath: "rsi.json",
+          mrpRsiBin: nonStringErrBin,
+        })
+      ).requiresApproval,
+    ).toBe(true);
+
+    const wrongManifestBin = writeBin(
+      "wrong-manifest.sh",
+      'echo \'{"ok":true,"manifest":"other/rsi.json","errors":[],"ratchetProblems":[]}\'\nexit 0',
+    );
+    expect(
+      (
+        await evaluateRsiManifestApproval({
+          root: repoDir,
+          baseRef: baseSha,
+          tipSha: headSha,
+          manifestPath: "rsi.json",
+          mrpRsiBin: wrongManifestBin,
+        })
+      ).requiresApproval,
+    ).toBe(true);
+
+    const slowBin = writeBin("slow.sh", "sleep 2\nexit 0");
+    expect(
+      (
+        await evaluateRsiManifestApproval({
+          root: repoDir,
+          baseRef: baseSha,
+          tipSha: headSha,
+          manifestPath: "rsi.json",
+          mrpRsiBin: slowBin,
+          signal: AbortSignal.timeout(80),
+        })
+      ).requiresApproval,
+    ).toBe(true);
+
+    const okBin = writeBin(
+      "ok.sh",
+      'echo \'{"ok":true,"manifest":"rsi.json","errors":[],"ratchetProblems":[]}\'\nexit 0',
+    );
+    expect(
+      await evaluateRsiManifestApproval({
+        root: repoDir,
+        baseRef: baseSha,
+        tipSha: headSha,
+        manifestPath: "rsi.json",
+        mrpRsiBin: okBin,
+      }),
+    ).toEqual({ requiresApproval: false, reasons: [] });
+
+    const failBin = writeBin(
+      "fail.sh",
+      'echo \'{"ok":false,"manifest":"rsi.json","errors":[],"ratchetProblems":["rsi.json: tests dropped x"]}\'\nexit 1',
+    );
+    expect(
+      await evaluateRsiManifestApproval({
+        root: repoDir,
+        baseRef: baseSha,
+        tipSha: headSha,
+        manifestPath: "rsi.json",
+        mrpRsiBin: failBin,
+      }),
+    ).toEqual({
       requiresApproval: true,
       reasons: ["rsi.json: tests dropped x"],
     });
@@ -368,5 +486,153 @@ describe("ship-queue ratchet-aware rsi-manifest gate", () => {
       repo: "other-org/other-repo",
     });
     expect(wrongRepo?.protected_paths).toEqual(["rsi.json"]);
+  });
+
+  it("caches requiresApproval=true per commit, never caches pass, and enforces shared deadline", async () => {
+    const cache = new Map();
+    let calls = 0;
+    const res1 = await evaluateProtectedRsiManifests({
+      worktree: "/tmp/wt",
+      baseRef: "main",
+      tipSha: "a".repeat(40),
+      repo: "acme/repo",
+      rsiPaths: ["rsi.json"],
+      cache,
+      timeoutMs: 5_000,
+      evaluate: async () => {
+        calls += 1;
+        return { requiresApproval: true, reasons: ["dropped test"] };
+      },
+    });
+    const res2 = await evaluateProtectedRsiManifests({
+      worktree: "/tmp/wt",
+      baseRef: "main",
+      tipSha: "a".repeat(40),
+      repo: "acme/repo",
+      rsiPaths: ["rsi.json"],
+      cache,
+      timeoutMs: 5_000,
+      evaluate: async () => {
+        calls += 1;
+        return { requiresApproval: true, reasons: ["dropped test"] };
+      },
+    });
+    expect(calls).toBe(1);
+    expect(res1.firstReason).toBe("rsi.json ratchet: dropped test");
+    expect(res2.firstReason).toBe("rsi.json ratchet: dropped test");
+
+    let passCalls = 0;
+    for (let i = 0; i < 2; i += 1) {
+      await evaluateProtectedRsiManifests({
+        worktree: "/tmp/wt",
+        baseRef: "main",
+        tipSha: "b".repeat(40),
+        repo: "acme/repo",
+        rsiPaths: ["rsi.json"],
+        cache,
+        timeoutMs: 5_000,
+        evaluate: async () => {
+          passCalls += 1;
+          return { requiresApproval: false, reasons: [] };
+        },
+      });
+    }
+    expect(passCalls).toBe(2);
+
+    const budgetCache = new Map();
+    let seen = 0;
+    let fakeNow = 1_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => fakeNow);
+    try {
+      const budgetRes = await evaluateProtectedRsiManifests({
+        worktree: "/tmp/wt",
+        baseRef: "main",
+        tipSha: "c".repeat(40),
+        repo: "acme/repo",
+        rsiPaths: ["a/rsi.json", "b/rsi.json"],
+        cache: budgetCache,
+        timeoutMs: 40,
+        evaluate: async () => {
+          seen += 1;
+          fakeNow += 60;
+          return { requiresApproval: false, reasons: [] };
+        },
+      });
+      expect(seen).toBe(1);
+      expect(budgetRes.excludedPaths).toEqual(["a/rsi.json"]);
+      expect(budgetRes.firstReason).toContain("timed out");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("defeats git replace and fails closed on deleted/symlink rsi.json against real mrp-rsi", async () => {
+    const mrpBin = resolveMrpRsiBin();
+    if (!NodeFS.existsSync(mrpBin)) return;
+
+    const branch = "feat/1115-real-mrp-rsi";
+    const { repoDir, baseSha } = makeRsiRepo(branch);
+
+    // Loosen rsi.json, then forge a git replace object pointing to a tightened blob.
+    const tightenedContent = `${JSON.stringify(
+      makeValidTier2Manifest(["scripts/rsi/test_a.py", "scripts/rsi/test_extra.py"], true),
+      null,
+      2,
+    )}\n`;
+    const tightRes = NodeChildProcess.spawnSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: repoDir,
+      input: tightenedContent,
+      encoding: "utf8",
+    });
+    expect(tightRes.status).toBe(0);
+    const tightOid = tightRes.stdout.trim();
+
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, "rsi.json"),
+      `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py"], false), null, 2)}\n`,
+    );
+    git(repoDir, ["add", "rsi.json"]);
+    git(repoDir, ["commit", "-m", "loosen atomicPromote"]);
+    const looseSha = git(repoDir, ["rev-parse", "HEAD"]);
+    const looseBlobOid = git(repoDir, ["rev-parse", `${looseSha}:rsi.json`]);
+    git(repoDir, ["replace", looseBlobOid, tightOid]);
+
+    const replaceDecision = await evaluateRsiManifestApproval({
+      root: repoDir,
+      baseRef: baseSha,
+      tipSha: looseSha,
+      manifestPath: "rsi.json",
+      mrpRsiBin: mrpBin,
+    });
+    expect(replaceDecision.requiresApproval).toBe(true);
+    expect(replaceDecision.reasons.join(" ")).toContain("atomicPromote");
+
+    // Deleted rsi.json fails closed.
+    NodeFS.unlinkSync(NodePath.join(repoDir, "rsi.json"));
+    git(repoDir, ["add", "-u", "rsi.json"]);
+    git(repoDir, ["commit", "-m", "delete rsi.json"]);
+    const delSha = git(repoDir, ["rev-parse", "HEAD"]);
+    const delDecision = await evaluateRsiManifestApproval({
+      root: repoDir,
+      baseRef: baseSha,
+      tipSha: delSha,
+      manifestPath: "rsi.json",
+      mrpRsiBin: mrpBin,
+    });
+    expect(delDecision.requiresApproval).toBe(true);
+
+    // Symlink rsi.json fails closed.
+    NodeFS.symlinkSync("sub/rsi.json", NodePath.join(repoDir, "rsi.json"));
+    git(repoDir, ["add", "rsi.json"]);
+    git(repoDir, ["commit", "-m", "symlink rsi.json"]);
+    const symSha = git(repoDir, ["rev-parse", "HEAD"]);
+    const symDecision = await evaluateRsiManifestApproval({
+      root: repoDir,
+      baseRef: baseSha,
+      tipSha: symSha,
+      manifestPath: "rsi.json",
+      mrpRsiBin: mrpBin,
+    });
+    expect(symDecision.requiresApproval).toBe(true);
   });
 });

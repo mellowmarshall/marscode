@@ -12,6 +12,12 @@ export interface ProtectedRule {
 }
 
 export function isRsiManifestPath(relPath: string): boolean {
+  if (
+    relPath === ".playbook/evidence/rsi.json" ||
+    relPath.endsWith("/.playbook/evidence/rsi.json")
+  ) {
+    return false;
+  }
   return relPath === "rsi.json" || relPath.endsWith("/rsi.json");
 }
 

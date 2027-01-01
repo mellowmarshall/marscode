@@ -394,6 +394,32 @@ describe("inspectWorktreeBundle", () => {
     expect(renamed?.protected_paths).toContain("playbook.json");
     expect(renamed?.gates.map((g) => g.gate_id)).toContain("playbook-declaration");
   });
+
+  it("ignores gitignored .playbook/evidence/rsi.json receipts in playbook guard mode", () => {
+    const repoDir = makeTempDir("gp-rsi-evidence-");
+    git(repoDir, ["init", "-b", "main"]);
+    git(repoDir, ["config", "user.email", "test@example.com"]);
+    git(repoDir, ["config", "user.name", "Test User"]);
+    git(repoDir, ["remote", "add", "origin", "https://github.com/acme-fixture/sample-repo.git"]);
+    NodeFS.writeFileSync(NodePath.join(repoDir, ".gitignore"), ".playbook/evidence/\n");
+    NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "# sample\n");
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "initial"]);
+
+    git(repoDir, ["checkout", "-b", "feat/1115-evidence"]);
+    NodeFS.mkdirSync(NodePath.join(repoDir, ".playbook", "evidence"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(repoDir, ".playbook", "evidence", "rsi.json"),
+      '{"schema":"playbook-evidence/v1","section":"rsi","status":"pass"}\n',
+    );
+    const bundle = inspectWorktreeBundle({
+      guard: "playbook",
+      command: ["playbook", "check"],
+      cwd: repoDir,
+      baseRef: "main",
+    });
+    expect(bundle).toBeUndefined();
+  });
 });
 
 describe("guard-protocol Unix socket client & CLI", () => {
