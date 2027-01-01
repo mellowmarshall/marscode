@@ -116,3 +116,11 @@ it("stays fast through periodic Wi-Fi jitter spikes and retains fast mode across
   const resumed = link.stream(1_000);
   expect(resumed.sent).toBeGreaterThan(25);
 });
+
+it("recovers fast mode quickly when base RTT steps up on a high-bandwidth link", () => {
+  const link = makeLink({ latencyMs: 10, transferMs: 5 });
+  expect(link.stream(2_000).sent).toBeGreaterThan(55);
+  link.change({ latencyMs: 120, transferMs: 5 });
+  link.stream(2_000);
+  expect(link.stream(5_000).sent).toBeGreaterThan(130);
+});

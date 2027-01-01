@@ -33,8 +33,8 @@ export interface PreviewVideoTranscoder {
   readonly close: () => Promise<void>;
 }
 
-const buildEncoderHtml = () =>
-  `<!doctype html><html><head><meta charset="utf-8"></head><body><script>${ENCODER_SCRIPT.replace(/<\/script/gi, "<\\/script")}</script></body></html>`;
+const buildEncoderHtml = (jsPath: string) =>
+  `<!doctype html><html><head><meta charset="utf-8"></head><body><script src="${jsPath}"></script></body></html>`;
 
 /**
  * Ephemeral loopback HTTP + binary WebSocket bridge for a single viewer's WebCodecs
@@ -46,19 +46,23 @@ export async function createPreviewVideoTranscoder(input: {
   readonly codecs: ReadonlyArray<PreviewVideoCodecName>;
   readonly maxWidth: number;
   readonly maxHeight: number;
+  readonly generationStart?: number;
   readonly startupTimeoutMs?: number;
   readonly callbacks: PreviewVideoTranscoderCallbacks;
 }): Promise<PreviewVideoTranscoder> {
   const secret = NodeCrypto.randomBytes(24).toString("base64url");
   const htmlPath = `/${secret}/encoder.html`;
+  const jsPath = `/${secret}/encoder.js`;
   const wsPath = `/${secret}/ws`;
-  const htmlBody = buildEncoderHtml();
+  const htmlBody = buildEncoderHtml(jsPath);
 
   let closed = false;
   let ready = false;
   let fallbackReported = false;
   let socket: NodeWS.WebSocket | null = null;
   let pendingJpeg: Uint8Array | null = null;
+  let expectedOrigin = "";
+  let cspHeader = "";
 
   const reportFallback = (reason: string) => {
     if (closed || fallbackReported) return;
@@ -67,14 +71,26 @@ export async function createPreviewVideoTranscoder(input: {
   };
 
   const server = NodeHttp.createServer((req, res) => {
-    const pathname = req.url ? new URL(req.url, "http://127.0.0.1").pathname : "";
+    const pathname = req.url ? (URL.parse(req.url, "http://127.0.0.1")?.pathname ?? "") : "";
     if (req.method === "GET" && pathname === htmlPath) {
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        ...(cspHeader ? { "content-security-policy": cspHeader } : {}),
         connection: "close",
       });
       res.end(htmlBody);
+      return;
+    }
+    if (req.method === "GET" && pathname === jsPath) {
+      res.writeHead(200, {
+        "content-type": "application/javascript; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        connection: "close",
+      });
+      res.end(ENCODER_SCRIPT);
       return;
     }
     res.writeHead(404, { connection: "close" });
@@ -84,8 +100,14 @@ export async function createPreviewVideoTranscoder(input: {
   const wss = new NodeWS.WebSocketServer({ noServer: true, perMessageDeflate: false });
 
   server.on("upgrade", (req, rawSocket, head) => {
-    const pathname = req.url ? new URL(req.url, "http://127.0.0.1").pathname : "";
-    if (closed || pathname !== wsPath || socket !== null) {
+    const pathname = req.url ? (URL.parse(req.url, "http://127.0.0.1")?.pathname ?? "") : "";
+    if (
+      closed ||
+      expectedOrigin === "" ||
+      req.headers.origin !== expectedOrigin ||
+      pathname !== wsPath ||
+      socket !== null
+    ) {
       rawSocket.destroy();
       return;
     }
@@ -163,14 +185,29 @@ export async function createPreviewVideoTranscoder(input: {
   });
 
   const address = server.address() as NodeNet.AddressInfo;
+  expectedOrigin = `http://127.0.0.1:${address.port}`;
+  cspHeader = [
+    "default-src 'none'",
+    "script-src 'self'",
+    `connect-src ws://127.0.0.1:${address.port}`,
+    "img-src blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+
   const query = new URLSearchParams({
     mode: input.mode,
     ws: wsPath,
     codecs: input.codecs.join(","),
     maxWidth: String(Math.max(2, Math.round(input.maxWidth))),
     maxHeight: String(Math.max(2, Math.round(input.maxHeight))),
+    ...(input.generationStart && input.generationStart > 0
+      ? { genStart: String(Math.floor(input.generationStart)) }
+      : {}),
   });
-  const encoderUrl = `http://127.0.0.1:${address.port}${htmlPath}?${query.toString()}`;
+  const encoderUrl = `${expectedOrigin}${htmlPath}?${query.toString()}`;
 
   const startupTimer = setTimeout(() => {
     if (!ready && !closed) {

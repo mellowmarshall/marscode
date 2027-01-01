@@ -277,6 +277,8 @@ export type ServerBrowserViewerOutput =
       readonly _tag: "videoFrame";
       readonly data: Uint8Array;
       readonly key: boolean;
+      /** Called when the video pacer actually writes this packet to the viewer socket. */
+      readonly onSent?: () => void;
       /** Called once the viewer acknowledges this video packet. */
       readonly onReceived?: () => void;
     }
@@ -4135,18 +4137,30 @@ const make = Effect.gen(function* () {
       });
       return screencastParams;
     };
+    let awaitingVideoKeyframe = true;
     const pushVideoFrame = (packet: Uint8Array) => {
       if (viewerClosed || streamPaused) return;
-      const size = currentPageSize(tab);
-      const sent = { size, resized: sizesDiffer(size, lastFrame?.size) };
-      const onReceived = () => {
-        receivedFrame = sent;
-      };
       const key = (packet[4]! & PREVIEW_VIDEO_FLAG_KEY) !== 0;
-      if (Queue.offerUnsafe(output, { _tag: "videoFrame", data: packet, key, onReceived })) {
-        lastFrame = sent;
+      if (awaitingVideoKeyframe && !key) {
+        videoBridge?.requestKeyframe();
         return;
       }
+      const size = currentPageSize(tab);
+      let sent: SentFrame | null = null;
+      const onSent = () => {
+        sent = { size, resized: sizesDiffer(size, lastFrame?.size) };
+        lastFrame = sent;
+      };
+      const onReceived = () => {
+        if (sent !== null) receivedFrame = sent;
+      };
+      if (
+        Queue.offerUnsafe(output, { _tag: "videoFrame", data: packet, key, onSent, onReceived })
+      ) {
+        if (key) awaitingVideoKeyframe = false;
+        return;
+      }
+      awaitingVideoKeyframe = true;
       videoBridge?.requestKeyframe();
     };
     const pushFrame = (data: Buffer, size: PageSize | null, ack: Effect.Effect<void>) => {
@@ -4226,8 +4240,13 @@ const make = Effect.gen(function* () {
         return;
       }
       const buffer = Buffer.from(data, "base64");
-      if (isFramesVideoActive() && videoBridge?.pushJpegFrame(buffer)) {
-        lastFrameData = buffer;
+      if (isFramesVideoActive()) {
+        if (videoBridge?.pushJpegFrame(buffer)) {
+          lastFrameData = buffer;
+        } else if (!crispRecovery) {
+          mayHaveDropped = true;
+          scheduleSettle();
+        }
         return;
       }
       if (pushFrame(buffer, size, Effect.void) === "dropped" && !crispRecovery) {
@@ -4252,7 +4271,8 @@ const make = Effect.gen(function* () {
       }
       refusedButtons.add(message.button);
       // Chromium can draw no frame after a resize, and an idle page never sends another.
-      if (sizesDiffer(lastFrame?.size, current) && !recovering) {
+      // Also recover when a transitional frame is blocking clicks after a dropped follow-up.
+      if ((transitional || sizesDiffer(lastFrame?.size, current)) && !recovering) {
         if (isDisplayVideoActive()) {
           videoBridge?.requestKeyframe();
         } else {
@@ -4281,6 +4301,7 @@ const make = Effect.gen(function* () {
             if (settleTimer === null) scheduleSettle();
           }
         } else if (next._tag === "videoFrame") {
+          awaitingVideoKeyframe = true;
           videoBridge?.requestKeyframe();
         }
         // State a stalled viewer cannot miss compacts its backlog. It runs
@@ -4326,8 +4347,11 @@ const make = Effect.gen(function* () {
               droppedVideoFrame = true;
             }
           }
-          if (droppedVideoFrame && !viewerClosed && !streamPaused) {
-            videoBridge?.requestKeyframe();
+          if (droppedVideoFrame) {
+            awaitingVideoKeyframe = true;
+            if (!viewerClosed && !streamPaused) {
+              videoBridge?.requestKeyframe();
+            }
           }
           if (droppedFrame && !viewerClosed && !streamPaused) {
             mayHaveDropped = true;
@@ -4405,11 +4429,20 @@ const make = Effect.gen(function* () {
               startDesktop: (streamId, encoderUrl, onFailed) => {
                 const key = { threadId: tab.threadId, tabId: tab.tabId };
                 desktopVideoFailureListeners.set(streamId, onFailed);
-                runFork(
-                  desktopChannel.startVideoStream(key, streamId, encoderUrl).pipe(Effect.ignore),
+                let stopRequested = false;
+                const started = runPromise(
+                  Effect.suspend(() =>
+                    stopRequested
+                      ? Effect.void
+                      : desktopChannel
+                          .startVideoStream(key, streamId, encoderUrl)
+                          .pipe(Effect.ignore),
+                  ),
                 );
                 return async () => {
+                  stopRequested = true;
                   desktopVideoFailureListeners.delete(streamId);
+                  await started.catch(() => undefined);
                   await runPromise(
                     desktopChannel.stopVideoStream(key, streamId).pipe(Effect.ignore),
                   );
@@ -4420,6 +4453,7 @@ const make = Effect.gen(function* () {
         callbacks: {
           onConfig: (config) => {
             if (viewerClosed) return;
+            awaitingVideoKeyframe = true;
             viewer.push({ _tag: "videoConfig", ...config });
           },
           onPacket: (packet) => {
@@ -4472,8 +4506,12 @@ const make = Effect.gen(function* () {
         if (!motion || settleTimer === null) scheduleSettle();
         return;
       }
-      if (isFramesVideoActive() && videoBridge?.pushJpegFrame(data)) {
-        lastFrameData = data;
+      if (isFramesVideoActive()) {
+        if (videoBridge?.pushJpegFrame(data)) {
+          lastFrameData = data;
+        } else {
+          mayHaveDropped = true;
+        }
         runFork(ack);
         scheduleSettle();
         return;
@@ -4514,6 +4552,7 @@ const make = Effect.gen(function* () {
           if (viewerClosed || streamPaused === paused) return;
           streamPaused = paused;
           viewer.paused = paused;
+          if (!paused) awaitingVideoKeyframe = true;
           videoBridge?.setPaused(paused);
           syncPainting(tab);
           if (!paused) tab.onViewerActive?.();

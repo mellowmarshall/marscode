@@ -1,19 +1,37 @@
 import { BrowserWindow, session } from "electron";
 
+import { holdGuestBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+
+const SHARED_VIDEO_PARTITION = "t3code-preview-video";
+
 interface ActiveVideoStream {
   readonly streamId: string;
   readonly webContents: Electron.WebContents;
   readonly window: BrowserWindow;
+  readonly expectedOrigin: string;
   closed: boolean;
 }
 
-const isLoopbackEncoderUrl = (rawUrl: string): boolean => {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
-  } catch {
-    return false;
+const parseLoopbackEncoderOrigin = (rawUrl: string): string | null => {
+  const parsed = URL.parse(rawUrl);
+  if (parsed === null || parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1") {
+    return null;
   }
+  return parsed.origin;
+};
+
+const matchesEncoderFrame = (
+  requestFrame: Electron.WebFrameMain | null | undefined,
+  window: BrowserWindow,
+): boolean => {
+  if (!requestFrame || window.isDestroyed()) return false;
+  const mainFrame = window.webContents.mainFrame;
+  if (!mainFrame) return false;
+  return (
+    requestFrame === mainFrame ||
+    (requestFrame.frameTreeNodeId !== undefined &&
+      requestFrame.frameTreeNodeId === mainFrame.frameTreeNodeId)
+  );
 };
 
 /**
@@ -24,7 +42,7 @@ const isLoopbackEncoderUrl = (rawUrl: string): boolean => {
  */
 export class DesktopVideoStreamer {
   private readonly streams = new Map<string, ActiveVideoStream>();
-  private readonly unthrottledCounts = new WeakMap<Electron.WebContents, number>();
+  private sharedSession: Electron.Session | null = null;
 
   start(input: {
     readonly streamId: string;
@@ -33,7 +51,8 @@ export class DesktopVideoStreamer {
     readonly onFailed: (reason: string) => void;
   }): boolean {
     this.stop(input.streamId);
-    if (!isLoopbackEncoderUrl(input.encoderUrl)) {
+    const expectedOrigin = parseLoopbackEncoderOrigin(input.encoderUrl);
+    if (expectedOrigin === null) {
       input.onFailed("Refused non-loopback video encoder URL.");
       return false;
     }
@@ -46,18 +65,8 @@ export class DesktopVideoStreamer {
       return false;
     }
 
-    const partition = `t3code-preview-video-${input.streamId}`;
-    const encoderSession = session.fromPartition(partition, { cache: false });
-    encoderSession.setDisplayMediaRequestHandler((_request, callback) => {
-      if (input.webContents.isDestroyed()) {
-        callback({});
-        return;
-      }
-      callback({ video: input.webContents.mainFrame });
-      if (typeof input.webContents.invalidate === "function") {
-        input.webContents.invalidate();
-      }
-    });
+    const encoderSession = session.fromPartition(SHARED_VIDEO_PARTITION, { cache: false });
+    this.ensureDisplayMediaHandler(encoderSession);
 
     const win = new BrowserWindow({
       show: false,
@@ -66,7 +75,7 @@ export class DesktopVideoStreamer {
       focusable: false,
       skipTaskbar: true,
       webPreferences: {
-        partition,
+        partition: SHARED_VIDEO_PARTITION,
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -74,14 +83,23 @@ export class DesktopVideoStreamer {
       },
     });
 
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    win.webContents.on("will-navigate", (event, url) => {
+      if (url !== input.encoderUrl) event.preventDefault();
+    });
+    win.webContents.on("will-redirect", (event) => {
+      event.preventDefault();
+    });
+
     const entry: ActiveVideoStream = {
       streamId: input.streamId,
       webContents: input.webContents,
       window: win,
+      expectedOrigin,
       closed: false,
     };
     this.streams.set(input.streamId, entry);
-    this.holdUnthrottled(input.webContents);
+    this.setGuestThrottlingHold(input.webContents, input.streamId, true);
 
     const fail = (reason: string) => {
       if (entry.closed) return;
@@ -96,11 +114,7 @@ export class DesktopVideoStreamer {
       fail(`Desktop video encoder failed to load (${code}: ${description}).`);
     });
     win.once("closed", () => {
-      if (!entry.closed) {
-        this.streams.delete(input.streamId);
-        entry.closed = true;
-        this.releaseUnthrottled(entry.webContents);
-      }
+      fail("Desktop video encoder window closed.");
     });
 
     // Warm the guest compositor once so a hidden webview begins producing frames immediately.
@@ -117,10 +131,15 @@ export class DesktopVideoStreamer {
     this.streams.delete(streamId);
     if (entry.closed) return;
     entry.closed = true;
-    this.releaseUnthrottled(entry.webContents);
+    this.setGuestThrottlingHold(entry.webContents, streamId, false);
+    if (this.streams.size === 0 && this.sharedSession !== null) {
+      try {
+        this.sharedSession.setDisplayMediaRequestHandler(null);
+      } catch {}
+      this.sharedSession = null;
+    }
     try {
       if (!entry.window.isDestroyed()) {
-        entry.window.webContents.session.setDisplayMediaRequestHandler(null);
         entry.window.destroy();
       }
     } catch {}
@@ -132,27 +151,39 @@ export class DesktopVideoStreamer {
     }
   }
 
-  private holdUnthrottled(wc: Electron.WebContents): void {
-    const count = this.unthrottledCounts.get(wc) ?? 0;
-    this.unthrottledCounts.set(wc, count + 1);
-    if (count === 0 && !wc.isDestroyed()) {
-      try {
-        wc.setBackgroundThrottling(false);
-      } catch {}
-    }
+  private ensureDisplayMediaHandler(encoderSession: Electron.Session): void {
+    if (this.sharedSession === encoderSession) return;
+    this.sharedSession = encoderSession;
+    encoderSession.setDisplayMediaRequestHandler((request, callback) => {
+      const origin = request.securityOrigin ? URL.parse(request.securityOrigin)?.origin : null;
+      let matched: ActiveVideoStream | undefined;
+      if (origin !== null) {
+        for (const candidate of this.streams.values()) {
+          if (
+            !candidate.closed &&
+            candidate.expectedOrigin === origin &&
+            matchesEncoderFrame(request.frame, candidate.window)
+          ) {
+            matched = candidate;
+            break;
+          }
+        }
+      }
+      if (!matched || matched.webContents.isDestroyed()) {
+        callback({});
+        return;
+      }
+      callback({ video: matched.webContents.mainFrame });
+      if (typeof matched.webContents.invalidate === "function") {
+        matched.webContents.invalidate();
+      }
+    });
   }
 
-  private releaseUnthrottled(wc: Electron.WebContents): void {
-    const count = this.unthrottledCounts.get(wc) ?? 0;
-    if (count <= 1) {
-      this.unthrottledCounts.delete(wc);
-      if (!wc.isDestroyed()) {
-        try {
-          wc.setBackgroundThrottling(true);
-        } catch {}
-      }
-    } else {
-      this.unthrottledCounts.set(wc, count - 1);
-    }
+  private setGuestThrottlingHold(wc: Electron.WebContents, streamId: string, held: boolean): void {
+    if (wc.isDestroyed()) return;
+    try {
+      holdGuestBackgroundThrottlingOff(wc, `video-stream:${streamId}`, held);
+    } catch {}
   }
 }

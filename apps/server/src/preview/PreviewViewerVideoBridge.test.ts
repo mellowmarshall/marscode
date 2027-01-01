@@ -100,4 +100,89 @@ describe("PreviewViewerVideoBridge", () => {
     expect(fallbacks).toEqual([]);
     expect(bridge.active()).toBe(false);
   });
+
+  it("defers desktop capture while paused, tears down on pause, and restarts on resume", async () => {
+    const startedUrls: string[] = [];
+    const stopped = vi.fn(async () => undefined);
+    const fallbacks: string[] = [];
+    const bridge = createPreviewViewerVideoBridge({
+      mode: "display",
+      codecs: ["h264"],
+      maxWidth: 1280,
+      maxHeight: 800,
+      paused: true,
+      startDesktop: (_streamId, encoderUrl) => {
+        startedUrls.push(encoderUrl);
+        return stopped;
+      },
+      callbacks: {
+        onConfig: () => undefined,
+        onPacket: () => undefined,
+        onFallback: (reason) => fallbacks.push(reason),
+      },
+    });
+
+    // While attached paused, no desktop capture starts.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(startedUrls).toHaveLength(0);
+    expect(bridge.active()).toBe(true);
+
+    // Unpausing starts desktop capture; pausing tears it down without firing fallback.
+    bridge.setPaused(false);
+    await vi.waitFor(() => expect(startedUrls).toHaveLength(1));
+    bridge.setPaused(true);
+    await vi.waitFor(() => expect(stopped).toHaveBeenCalledTimes(1));
+    expect(fallbacks).toEqual([]);
+    expect(bridge.active()).toBe(true);
+
+    // Resuming starts a fresh capture session cleanly.
+    bridge.setPaused(false);
+    await vi.waitFor(() => expect(startedUrls).toHaveLength(2));
+    await bridge.close();
+    expect(stopped).toHaveBeenCalledTimes(2);
+    expect(fallbacks).toEqual([]);
+  });
+
+  it("waits for an in-flight openScratchPage() to settle and closes the page during close()", async () => {
+    const openStarted = Promise.withResolvers<void>();
+    const releaseOpen = Promise.withResolvers<Page>();
+    const closePage = vi.fn(async () => undefined);
+    const fakePage = {
+      once: vi.fn(),
+      goto: vi.fn(async () => undefined),
+      close: closePage,
+    } as unknown as Page;
+
+    const bridge = createPreviewViewerVideoBridge({
+      mode: "frames",
+      codecs: ["h264"],
+      maxWidth: 1280,
+      maxHeight: 800,
+      paused: false,
+      openScratchPage: async () => {
+        openStarted.resolve();
+        return releaseOpen.promise;
+      },
+      callbacks: {
+        onConfig: () => undefined,
+        onPacket: () => undefined,
+        onFallback: () => undefined,
+      },
+    });
+
+    await openStarted.promise;
+    let closeResolved = false;
+    const closing = bridge.close().then(() => {
+      closeResolved = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(closeResolved).toBe(false);
+
+    releaseOpen.resolve(fakePage);
+    await closing;
+    expect(closeResolved).toBe(true);
+    expect(closePage).toHaveBeenCalledTimes(1);
+  });
 });

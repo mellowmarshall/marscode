@@ -258,6 +258,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
               });
               const hints = applyVideoHints(decision.requestKeyframe, decision.nextBitrate);
               if (decision.decision === "drop") return hints;
+              output.onSent?.();
               inFlight.push({
                 kind: "video",
                 sentAt: now,

@@ -186,7 +186,11 @@ export function createPreviewVideoPainter(
     });
 
   const configure = (config: PreviewVideoConfig) => {
-    if (stopped || fellBack) return;
+    if (stopped) return;
+    if (fellBack) {
+      callbacks.onFallback?.();
+      return;
+    }
     if (!isPreviewWebCodecsSupported()) {
       triggerFallback();
       return;

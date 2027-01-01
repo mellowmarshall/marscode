@@ -19,7 +19,7 @@ export interface PreviewViewerVideoBridgeCallbacks {
 }
 
 export interface PreviewViewerVideoBridge {
-  /** True while video streaming is starting or running and has not fallen back or closed. */
+  /** True while video streaming is starting, running, or paused and has not fallen back or closed. */
   readonly active: () => boolean;
   readonly mode: "display" | "frames";
   readonly pushJpegFrame: (jpeg: Uint8Array) => boolean;
@@ -33,7 +33,8 @@ export interface PreviewViewerVideoBridge {
 
 /**
  * Coordinates one viewer's WebCodecs video stream ("display" GPU capture or "frames" transcode)
- * and falls back cleanly to JPEG once on any startup error, timeout, or crash.
+ * with pause-aware resource teardown so paused viewers hold no desktop capture or encoder page,
+ * falling back cleanly to JPEG once on any startup error, timeout, or crash.
  */
 export function createPreviewViewerVideoBridge(input: {
   readonly mode: "display" | "frames";
@@ -58,10 +59,10 @@ export function createPreviewViewerVideoBridge(input: {
   let closed = false;
   let fellBack = false;
   let paused = input.paused;
+  let sessionEpoch = 0;
+  let maxGenerationSeen = 0;
   let maxWidth = Math.max(2, Math.round(input.maxWidth));
   let maxHeight = Math.max(2, Math.round(input.maxHeight));
-  let initialWidth = maxWidth;
-  let initialHeight = maxHeight;
   let pendingBitrate: number | null = null;
   let pendingJpeg: Uint8Array | null = null;
   let encoderReady = false;
@@ -72,7 +73,8 @@ export function createPreviewViewerVideoBridge(input: {
   let transcoder: PreviewVideoTranscoder | null = null;
   let scratchPage: Page | null = null;
   let stopDesktop: (() => Promise<void>) | null = null;
-  let teardownPromise: Promise<void> | null = null;
+  let inFlightSetup: Promise<void> | null = null;
+  let lastTeardown: Promise<void> = Promise.resolve();
 
   const clearFirstFrameTimer = () => {
     if (firstFrameTimer !== null) {
@@ -81,11 +83,12 @@ export function createPreviewViewerVideoBridge(input: {
     }
   };
 
-  const armFirstFrameWatchdog = () => {
+  const armFirstFrameWatchdog = (epoch: number) => {
     if (
       closed ||
       fellBack ||
       paused ||
+      epoch !== sessionEpoch ||
       receivedFirstPacket ||
       !encoderReady ||
       input.mode !== "display" ||
@@ -95,39 +98,56 @@ export function createPreviewViewerVideoBridge(input: {
     }
     firstFrameTimer = setTimeout(() => {
       firstFrameTimer = null;
-      if (!closed && !fellBack && !paused && !receivedFirstPacket) {
+      if (!closed && !fellBack && !paused && epoch === sessionEpoch && !receivedFirstPacket) {
         triggerFallback("desktop video stream produced no initial frame");
       }
     }, firstFrameTimeoutMs);
   };
 
-  const teardownResources = (): Promise<void> => {
-    if (teardownPromise !== null) return teardownPromise;
+  const closeActiveHandles = (): Promise<void> => {
     clearFirstFrameTimer();
     pendingJpeg = null;
+    encoderReady = false;
+    receivedFirstPacket = false;
     const currentStopDesktop = stopDesktop;
     const currentScratchPage = scratchPage;
     const currentTranscoder = transcoder;
     stopDesktop = null;
     scratchPage = null;
     transcoder = null;
-    teardownPromise = Promise.allSettled([
+    return Promise.allSettled([
       currentStopDesktop?.() ?? Promise.resolve(),
       currentScratchPage?.close() ?? Promise.resolve(),
       currentTranscoder?.close() ?? Promise.resolve(),
     ]).then(() => undefined);
-    return teardownPromise;
+  };
+
+  const teardownSession = (): Promise<void> => {
+    sessionEpoch += 1;
+    const setupToWait = inFlightSetup;
+    const run = async () => {
+      await closeActiveHandles();
+      if (setupToWait !== null) {
+        await setupToWait.catch(() => undefined);
+      }
+      await closeActiveHandles();
+    };
+    lastTeardown = lastTeardown.then(run, run);
+    return lastTeardown;
   };
 
   const triggerFallback = (reason: string) => {
     if (closed || fellBack) return;
     fellBack = true;
-    void teardownResources();
+    void teardownSession();
     input.callbacks.onFallback(reason);
   };
 
-  const syncReadyState = (readyTranscoder: PreviewVideoTranscoder) => {
-    if (paused) readyTranscoder.setPaused(true);
+  const syncReadyState = (
+    readyTranscoder: PreviewVideoTranscoder,
+    initialWidth: number,
+    initialHeight: number,
+  ) => {
     if (maxWidth !== initialWidth || maxHeight !== initialHeight) {
       readyTranscoder.setFrameCap(maxWidth, maxHeight);
     }
@@ -141,86 +161,133 @@ export function createPreviewViewerVideoBridge(input: {
     }
   };
 
-  void (async () => {
-    try {
-      const created = await createPreviewVideoTranscoder({
-        mode: input.mode,
-        codecs: input.codecs,
-        maxWidth,
-        maxHeight,
-        startupTimeoutMs,
-        callbacks: {
-          onReady: () => {
-            if (closed || fellBack) return;
-            encoderReady = true;
-            syncReadyState(created);
-            armFirstFrameWatchdog();
-          },
-          onConfig: (config) => {
-            if (closed || fellBack) return;
-            input.callbacks.onConfig(config);
-          },
-          onPacket: (packet) => {
-            if (closed || fellBack) return;
-            if (!receivedFirstPacket) {
-              receivedFirstPacket = true;
-              clearFirstFrameTimer();
-            }
-            input.callbacks.onPacket(packet);
-          },
-          onFallback: (reason) => {
-            triggerFallback(reason);
-          },
-        },
-      });
-      if (closed || fellBack) {
-        await created.close().catch(() => undefined);
-        return;
-      }
-      transcoder = created;
-      if (pendingJpeg !== null && input.mode === "frames" && !paused) {
-        const queued = pendingJpeg;
-        pendingJpeg = null;
-        created.pushJpegFrame(queued);
-      }
+  const startSession = () => {
+    if (closed || fellBack || paused) return;
+    const epoch = ++sessionEpoch;
+    const initialWidth = maxWidth;
+    const initialHeight = maxHeight;
+    const generationStart = maxGenerationSeen;
+    const previousTeardown = lastTeardown;
 
-      if (input.mode === "display") {
-        if (!input.startDesktop) {
-          triggerFallback("desktop video capture is unavailable");
+    let setupResolve: (() => void) | null = null;
+    const setupDone = new Promise<void>((resolve) => {
+      setupResolve = resolve;
+    });
+    inFlightSetup = setupDone;
+    const markSetupDone = () => {
+      if (inFlightSetup === setupDone) inFlightSetup = null;
+      setupResolve?.();
+      setupResolve = null;
+    };
+
+    void (async () => {
+      try {
+        await previousTeardown.catch(() => undefined);
+        if (closed || fellBack || paused || epoch !== sessionEpoch) {
+          markSetupDone();
           return;
         }
-        const streamId = NodeCrypto.randomUUID();
-        const stop = input.startDesktop(streamId, created.encoderUrl, (reason) => {
-          triggerFallback(reason);
+        const created = await createPreviewVideoTranscoder({
+          mode: input.mode,
+          codecs: input.codecs,
+          maxWidth: initialWidth,
+          maxHeight: initialHeight,
+          generationStart,
+          startupTimeoutMs,
+          callbacks: {
+            onReady: () => {
+              if (closed || fellBack || paused || epoch !== sessionEpoch) return;
+              encoderReady = true;
+              syncReadyState(created, initialWidth, initialHeight);
+              armFirstFrameWatchdog(epoch);
+            },
+            onConfig: (config) => {
+              if (closed || fellBack || paused || epoch !== sessionEpoch) return;
+              maxGenerationSeen = Math.max(maxGenerationSeen, config.generation);
+              input.callbacks.onConfig(config);
+            },
+            onPacket: (packet) => {
+              if (closed || fellBack || paused || epoch !== sessionEpoch) return;
+              if (!receivedFirstPacket) {
+                receivedFirstPacket = true;
+                clearFirstFrameTimer();
+              }
+              input.callbacks.onPacket(packet);
+            },
+            onFallback: (reason) => {
+              if (epoch !== sessionEpoch) return;
+              triggerFallback(reason);
+            },
+          },
         });
-        if (closed || fellBack) {
-          await stop().catch(() => undefined);
+        if (closed || fellBack || paused || epoch !== sessionEpoch) {
+          await created.close().catch(() => undefined);
+          markSetupDone();
           return;
         }
-        stopDesktop = stop;
-        return;
-      }
+        transcoder = created;
+        if (pendingJpeg !== null && input.mode === "frames" && !paused) {
+          const queued = pendingJpeg;
+          pendingJpeg = null;
+          created.pushJpegFrame(queued);
+        }
 
-      if (!input.openScratchPage) {
-        triggerFallback("headless scratch page is unavailable");
-        return;
+        if (input.mode === "display") {
+          if (!input.startDesktop) {
+            markSetupDone();
+            triggerFallback("desktop video capture is unavailable");
+            return;
+          }
+          const streamId = NodeCrypto.randomUUID();
+          const stop = input.startDesktop(streamId, created.encoderUrl, (reason) => {
+            if (epoch !== sessionEpoch) return;
+            triggerFallback(reason);
+          });
+          if (closed || fellBack || paused || epoch !== sessionEpoch) {
+            await stop().catch(() => undefined);
+            markSetupDone();
+            return;
+          }
+          stopDesktop = stop;
+          markSetupDone();
+          return;
+        }
+
+        if (!input.openScratchPage) {
+          markSetupDone();
+          triggerFallback("headless scratch page is unavailable");
+          return;
+        }
+        const page = await input.openScratchPage();
+        if (closed || fellBack || paused || epoch !== sessionEpoch) {
+          await page.close().catch(() => undefined);
+          markSetupDone();
+          return;
+        }
+        scratchPage = page;
+        markSetupDone();
+        page.once("crash", () => {
+          if (epoch === sessionEpoch) triggerFallback("video encoder page crashed");
+        });
+        page.once("close", () => {
+          if (epoch === sessionEpoch) triggerFallback("video encoder page closed");
+        });
+        await page.goto(created.encoderUrl, {
+          waitUntil: "domcontentloaded",
+          timeout: startupTimeoutMs,
+        });
+      } catch (cause) {
+        markSetupDone();
+        if (epoch === sessionEpoch) {
+          triggerFallback(cause instanceof Error ? cause.message : String(cause));
+        }
       }
-      const page = await input.openScratchPage();
-      if (closed || fellBack) {
-        await page.close().catch(() => undefined);
-        return;
-      }
-      scratchPage = page;
-      page.once("crash", () => triggerFallback("video encoder page crashed"));
-      page.once("close", () => triggerFallback("video encoder page closed"));
-      await page.goto(created.encoderUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: startupTimeoutMs,
-      });
-    } catch (cause) {
-      triggerFallback(cause instanceof Error ? cause.message : String(cause));
-    }
-  })();
+    })();
+  };
+
+  if (!paused) {
+    startSession();
+  }
 
   return {
     active: () => !closed && !fellBack,
@@ -231,11 +298,10 @@ export function createPreviewViewerVideoBridge(input: {
         pendingJpeg = jpeg;
         return true;
       }
-      transcoder.pushJpegFrame(jpeg);
-      return true;
+      return transcoder.pushJpegFrame(jpeg);
     },
     requestKeyframe: () => {
-      if (closed || fellBack) return;
+      if (closed || fellBack || paused) return;
       const now = Date.now();
       if (now - lastKeyframeAt < KEYFRAME_REQUEST_COOLDOWN_MS) return;
       lastKeyframeAt = now;
@@ -256,24 +322,22 @@ export function createPreviewViewerVideoBridge(input: {
       if (closed || fellBack || paused === nextPaused) return;
       paused = nextPaused;
       if (paused) {
-        pendingJpeg = null;
-        clearFirstFrameTimer();
+        void teardownSession();
       } else {
         lastKeyframeAt = Number.NEGATIVE_INFINITY;
-        armFirstFrameWatchdog();
+        startSession();
       }
-      transcoder?.setPaused(paused);
     },
     disable: (reason) => {
       triggerFallback(reason);
     },
     close: async () => {
       if (closed) {
-        await teardownPromise;
+        await lastTeardown;
         return;
       }
       closed = true;
-      await teardownResources();
+      await teardownSession();
     },
   };
 }

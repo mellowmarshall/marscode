@@ -782,6 +782,7 @@ it.effect(
       yield* Effect.promise(() => opened.promise);
       expect(attachments[0]?.codecs).toEqual(["h264", "vp8"]);
 
+      const sentMarks: string[] = [];
       const keyPacket = encodePreviewVideoFrame({
         key: true,
         codecId: PREVIEW_VIDEO_CODEC_ID_H264,
@@ -789,17 +790,33 @@ it.effect(
         timestampUs: 1000,
         payload: new Uint8Array([1, 2, 3, 4]),
       });
+      const droppedDeltaPacket = encodePreviewVideoFrame({
+        key: false,
+        codecId: PREVIEW_VIDEO_CODEC_ID_H264,
+        generation: 1,
+        timestampUs: 500,
+        payload: new Uint8Array([9, 9, 9]),
+      });
       yield* Queue.offerAll(output, [
         { _tag: "videoConfig", codec: "avc1.42E028", width: 1280, height: 800, generation: 1 },
+        // A delta before the initial keyframe is dropped by VideoPacer and must not invoke onSent.
+        {
+          _tag: "videoFrame",
+          data: droppedDeltaPacket,
+          key: false,
+          onSent: () => void sentMarks.push("dropped-delta"),
+        },
         {
           _tag: "videoFrame",
           data: keyPacket,
           key: true,
+          onSent: () => void sentMarks.push("video-1"),
           onReceived: () => void Queue.offerUnsafe(receivedMarks, "video-1"),
         },
       ]);
       yield* Effect.promise(() => onVideoPacket.promise);
       expect(yield* Queue.take(receivedMarks)).toBe("video-1");
+      expect(sentMarks).toEqual(["video-1"]);
       expect(configs).toEqual([
         { type: "videoConfig", codec: "avc1.42E028", width: 1280, height: 800, generation: 1 },
       ]);

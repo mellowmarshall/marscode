@@ -15,6 +15,17 @@
   const params = new URLSearchParams(location.search);
   const mode = params.get("mode") === "display" ? "display" : "frames";
   const wsPath = params.get("ws") || "";
+  if (
+    !wsPath.startsWith("/") ||
+    wsPath.startsWith("//") ||
+    wsPath.includes("\\") ||
+    wsPath.includes("@")
+  ) {
+    try {
+      window.close();
+    } catch {}
+    return;
+  }
   const requestedCodecs = (params.get("codecs") || "h264,vp8")
     .split(",")
     .map((c) => c.trim().toLowerCase())
@@ -52,7 +63,7 @@
   let lastRawWidth = 0;
   let lastRawHeight = 0;
   let bitrateOverride = null;
-  let generation = 0;
+  let generation = Math.max(0, Math.floor(Number(params.get("genStart")) || 0));
   let forceKeyframe = true;
   let frameIndex = 0;
   let lastTimestampUs = 0;
@@ -60,6 +71,7 @@
   let lastDisplayFrame = null;
   let decodingFrame = false;
   let pendingJpeg = null;
+  let reencodeRequested = false;
   let displayStream = null;
   let displayReader = null;
   let configuring = Promise.resolve();
@@ -95,6 +107,8 @@
 
   const cleanup = () => {
     stopped = true;
+    pendingJpeg = null;
+    reencodeRequested = false;
     closeEncoder();
     if (lastBitmap) {
       lastBitmap.close();
@@ -115,6 +129,9 @@
     if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
       ws.close();
     }
+    try {
+      window.close();
+    } catch {}
   };
 
   const selectEncoderConfig = async (width, height) => {
@@ -264,10 +281,43 @@
     }
   };
 
+  const finishFrameStep = () => {
+    decodingFrame = false;
+    if (stopped || paused) {
+      pendingJpeg = null;
+      reencodeRequested = false;
+      return;
+    }
+    if (pendingJpeg) {
+      const next = pendingJpeg;
+      pendingJpeg = null;
+      reencodeRequested = false;
+      void drainJpeg(next);
+    } else if (reencodeRequested && lastBitmap) {
+      reencodeRequested = false;
+      void drainReencodeBitmap();
+    }
+  };
+
+  const drainReencodeBitmap = async () => {
+    if (stopped || paused || !lastBitmap) return;
+    decodingFrame = true;
+    try {
+      await encodeDrawable(lastBitmap, lastBitmap.width, lastBitmap.height, 0);
+    } finally {
+      finishFrameStep();
+    }
+  };
+
   const reencodeLastFrame = () => {
     if (stopped || paused) return;
-    if (mode === "frames" && lastBitmap) {
-      void encodeDrawable(lastBitmap, lastBitmap.width, lastBitmap.height, 0);
+    if (mode === "frames") {
+      if (!lastBitmap) return;
+      if (decodingFrame) {
+        reencodeRequested = true;
+        return;
+      }
+      void drainReencodeBitmap();
       return;
     }
     if (mode === "display" && lastDisplayFrame) {
@@ -298,10 +348,7 @@
     } catch {
       // Ignore corrupt JPEG input frame and wait for next.
     } finally {
-      decodingFrame = false;
-      const next = pendingJpeg;
-      pendingJpeg = null;
-      if (next && !stopped && !paused) void drainJpeg(next);
+      finishFrameStep();
     }
   };
 
@@ -311,10 +358,15 @@
       return;
     }
     try {
-      displayStream = await navigator.mediaDevices.getDisplayMedia({
+      const stream = await navigator.mediaDevices.getDisplayMedia({
         audio: false,
         video: { frameRate: { ideal: 30, max: 60 } },
       });
+      if (stopped) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
+      displayStream = stream;
       const track = displayStream.getVideoTracks()[0];
       if (!track) {
         fail("Display media returned no video track.");
@@ -327,13 +379,17 @@
       while (!stopped) {
         const { value: frame, done } = await displayReader.read();
         if (done || !frame) break;
+        if (stopped) {
+          frame.close();
+          break;
+        }
         try {
-          try {
-            const copy = frame.clone();
-            if (lastDisplayFrame) lastDisplayFrame.close();
-            lastDisplayFrame = copy;
-          } catch {}
           if (!paused) {
+            try {
+              const copy = frame.clone();
+              if (lastDisplayFrame) lastDisplayFrame.close();
+              lastDisplayFrame = copy;
+            } catch {}
             const width = frame.displayWidth || frame.codedWidth;
             const height = frame.displayHeight || frame.codedHeight;
             await encodeDrawable(frame, width, height, frame.timestamp);
@@ -394,6 +450,7 @@
     } else if (msg.type === "pause") {
       paused = true;
       pendingJpeg = null;
+      reencodeRequested = false;
     } else if (msg.type === "resume") {
       paused = false;
       forceKeyframe = true;

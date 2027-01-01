@@ -83,7 +83,26 @@ describe("PreviewVideoTranscoder live Chromium WebCodecs E2E", () => {
       });
 
       try {
-        await encoderPage.goto(transcoder.encoderUrl, { waitUntil: "domcontentloaded" });
+        // Before the real encoder connects, verify missing/wrong Origin WS upgrades are rejected.
+        const parsedEncoder = new URL(transcoder.encoderUrl);
+        const wsPath = parsedEncoder.searchParams.get("ws")!;
+        const badOriginRejected = await new Promise<boolean>((resolve) => {
+          const probeWs = new WebSocket(`ws://${parsedEncoder.host}${wsPath}`);
+          probeWs.addEventListener("open", () => {
+            probeWs.close();
+            resolve(false);
+          });
+          probeWs.addEventListener("error", () => resolve(true));
+          probeWs.addEventListener("close", () => resolve(true));
+        });
+        expect(badOriginRejected).toBe(true);
+
+        const navRes = await encoderPage.goto(transcoder.encoderUrl, {
+          waitUntil: "domcontentloaded",
+        });
+        expect(navRes?.status()).toBe(200);
+        expect(navRes?.headers()["content-security-policy"]).toContain("default-src 'none'");
+        expect(navRes?.headers()["content-security-policy"]).toContain("script-src 'self'");
         await ready.promise;
 
         for (const jpeg of sourceJpegs) {
@@ -177,13 +196,15 @@ describe("PreviewVideoTranscoder live Chromium WebCodecs E2E", () => {
         expect(decodeResult.firstPixel[1]).toBeLessThan(70);
         expect(decodeResult.firstPixel[2]).toBeLessThan(70);
 
-        // Changing frame cap bumps generation and emits a new config + keyframe.
+        // Changing frame cap concurrently with new JPEGs bumps generation cleanly without detached ImageBitmap errors.
         transcoder.setFrameCap(320, 180);
+        expect(transcoder.pushJpegFrame(sourceJpegs[0]!)).toBe(true);
         const resizedConfig = await configQueue.take();
         const postResizeRaw = await packetQueue.take();
         expect(resizedConfig.width).toBe(320);
         expect(resizedConfig.height).toBe(180);
         expect(resizedConfig.generation).toBeGreaterThan(initialConfig.generation);
+        expect(fallbacks).toEqual([]);
 
         const postResizePacket = decodePreviewVideoFrame(postResizeRaw);
         expect(postResizePacket?.key).toBe(true);

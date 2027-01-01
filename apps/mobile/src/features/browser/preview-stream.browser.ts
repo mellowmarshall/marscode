@@ -142,6 +142,7 @@ export function start(configuration: PreviewStreamConfiguration) {
     streaming = status === "streaming";
     post({ type: "status", status });
   };
+  let videoDisabled = false;
   const painter = createPreviewFramePainter(
     canvas,
     () => {
@@ -150,7 +151,10 @@ export function start(configuration: PreviewStreamConfiguration) {
     },
     {
       onRequestKeyframe: () => client?.requestKeyframe(),
-      onFallback: () => client?.fallbackToJpeg(),
+      onFallback: () => {
+        videoDisabled = true;
+        client?.fallbackToJpeg();
+      },
     },
   );
   const send = (message: PreviewStreamInput) => client?.send(message) ?? false;
@@ -256,7 +260,11 @@ export function start(configuration: PreviewStreamConfiguration) {
       );
       client = next;
     };
-    void probeSupportedPreviewVideoCodecs().then(openStream, () => openStream([]));
+    if (videoDisabled) {
+      openStream([]);
+    } else {
+      void probeSupportedPreviewVideoCodecs().then(openStream, () => openStream([]));
+    }
   };
 
   const measure = () => {

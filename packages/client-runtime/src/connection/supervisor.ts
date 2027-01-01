@@ -560,6 +560,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           cancel: Deferred.Deferred<void>;
           fiber: Fiber.Fiber<void>;
           requestUpgrade: boolean;
+          resetSilentRoutes: boolean;
           requestHttpOriginCheck: boolean;
         }
       | undefined;
@@ -567,6 +568,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       reported: ReadonlyArray<ReportedEndpoint>,
       fingerprint: string,
       requestUpgrade: boolean,
+      resetSilentRoutes: boolean,
     ) {
       const updated = yield* learn({ activeRoute, reported }).pipe(
         Effect.orElseSucceed(() => undefined),
@@ -577,8 +579,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (Option.isSome(updated)) {
         yield* Ref.set(currentEntry, updated.value);
       }
-      if (requestUpgrade && (Option.isSome(updated) || reported.length > 0)) {
-        // Clear silent-route backoff so a peer returning to the LAN upgrades immediately.
+      if (requestUpgrade && (Option.isSome(updated) || resetSilentRoutes)) {
+        // Clear silent-route backoff when routes change or discovery updates so a peer returning to the LAN upgrades immediately.
         yield* forgetSilentRoutes;
         yield* requestBetterRouteCheck(lease);
       }
@@ -588,13 +590,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       reported: ReadonlyArray<ReportedEndpoint>,
       options: {
         readonly requestUpgrade: boolean;
+        readonly resetSilentRoutes: boolean;
         readonly requestHttpOriginCheck: boolean;
       },
     ) {
       let retryRequestUpgrade = options.requestUpgrade;
+      let retryResetSilentRoutes = options.resetSilentRoutes;
       let pendingHttpOriginCheck = false;
       if (pendingRetry !== undefined) {
         retryRequestUpgrade = retryRequestUpgrade || pendingRetry.requestUpgrade;
+        retryResetSilentRoutes = retryResetSilentRoutes || pendingRetry.resetSilentRoutes;
         pendingHttpOriginCheck = pendingRetry.requestHttpOriginCheck;
         // Cancel the delay, or wait for an in-flight save without adopting its interruption.
         yield* Deferred.succeed(pendingRetry.cancel, undefined);
@@ -606,12 +611,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         .map((endpoint) => `${endpoint.kind ?? ""}\0${endpoint.httpBaseUrl}`)
         .join("\n");
       if (fingerprint === handled) {
+        if (retryRequestUpgrade && retryResetSilentRoutes) {
+          yield* forgetSilentRoutes;
+          yield* requestBetterRouteCheck(lease);
+        }
         if (pendingHttpOriginCheck && !options.requestHttpOriginCheck) {
           yield* retryHttpOriginCheck(lease);
         }
         return;
       }
-      if (yield* save(reported, fingerprint, retryRequestUpgrade)) {
+      if (yield* save(reported, fingerprint, retryRequestUpgrade, retryResetSilentRoutes)) {
         if (pendingHttpOriginCheck && !options.requestHttpOriginCheck) {
           yield* retryHttpOriginCheck(lease);
         }
@@ -624,7 +633,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         while (true) {
           const canceled = yield* Deferred.await(cancel).pipe(Effect.timeoutOption(delay));
           if (Option.isSome(canceled)) return;
-          if (yield* save(reported, fingerprint, retryRequestUpgrade)) {
+          if (yield* save(reported, fingerprint, retryRequestUpgrade, retryResetSilentRoutes)) {
             if (retryRequestHttpOriginCheck) {
               yield* retryHttpOriginCheck(lease);
             }
@@ -637,26 +646,37 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         cancel,
         fiber,
         requestUpgrade: retryRequestUpgrade,
+        resetSilentRoutes: retryResetSilentRoutes,
         requestHttpOriginCheck: retryRequestHttpOriginCheck,
       };
     }, lock.withPermits(1));
 
     const subscribe = lease.session.subscribeServerConfig().pipe(
-      Stream.map((event) =>
-        event.type === "snapshot"
-          ? event.config.directEndpoints
-          : event.type === "discoveryUpdated"
-            ? event.payload.directEndpoints
-            : undefined,
-      ),
-      Stream.filter((reported) => reported !== undefined),
-      Stream.runForEach((reported) =>
-        applyReport(reported, { requestUpgrade: true, requestHttpOriginCheck: false }),
+      Stream.map((event) => {
+        if (event.type === "snapshot" && event.config.directEndpoints !== undefined) {
+          return { reported: event.config.directEndpoints, discoveryUpdated: false };
+        }
+        if (event.type === "discoveryUpdated" && event.payload.directEndpoints !== undefined) {
+          return { reported: event.payload.directEndpoints, discoveryUpdated: true };
+        }
+        return undefined;
+      }),
+      Stream.filter((event) => event !== undefined),
+      Stream.runForEach(({ reported, discoveryUpdated }) =>
+        applyReport(reported, {
+          requestUpgrade: true,
+          resetSilentRoutes: discoveryUpdated,
+          requestHttpOriginCheck: false,
+        }),
       ),
       Effect.ignoreCause({ log: true }),
     );
     const applyNow = (reported: ReadonlyArray<ReportedEndpoint>) =>
-      applyReport(reported, { requestUpgrade: false, requestHttpOriginCheck: true });
+      applyReport(reported, {
+        requestUpgrade: false,
+        resetSilentRoutes: false,
+        requestHttpOriginCheck: true,
+      });
     return { subscribe, applyNow };
   });
 

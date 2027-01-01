@@ -945,24 +945,19 @@ const make = Effect.gen(function* () {
     // The token goes only to an address that still answers as this peer,
     // so one that now answers as another machine never receives it. Direct LAN
     // addresses get priority over tailnet/relay fallbacks when both exist.
-    const raceAnswers = racePeerUrlsPreferringLan({
-      urls: link.urls,
-      probe: (url) =>
-        answersAs(
-          url,
-          environmentId,
-          probeTimeoutMs !== undefined ? LIST_PROBE_RETRY_DELAY : undefined,
-        ),
-    }).pipe(Effect.map(Option.map(({ url, value }) => ({ url, peer: value }))));
     const answered =
       link.urls.length === 0
         ? Option.none()
-        : yield* probeTimeoutMs !== undefined
-            ? raceAnswers.pipe(
-                Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
-                Effect.map(Option.flatten),
-              )
-            : raceAnswers;
+        : yield* racePeerUrlsPreferringLan({
+            urls: link.urls,
+            ...(probeTimeoutMs !== undefined ? { timeout: Duration.millis(probeTimeoutMs) } : {}),
+            probe: (url) =>
+              answersAs(
+                url,
+                environmentId,
+                probeTimeoutMs !== undefined ? LIST_PROBE_RETRY_DELAY : undefined,
+              ),
+          }).pipe(Effect.map(Option.map(({ url, value }) => ({ url, peer: value }))));
     if (Option.isNone(answered)) {
       return yield* LinkedPeerSilent.at(link);
     }

@@ -11,6 +11,7 @@ import * as NodeEvents from "node:events";
 import { vi } from "vite-plus/test";
 
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
+import { holdGuestBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(DesktopBrowserEvent));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -1366,4 +1367,21 @@ describe("DesktopBrowserHost", () => {
       expect(failures[0]!.reason).toMatch(/non-loopback/i);
     }).pipe(Effect.scoped),
   );
+
+  it("ref-counts guest background throttling holds across frame capture and video streams", () => {
+    const calls: boolean[] = [];
+    const fakeWc = {
+      setBackgroundThrottling: (enabled: boolean) => calls.push(enabled),
+    } as unknown as Electron.WebContents;
+
+    holdGuestBackgroundThrottlingOff(fakeWc, "frame-capture", true);
+    holdGuestBackgroundThrottlingOff(fakeWc, "video-stream:s1", true);
+    expect(calls).toEqual([false]);
+
+    holdGuestBackgroundThrottlingOff(fakeWc, "video-stream:s1", false);
+    expect(calls).toEqual([false]);
+
+    holdGuestBackgroundThrottlingOff(fakeWc, "frame-capture", false);
+    expect(calls).toEqual([false, true]);
+  });
 });

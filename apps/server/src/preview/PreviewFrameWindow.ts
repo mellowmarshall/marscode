@@ -1,9 +1,9 @@
 const MAX_FRAMES_IN_FLIGHT = 6;
-const STALE_AFTER_MS = 60_000;
+const STALE_AFTER_MS = 30_000;
 const FRAME_INTERVAL_MS = 33;
 const FRAMES_TO_FAST = 2;
 const FRAMES_TO_SLOW = 4;
-const LATENCY_EWMA_ALPHA = 0.25;
+const LATENCY_EWMA_ALPHA = 0.5;
 const TRANSFER_EWMA_ALPHA = 0.35;
 
 // Tracks link speed via probe latency and EWMA transfer time so Wi-Fi jitter spikes and

@@ -7,6 +7,7 @@ import {
 } from "@t3tools/shared/previewVideoWire";
 
 import { createPreviewStreamClient, type PreviewStreamControl } from "./serverBrowserStream.ts";
+import { createPreviewVideoPainter } from "./previewVideoPainter.ts";
 
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;
@@ -452,5 +453,19 @@ describe("preview stream downloads", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("re-triggers onFallback when configure() is called on a painter that already fell back", () => {
+    const onFallback = vi.fn();
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => null,
+    } as unknown as HTMLCanvasElement;
+    const painter = createPreviewVideoPainter(fakeCanvas, { onFallback });
+    painter.configure({ codec: "avc1.42E028", width: 640, height: 360, generation: 1 });
+    painter.configure({ codec: "avc1.42E028", width: 640, height: 360, generation: 2 });
+    expect(onFallback).toHaveBeenCalledTimes(2);
+    painter.stop();
   });
 });
