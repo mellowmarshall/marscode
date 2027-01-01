@@ -112,6 +112,14 @@ export function buildMobileAndroidEnv(
   return env;
 }
 
+function readOptionalFile(filePath: string): string | null {
+  try {
+    return NodeFS.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
 function readMobileBaseVersion(worktree: string): string {
   const appConfigPath = NodePath.join(worktree, "apps", "mobile", "app.config.ts");
   if (!NodeFS.existsSync(appConfigPath)) return "2.3.0";
@@ -166,11 +174,53 @@ export function runMobileAndroidSync(input: {
     keystoreEnv,
   });
 
+  const builtApk = NodePath.join(
+    androidDir,
+    "app",
+    "build",
+    "outputs",
+    "apk",
+    "release",
+    "app-release.apk",
+  );
+  NodeFS.rmSync(builtApk, { force: true });
+
+  const nitroAndroidDir = NodePath.join(mobileDir, ".nitro", "android");
+  const pathsPropsPath = NodePath.join(nitroAndroidDir, "paths.properties");
+  const configCmakePath = NodePath.join(nitroAndroidDir, "config.cmake");
+  const prevPathsProps = readOptionalFile(pathsPropsPath);
+  const prevConfigCmake = readOptionalFile(configCmakePath);
+
   input.runner.runChecked("vp", ["run", "--filter", "@t3tools/mobile-nitro", "prepare:native"], {
     cwd: input.worktree,
     env: baseEnv,
     inheritStdio: true,
   });
+
+  const nextPathsProps = readOptionalFile(pathsPropsPath);
+  const nextConfigCmake = readOptionalFile(configCmakePath);
+  const runtimeBuildDir = NodePath.join(nitroAndroidDir, "runtime-build");
+  if (
+    (prevPathsProps !== null && prevPathsProps !== nextPathsProps) ||
+    (prevConfigCmake !== null && prevConfigCmake !== nextConfigCmake)
+  ) {
+    NodeFS.rmSync(NodePath.join(nitroAndroidDir, "cxx"), { recursive: true, force: true });
+    NodeFS.rmSync(runtimeBuildDir, { recursive: true, force: true });
+    input.log("marscode-sync: invalidated Android native cache (framework paths changed)");
+  }
+
+  // Force `:runtime:bundleReleaseJavaScript` to re-bundle workspace JS packages (excluded from
+  // Gradle's input fileTree under node_modules) while keeping `NitroUIFramework.c` intact so
+  // unchanged framework code preserves its mtime and skips C++ recompilation.
+  NodeFS.rmSync(NodePath.join(runtimeBuildDir, "generated", "nitroUI", "assets", "release"), {
+    recursive: true,
+    force: true,
+  });
+  NodeFS.rmSync(
+    NodePath.join(runtimeBuildDir, "generated", "nitroUI", "sourcemaps", "release", "main.hbc.map"),
+    { force: true },
+  );
+
   input.runner.runChecked(
     NodePath.join(androidDir, "gradlew"),
     [
@@ -186,15 +236,6 @@ export function runMobileAndroidSync(input: {
     { cwd: androidDir, env: gradleEnv, inheritStdio: true },
   );
 
-  const builtApk = NodePath.join(
-    androidDir,
-    "app",
-    "build",
-    "outputs",
-    "apk",
-    "release",
-    "app-release.apk",
-  );
   if (!NodeFS.existsSync(builtApk)) {
     throw new Error(`marscode-sync: expected signed release APK at ${builtApk}`);
   }

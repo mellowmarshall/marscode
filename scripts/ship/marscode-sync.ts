@@ -405,26 +405,6 @@ export function runSync(options: SyncCliOptions): void {
       }
     }
 
-    runMobileAndroidPhase({
-      updateFeed,
-      config: mobileAndroid,
-      decision: plan.mobileAndroid,
-      worktree: syncWorktree,
-      dataRoot: options.dataRoot,
-      headSha,
-      previous: nextMobileAndroid,
-      force: options.force,
-      only: options.only,
-      env: toolEnv,
-      log,
-      warn: logErr,
-      runner: { runCmd, runChecked },
-      onSynced: (record) => {
-        nextMobileAndroid = record;
-        persist();
-      },
-    });
-
     if (plan.ciHosts.anyHostToSync) {
       const shipQueueBin = NodePath.join(options.binDir, "ship-queue");
       if (!NodeFS.existsSync(shipQueueBin)) {
@@ -449,6 +429,26 @@ export function runSync(options: SyncCliOptions): void {
         });
       }
     }
+
+    runMobileAndroidPhase({
+      updateFeed,
+      config: mobileAndroid,
+      decision: plan.mobileAndroid,
+      worktree: syncWorktree,
+      dataRoot: options.dataRoot,
+      headSha,
+      previous: nextMobileAndroid,
+      force: options.force,
+      only: options.only,
+      env: toolEnv,
+      log,
+      warn: logErr,
+      runner: { runCmd, runChecked },
+      onSynced: (record) => {
+        nextMobileAndroid = record;
+        persist();
+      },
+    });
 
     const watermarkResult = advanceUnchangedWatermarks({
       plan,

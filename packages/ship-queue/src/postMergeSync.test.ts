@@ -739,4 +739,38 @@ describe("ship-queue version subcommand and marscode-sync.ts", () => {
     expect(gitSync(fixture.primary, ["rev-parse", "HEAD"])).toBe(originMain1);
     expect(readLog(fixture.root, id2)).toContain("not fast-forwarded: tracked changes present");
   });
+
+  it("uses the 25-minute default timeout for ship_post_merge when postMergeTimeoutMs is omitted", async () => {
+    const fixture = makePostMergeFixture({
+      confText: "ship_repo=sync-repo\nship_post_merge=scripts/post-merge.sh\n",
+      extraBaseFiles: {
+        "scripts/post-merge.sh": "#!/usr/bin/env bash\necho ok\n",
+      },
+    });
+    const observedTimeouts: Array<number | undefined> = [];
+    const baseRun = fixture.deps.run;
+    const deps = {
+      ...fixture.deps,
+      run: async (input: Parameters<typeof baseRun>[0]) => {
+        if (
+          input.command.includes("scripts/post-merge.sh") ||
+          input.args.some((arg) => arg.includes("scripts/post-merge.sh"))
+        ) {
+          observedTimeouts.push(input.timeoutMs);
+        }
+        return baseRun(input);
+      },
+    };
+
+    const wt = fixture.makeWorktree("feat/default-timeout", { "dt.txt": "default timeout\n" });
+    const id = await fixture.submitOk(wt, "feat/default-timeout");
+    const unwatch = registerWatcher(fixture.root, id, SELF);
+    try {
+      expect(await runJob(deps, id)).toBe("ended");
+    } finally {
+      unwatch();
+    }
+
+    expect(observedTimeouts).toEqual([25 * 60_000]);
+  });
 });
