@@ -6,6 +6,8 @@ import * as NodePath from "node:path";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   HostStatePeerSummary,
+  HostStateProviderSettingKey,
+  HostStateProviderSettingsTimestamps,
   HostStateSectionTimestamps,
 } from "@t3tools/contracts/hostState";
 import * as Context from "effect/Context";
@@ -15,7 +17,28 @@ import * as Option from "effect/Option";
 
 import * as ServerConfig from "../config.ts";
 
-export type HostStateSyncSection = "providers" | "mcpServers" | "plugins";
+export type HostStateSyncSection = "providers" | "providerSettings" | "mcpServers" | "plugins";
+
+export const HOST_STATE_PROVIDER_SETTING_KEYS: ReadonlyArray<HostStateProviderSettingKey> = [
+  "antigravityAccountPoolingEnabled",
+  "autoUpdateProviders",
+];
+
+export interface HostStateProviderSettingsDigests {
+  readonly antigravityAccountPoolingEnabled: string;
+  readonly autoUpdateProviders: string;
+}
+
+export interface HostStateProviderSettingsFlags {
+  readonly antigravityAccountPoolingEnabled: boolean;
+  readonly autoUpdateProviders: boolean;
+}
+
+interface PersistedProviderSettingsMeta {
+  readonly timestamps: HostStateProviderSettingsTimestamps;
+  readonly digests: HostStateProviderSettingsDigests;
+  readonly initialized: HostStateProviderSettingsFlags;
+}
 
 export interface HostStateSectionDigests {
   readonly providers: string;
@@ -34,6 +57,7 @@ interface PersistedHostStateSyncMeta {
   readonly timestamps: HostStateSectionTimestamps;
   readonly digests: HostStateSectionDigests;
   readonly initialized: HostStateSectionInitialized;
+  readonly providerSettings?: PersistedProviderSettingsMeta | undefined;
 }
 
 export interface HostStatePeerReport {
@@ -47,10 +71,30 @@ export interface HostStatePeerReport {
 
 const EMPTY_TIMESTAMPS: HostStateSectionTimestamps = {
   providers: 0,
+  providerSettings: 0,
   mcpServers: 0,
   plugins: 0,
   hostConfig: 0,
 };
+
+const EMPTY_PROVIDER_SETTINGS_TIMESTAMPS: HostStateProviderSettingsTimestamps = {
+  antigravityAccountPoolingEnabled: 0,
+  autoUpdateProviders: 0,
+};
+
+const EMPTY_PROVIDER_SETTINGS_DIGESTS: HostStateProviderSettingsDigests = {
+  antigravityAccountPoolingEnabled: "",
+  autoUpdateProviders: "",
+};
+
+const EMPTY_PROVIDER_SETTINGS_INITIALIZED: HostStateProviderSettingsFlags = {
+  antigravityAccountPoolingEnabled: false,
+  autoUpdateProviders: false,
+};
+
+function maxProviderSettingsTimestamp(ts: HostStateProviderSettingsTimestamps): number {
+  return Math.max(ts.antigravityAccountPoolingEnabled, ts.autoUpdateProviders);
+}
 
 const EMPTY_DIGESTS: HostStateSectionDigests = {
   providers: "",
@@ -84,10 +128,36 @@ function readPersistedMeta(metaPath: string): PersistedHostStateSyncMeta | null 
       mcpServers: typeof raw.digests.mcpServers === "string" ? raw.digests.mcpServers : "",
       plugins: typeof raw.digests.plugins === "string" ? raw.digests.plugins : "",
     };
+    const rawProviderSettings = raw.providerSettings;
+    const providerSettingsDigests: HostStateProviderSettingsDigests = {
+      antigravityAccountPoolingEnabled:
+        typeof rawProviderSettings?.digests?.antigravityAccountPoolingEnabled === "string"
+          ? rawProviderSettings.digests.antigravityAccountPoolingEnabled
+          : "",
+      autoUpdateProviders:
+        typeof rawProviderSettings?.digests?.autoUpdateProviders === "string"
+          ? rawProviderSettings.digests.autoUpdateProviders
+          : "",
+    };
+    const providerSettingsTimestamps: HostStateProviderSettingsTimestamps = {
+      antigravityAccountPoolingEnabled: finiteNonNeg(
+        rawProviderSettings?.timestamps?.antigravityAccountPoolingEnabled,
+      ),
+      autoUpdateProviders: finiteNonNeg(rawProviderSettings?.timestamps?.autoUpdateProviders),
+    };
+    const providerSettingsInit: HostStateProviderSettingsFlags = {
+      antigravityAccountPoolingEnabled: rawProviderSettings?.initialized
+        ? rawProviderSettings.initialized.antigravityAccountPoolingEnabled === true
+        : providerSettingsDigests.antigravityAccountPoolingEnabled.length > 0,
+      autoUpdateProviders: rawProviderSettings?.initialized
+        ? rawProviderSettings.initialized.autoUpdateProviders === true
+        : providerSettingsDigests.autoUpdateProviders.length > 0,
+    };
     return {
       schema: 1,
       timestamps: {
         providers: finiteNonNeg(raw.timestamps.providers),
+        providerSettings: maxProviderSettingsTimestamp(providerSettingsTimestamps),
         mcpServers: finiteNonNeg(raw.timestamps.mcpServers),
         plugins: finiteNonNeg(raw.timestamps.plugins),
         hostConfig: finiteNonNeg(raw.timestamps.hostConfig),
@@ -97,6 +167,11 @@ function readPersistedMeta(metaPath: string): PersistedHostStateSyncMeta | null 
         providers: rawInit ? rawInit.providers === true : digests.providers.length > 0,
         mcpServers: rawInit ? rawInit.mcpServers === true : digests.mcpServers.length > 0,
         plugins: rawInit ? rawInit.plugins === true : digests.plugins.length > 0,
+      },
+      providerSettings: {
+        timestamps: providerSettingsTimestamps,
+        digests: providerSettingsDigests,
+        initialized: providerSettingsInit,
       },
     };
   } catch {
@@ -125,6 +200,15 @@ export class HostStateStore {
   private lastLoadedSig = "";
   private timestamps: HostStateSectionTimestamps = { ...EMPTY_TIMESTAMPS };
   private digests: HostStateSectionDigests = { ...EMPTY_DIGESTS };
+  private providerSettingsInitialized: HostStateProviderSettingsFlags = {
+    ...EMPTY_PROVIDER_SETTINGS_INITIALIZED,
+  };
+  private providerSettingsTimestamps: HostStateProviderSettingsTimestamps = {
+    ...EMPTY_PROVIDER_SETTINGS_TIMESTAMPS,
+  };
+  private providerSettingsDigests: HostStateProviderSettingsDigests = {
+    ...EMPTY_PROVIDER_SETTINGS_DIGESTS,
+  };
   private readonly applyingSections = new Map<HostStateSyncSection, number>();
   private readonly peerReports = new Map<EnvironmentId, HostStatePeerReport>();
 
@@ -144,6 +228,15 @@ export class HostStateStore {
         this.initialized = persisted.initialized;
         this.timestamps = persisted.timestamps;
         this.digests = persisted.digests;
+        this.providerSettingsInitialized = persisted.providerSettings?.initialized ?? {
+          ...EMPTY_PROVIDER_SETTINGS_INITIALIZED,
+        };
+        this.providerSettingsTimestamps = persisted.providerSettings?.timestamps ?? {
+          ...EMPTY_PROVIDER_SETTINGS_TIMESTAMPS,
+        };
+        this.providerSettingsDigests = persisted.providerSettings?.digests ?? {
+          ...EMPTY_PROVIDER_SETTINGS_DIGESTS,
+        };
         this.lastLoadedSig = sig;
       }
     } catch {
@@ -154,6 +247,11 @@ export class HostStateStore {
   getTimestamps(): HostStateSectionTimestamps {
     this.syncFromDisk();
     return this.timestamps;
+  }
+
+  getProviderSettingsTimestamps(): HostStateProviderSettingsTimestamps {
+    this.syncFromDisk();
+    return this.providerSettingsTimestamps;
   }
 
   beginPeerApply(section: HostStateSyncSection): void {
@@ -179,6 +277,10 @@ export class HostStateStore {
       readonly mcpServers: boolean;
       readonly plugins: boolean;
     };
+    readonly providerSettings?: {
+      readonly digests: HostStateProviderSettingsDigests;
+      readonly nonDefault: HostStateProviderSettingsFlags;
+    };
     readonly nowMs: number;
     readonly seedTimestampMs?: number | undefined;
   }): HostStateSectionTimestamps {
@@ -188,6 +290,9 @@ export class HostStateStore {
     const nextInit = { ...this.initialized };
     const nextTimestamps = { ...this.timestamps };
     const nextDigests = { ...this.digests };
+    const nextPsInit = { ...this.providerSettingsInitialized };
+    const nextPsTimestamps = { ...this.providerSettingsTimestamps };
+    const nextPsDigests = { ...this.providerSettingsDigests };
 
     for (const section of ["providers", "mcpServers", "plugins"] as const) {
       if ((this.applyingSections.get(section) ?? 0) > 0) continue;
@@ -203,10 +308,36 @@ export class HostStateStore {
       }
     }
 
+    if (
+      input.providerSettings !== undefined &&
+      (this.applyingSections.get("providerSettings") ?? 0) === 0
+    ) {
+      for (const key of HOST_STATE_PROVIDER_SETTING_KEYS) {
+        if (!nextPsInit[key]) {
+          nextPsInit[key] = true;
+          nextPsDigests[key] = input.providerSettings.digests[key];
+          nextPsTimestamps[key] = input.providerSettings.nonDefault[key] ? seed : 0;
+          dirty = true;
+        } else if (nextPsDigests[key] !== input.providerSettings.digests[key]) {
+          nextPsDigests[key] = input.providerSettings.digests[key];
+          nextPsTimestamps[key] = Math.max(input.nowMs, nextPsTimestamps[key] + 1);
+          dirty = true;
+        }
+      }
+      const nextSummaryTs = maxProviderSettingsTimestamp(nextPsTimestamps);
+      if (nextTimestamps.providerSettings !== nextSummaryTs) {
+        nextTimestamps.providerSettings = nextSummaryTs;
+        dirty = true;
+      }
+    }
+
     if (dirty) {
       this.initialized = nextInit;
       this.digests = nextDigests;
       this.timestamps = nextTimestamps;
+      this.providerSettingsInitialized = nextPsInit;
+      this.providerSettingsDigests = nextPsDigests;
+      this.providerSettingsTimestamps = nextPsTimestamps;
       this.persist();
     }
     return this.timestamps;
@@ -216,7 +347,7 @@ export class HostStateStore {
    * Updates only the stored digest after a partial peer-apply failure without advancing the
    * section timestamp, preventing subsequent `settingsChanges` events from stamping `nowMs`.
    */
-  recordAppliedDigestOnly(section: HostStateSyncSection, digest: string): void {
+  recordAppliedDigestOnly(section: "providers" | "mcpServers" | "plugins", digest: string): void {
     this.syncFromDisk();
     this.initialized = { ...this.initialized, [section]: true };
     this.digests = { ...this.digests, [section]: digest };
@@ -228,7 +359,7 @@ export class HostStateStore {
    * capture tick treats that section as converged without touching other sections.
    */
   recordAppliedSection(
-    section: HostStateSyncSection,
+    section: "providers" | "mcpServers" | "plugins",
     digest: string,
     incomingTimestampMs: number,
   ): void {
@@ -238,6 +369,33 @@ export class HostStateStore {
     this.timestamps = {
       ...this.timestamps,
       [section]: Math.max(this.timestamps[section], incomingTimestampMs),
+    };
+    this.persist();
+  }
+
+  recordAppliedProviderSettings(
+    entries: ReadonlyArray<{
+      readonly key: HostStateProviderSettingKey;
+      readonly digest: string;
+      readonly incomingTimestampMs: number;
+    }>,
+  ): void {
+    if (entries.length === 0) return;
+    this.syncFromDisk();
+    const nextInit = { ...this.providerSettingsInitialized };
+    const nextDigests = { ...this.providerSettingsDigests };
+    const nextTimestamps = { ...this.providerSettingsTimestamps };
+    for (const entry of entries) {
+      nextInit[entry.key] = true;
+      nextDigests[entry.key] = entry.digest;
+      nextTimestamps[entry.key] = Math.max(nextTimestamps[entry.key], entry.incomingTimestampMs);
+    }
+    this.providerSettingsInitialized = nextInit;
+    this.providerSettingsDigests = nextDigests;
+    this.providerSettingsTimestamps = nextTimestamps;
+    this.timestamps = {
+      ...this.timestamps,
+      providerSettings: maxProviderSettingsTimestamp(nextTimestamps),
     };
     this.persist();
   }
@@ -280,6 +438,11 @@ export class HostStateStore {
       timestamps: this.timestamps,
       digests: this.digests,
       initialized: this.initialized,
+      providerSettings: {
+        timestamps: this.providerSettingsTimestamps,
+        digests: this.providerSettingsDigests,
+        initialized: this.providerSettingsInitialized,
+      },
     });
     try {
       const st = NodeFS.statSync(this.metaPath);

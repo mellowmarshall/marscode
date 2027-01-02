@@ -9,7 +9,9 @@ import type {
   HostStateMcpEntry,
   HostStatePeerSummary,
   HostStatePortablePluginsSettings,
+  HostStatePortableProviderSettings,
   HostStateProviderEntry,
+  HostStateProviderSettingsTimestamps,
   HostStateSectionTimestamps,
   HostStateSnapshot,
 } from "@t3tools/contracts/hostState";
@@ -18,7 +20,7 @@ import {
   MRP_POLL_INTERVAL_MAX_MS,
   MRP_POLL_INTERVAL_MIN_MS,
 } from "@t3tools/contracts/plugins";
-import type { ServerSettings } from "@t3tools/contracts/settings";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
@@ -70,6 +72,17 @@ const DEFAULT_PORTABLE_PLUGINS_DIGEST = digestSectionValue(
   extractPortablePluginsSettings(DEFAULT_PLUGINS_SETTINGS),
 );
 
+export function extractPortableProviderSettings(
+  settings: Pick<ServerSettings, "antigravityAccountPoolingEnabled" | "autoUpdateProviders">,
+): HostStatePortableProviderSettings {
+  return {
+    antigravityAccountPoolingEnabled: settings.antigravityAccountPoolingEnabled,
+    autoUpdateProviders: settings.autoUpdateProviders,
+  };
+}
+
+const DEFAULT_PORTABLE_PROVIDER_SETTINGS = extractPortableProviderSettings(DEFAULT_SERVER_SETTINGS);
+
 export function readLocalHostConfigSnapshot(
   hostConfigPath: string,
   nowMs: number,
@@ -119,11 +132,14 @@ export function observeLocalSettingsSections(input: {
   readonly nowMs: number;
 }): {
   readonly providersEntries: ReadonlyArray<HostStateProviderEntry>;
+  readonly portableProviderSettings: HostStatePortableProviderSettings;
+  readonly providerSettingsTimestamps: HostStateProviderSettingsTimestamps;
   readonly mcpEntries: ReadonlyArray<HostStateMcpEntry>;
   readonly portablePlugins: HostStatePortablePluginsSettings;
   readonly timestamps: HostStateSectionTimestamps;
 } {
   const providersEntries = collectSyncableProviders(input.settings);
+  const portableProviderSettings = extractPortableProviderSettings(input.settings);
   const mcpEntries = collectSyncableMcpServers(input.settings, input.homeDir);
   const portablePlugins = extractPortablePluginsSettings(input.settings.plugins);
   const providersDigest = digestSectionValue(providersEntries);
@@ -142,11 +158,34 @@ export function observeLocalSettingsSections(input: {
       mcpServers: mcpEntries.length > 0,
       plugins: pluginsDigest !== DEFAULT_PORTABLE_PLUGINS_DIGEST,
     },
+    providerSettings: {
+      digests: {
+        antigravityAccountPoolingEnabled: digestSectionValue(
+          portableProviderSettings.antigravityAccountPoolingEnabled,
+        ),
+        autoUpdateProviders: digestSectionValue(portableProviderSettings.autoUpdateProviders),
+      },
+      nonDefault: {
+        antigravityAccountPoolingEnabled:
+          portableProviderSettings.antigravityAccountPoolingEnabled !==
+          DEFAULT_PORTABLE_PROVIDER_SETTINGS.antigravityAccountPoolingEnabled,
+        autoUpdateProviders:
+          portableProviderSettings.autoUpdateProviders !==
+          DEFAULT_PORTABLE_PROVIDER_SETTINGS.autoUpdateProviders,
+      },
+    },
     nowMs: input.nowMs,
     seedTimestampMs,
   });
 
-  return { providersEntries, mcpEntries, portablePlugins, timestamps };
+  return {
+    providersEntries,
+    portableProviderSettings,
+    providerSettingsTimestamps: input.store.getProviderSettingsTimestamps(),
+    mcpEntries,
+    portablePlugins,
+    timestamps,
+  };
 }
 
 function fitEntriesToBudget<T>(entries: ReadonlyArray<T>, budgetBytes: number): ReadonlyArray<T> {
@@ -179,10 +218,22 @@ export interface CaptureHostStateInput {
 function computeSnapshotBudgets(input: {
   readonly staticBase: Omit<HostStateSnapshot, "providers" | "mcpServers" | "agentConfig">;
   readonly providersEntries: ReadonlyArray<HostStateSnapshot["providers"]["entries"][number]>;
+  readonly providerSettings: HostStatePortableProviderSettings;
+  readonly providerSettingsTimestamps: HostStateProviderSettingsTimestamps;
   readonly mcpEntries: ReadonlyArray<HostStateSnapshot["mcpServers"]["entries"][number]>;
 }) {
+  const providerSettingsWireOverheadBytes =
+    Buffer.byteLength(
+      JSON.stringify({
+        settings: input.providerSettings,
+        settingsTimestamps: input.providerSettingsTimestamps,
+      }),
+      "utf8",
+    ) + 16;
   const staticWireBytes =
-    Buffer.byteLength(JSON.stringify(input.staticBase), "utf8") + SNAPSHOT_ENVELOPE_OVERHEAD_BYTES;
+    Buffer.byteLength(JSON.stringify(input.staticBase), "utf8") +
+    SNAPSHOT_ENVELOPE_OVERHEAD_BYTES +
+    providerSettingsWireOverheadBytes;
   const providersMaxBytes = Math.max(
     0,
     Math.min(256 * 1024, MAX_TOTAL_SNAPSHOT_WIRE_BYTES - staticWireBytes),
@@ -254,6 +305,8 @@ export const captureHostState = Effect.fn("HostStateCapture.captureHostState")(f
   const { boundedProviders, boundedMcps, remainingAgentWireBudget } = computeSnapshotBudgets({
     staticBase,
     providersEntries: observed.providersEntries,
+    providerSettings: observed.portableProviderSettings,
+    providerSettingsTimestamps: observed.providerSettingsTimestamps,
     mcpEntries: observed.mcpEntries,
   });
   const agentFiles = yield* collectSyncableAgentConfigFiles(
@@ -268,6 +321,8 @@ export const captureHostState = Effect.fn("HostStateCapture.captureHostState")(f
     providers: {
       updatedAtMs: observed.timestamps.providers,
       entries: [...boundedProviders],
+      settings: observed.portableProviderSettings,
+      settingsTimestamps: observed.providerSettingsTimestamps,
     },
     mcpServers: {
       updatedAtMs: observed.timestamps.mcpServers,
@@ -316,6 +371,9 @@ export function captureHostStateSummary(
     serverVersion: input.descriptor.serverVersion,
     sectionTimestamps: {
       providers: observed.timestamps.providers,
+      ...(observed.timestamps.providerSettings !== undefined
+        ? { providerSettings: observed.timestamps.providerSettings }
+        : {}),
       mcpServers: observed.timestamps.mcpServers,
       plugins: observed.timestamps.plugins,
       hostConfig: hostConfigState.updatedAtMs,

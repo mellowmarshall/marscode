@@ -179,6 +179,7 @@ const makeReceiver = Effect.fn("HostStateSyncReceiver.make")(function* (
 
       const appliedCount =
         result.applied.providers.length +
+        (result.applied.providerSettings?.length ?? 0) +
         result.applied.mcpServers.length +
         result.applied.agentConfig.length +
         result.applied.plugins.length +
