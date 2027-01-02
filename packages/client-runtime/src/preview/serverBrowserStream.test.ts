@@ -6,7 +6,11 @@ import {
   PREVIEW_VIDEO_CODEC_ID_H264,
 } from "@t3tools/shared/previewVideoWire";
 
-import { createPreviewStreamClient, type PreviewStreamControl } from "./serverBrowserStream.ts";
+import {
+  createPreviewStreamClient,
+  previewStreamShortcutEditsInput,
+  type PreviewStreamControl,
+} from "./serverBrowserStream.ts";
 import { createPreviewVideoPainter } from "./previewVideoPainter.ts";
 
 class FakeSocket extends EventTarget {
@@ -535,5 +539,16 @@ describe("preview stream downloads", () => {
     expect(decoded).toEqual([]);
     expect(onRequestKeyframe).toHaveBeenCalledTimes(1);
     painter.stop();
+  });
+});
+
+describe("previewStreamShortcutEditsInput", () => {
+  it.each([
+    { layout: "Russian", key: "я", code: "KeyZ", edits: true },
+    { layout: "Dvorak", key: "z", code: "Slash", edits: true },
+    { layout: "German", key: "y", code: "KeyZ", edits: false },
+  ])("finds undo by the $layout layout's Z ($key on $code)", ({ key, code, edits }) => {
+    const event = { key, code, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false };
+    expect(previewStreamShortcutEditsInput(event)).toBe(edits);
   });
 });

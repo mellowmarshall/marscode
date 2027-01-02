@@ -42,11 +42,25 @@ export function SidebarThreadRowCard({
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
         "list-none py-0.5 [content-visibility:auto]",
+        state.isCaptainCard && "relative isolate pb-3",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
       )}
       style={{ ...state.sortableRootProps.style, containIntrinsicSize: `auto ${lines.cardHeight}` }}
     >
+      {state.isCaptainCard ? (
+        // The threads it runs, tucked under its card: more is in here, and it opens from here.
+        <>
+          <span
+            aria-hidden
+            className="absolute inset-x-3.5 bottom-1 -z-1 h-4 rounded-b-lg border border-sidebar-foreground/10 bg-sidebar opacity-70"
+          />
+          <span
+            aria-hidden
+            className="absolute inset-x-1.5 bottom-2 -z-1 h-4 rounded-b-lg border border-sidebar-foreground/10 bg-sidebar"
+          />
+        </>
+      ) : null}
       <ThreadHoverCardTrigger
         card={lines.detailsTooltip}
         disabled={props.isRenaming || snoozeMenuOpen || sortable?.isDragging || props.preview}
@@ -204,6 +218,7 @@ export function SidebarThreadRowCard({
             )}
             {props.sweepAction !== null ? lines.dragDestination : null}
           </div>
+          {lines.captainLineNode}
           {lines.middleFolds ? null : (
             <div
               className={cn(

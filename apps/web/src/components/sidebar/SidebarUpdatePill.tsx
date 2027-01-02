@@ -379,6 +379,11 @@ function SidebarUpdateControl() {
       restarts={everything.restarts}
       confirmDisabled={isDesktopDialogChecking || state?.status === "checking"}
       checking={isDesktopDialogChecking || state?.status === "checking"}
+      checkFailed={
+        state?.status === "error" ||
+        providerCheckFailed === "versions" ||
+        everything.uncheckedProvidersNote !== null
+      }
       onConfirm={() => void runEverything()}
     />
   );

@@ -76,6 +76,17 @@ export interface ThreadPendingApprovalOption extends ProviderApprovalOption {
   readonly tooltip?: string | undefined;
 }
 
+/**
+ * True when an approval arrived after a send was asked for, such as while dictation was being
+ * transcribed. Sending would decline a request the user never saw, so the draft stays unsent.
+ */
+export function hasNewApproval(
+  atSend: ReadonlyArray<Pick<ThreadPendingApproval, "requestId">>,
+  now: ReadonlyArray<Pick<ThreadPendingApproval, "requestId">>,
+): boolean {
+  return now.some((approval) => !atSend.some((seen) => seen.requestId === approval.requestId));
+}
+
 export interface ThreadPendingApproval {
   readonly requestId: RuntimeRequestId;
   readonly requestKind: ProviderRequestKind;

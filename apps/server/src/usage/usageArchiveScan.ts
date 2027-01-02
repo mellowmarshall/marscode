@@ -160,6 +160,7 @@ export interface ArchiveScanContext {
     provider: UsageProviderKind,
     format: TranscriptUsageFormat<unknown>,
     options?: {
+      readonly inode?: number;
       readonly readTimeoutMs?: number;
       readonly onTimeout?: () => void;
       readonly useArchiveSlot?: boolean;
@@ -394,6 +395,7 @@ export const scanArchiveTranscriptDir = Effect.fn("UsageService.scanArchiveTrans
               failed: true,
             })
           : ctx.readFileRecords(file.path, file.size, file.mtimeMs, provider, format, {
+              inode: file.inode,
               readTimeoutMs: ARCHIVE_READ_TIMEOUT_MS,
               useArchiveSlot: true,
               onTimeout: () => {

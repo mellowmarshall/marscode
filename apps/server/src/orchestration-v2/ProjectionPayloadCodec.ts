@@ -52,7 +52,7 @@ export interface EncodedStoredPayload {
   readonly savedBytes: number;
 }
 
-export function isSettledProjectionStatus(status: string): boolean {
+function isSettledProjectionStatus(status: string): boolean {
   return SETTLED_STATUS_SET.has(status);
 }
 

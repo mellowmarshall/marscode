@@ -18,7 +18,7 @@ import {
   type SidebarProjectPickerEntry,
   type SidebarProjectSnapshot,
 } from "~/sidebarProjectGrouping";
-import { ProjectEnvironmentBadge } from "../ProjectEnvironmentBadge";
+import { ProjectEnvironmentBadge, ProjectOfflineLabel } from "../ProjectEnvironmentBadge";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
 import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
@@ -258,6 +258,7 @@ export function DraftHeroProjectPicker({
                 <SharedTooltipTrigger
                   render={<span className="min-w-0 flex-1 text-sm" />}
                   label={label}
+                  clickThrough
                 >
                   <DraftProjectName value={label} />
                 </SharedTooltipTrigger>
@@ -269,6 +270,7 @@ export function DraftHeroProjectPicker({
                     onToggle={() => toggleProjectGroupPin(entry.group)}
                   />
                 ) : null}
+                {entry?.group.offline ? <ProjectOfflineLabel /> : null}
                 {entry && showProjectEnvironments ? (
                   <ProjectEnvironmentBadge
                     group={entry.group}

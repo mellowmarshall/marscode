@@ -38,6 +38,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
+import { isHiddenSettingsPhrase } from "@t3tools/client-runtime/hidden-settings";
 import { resolveEventKeys } from "@t3tools/shared/keybindings";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
@@ -46,6 +47,7 @@ import { T, useGT, useMessages, part, plural } from "gt-react";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { mcpFailuresByEnvironmentAtom } from "../../state/presentation";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { updateClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { FleetIcon } from "../../devtools/FleetIcon";
 import { isLayerOpenAboveAppModal } from "../chat/composerFocusRedirect";
@@ -159,6 +161,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const activePath = SETTINGS_DETAIL_PAGE_PARENTS[pathname] ?? pathname;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const compactSearchButtonRef = useRef<HTMLButtonElement>(null);
+  const tabPressedRef = useRef(false);
   const [query, setQuery] = useState("");
   // Below md the nav is an icon rail; searching expands it over the page.
   const [compactSearchOpen, setCompactSearchOpen] = useState(false);
@@ -263,6 +266,12 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     openSettingsTarget(item.to, targetId);
   };
   const handleQueryChange = (value: string) => {
+    if (isHiddenSettingsPhrase(value)) {
+      void updateClientSettings({ hiddenSettingsUnlocked: true });
+      clearSearch();
+      openSettingsTarget("/settings/labs", "hidden-settings");
+      return;
+    }
     setQuery(value);
     setScrollActiveResult(true);
     setActiveResultIndex(0);
@@ -303,7 +312,9 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   };
 
   const handleNavKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const isComposing = event.nativeEvent.isComposing || event.keyCode === 229;
+    tabPressedRef.current = event.key === "Tab" && !event.ctrlKey && !isComposing;
+    if (event.key !== "Escape" || isComposing) return;
     if (isSearching && event.target instanceof Node && event.currentTarget.contains(event.target)) {
       event.preventDefault();
       event.stopPropagation();
@@ -324,7 +335,11 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
       role="navigation"
       onKeyDown={handleNavKeyDown}
       onBlur={(event) => {
-        if (!isSearching && !event.currentTarget.contains(event.relatedTarget)) {
+        const movedByTab = tabPressedRef.current;
+        tabPressedRef.current = false;
+        // Tabbing out drops a search so it does not cover the focused control. Focus that moves
+        // any other way, such as to a toast or the command palette, keeps the typed text.
+        if ((!isSearching || movedByTab) && !event.currentTarget.contains(event.relatedTarget)) {
           setCompactSearchOpen(false);
         }
       }}
@@ -487,7 +502,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                       <SidebarMenu key={environmentId}>
                         <SidebarMenuItem>
                           <SidebarMenuButton
-                            size="lg"
+                            className="h-auto min-h-8"
                             aria-label={mcpIssues.length > 1 ? `${message} (${label})` : message}
                             onClick={() => {
                               setCompactSearchOpen(false);

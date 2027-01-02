@@ -458,7 +458,7 @@ describe("listArchiveTranscriptFiles & live backup deduplication", () => {
       isCoveredByLiveBackup(
         "claude",
         "/archive/claude",
-        { path: "/archive/claude/proj/abc.jsonl", size: 1000, mtimeMs: 50_000 },
+        { path: "/archive/claude/proj/abc.jsonl", size: 1000, mtimeMs: 50_000, inode: 1 },
         liveIndex,
       ),
     );
@@ -466,7 +466,7 @@ describe("listArchiveTranscriptFiles & live backup deduplication", () => {
       isCoveredByLiveBackup(
         "claude",
         "/archive/claude",
-        { path: "/archive/claude/projects/proj/abc.jsonl", size: 1000, mtimeMs: 50_000 },
+        { path: "/archive/claude/projects/proj/abc.jsonl", size: 1000, mtimeMs: 50_000, inode: 2 },
         liveIndex,
       ),
     );
@@ -474,7 +474,7 @@ describe("listArchiveTranscriptFiles & live backup deduplication", () => {
       isCoveredByLiveBackup(
         "claude",
         "/archive/claude",
-        { path: "/archive/claude/proj/abc.jsonl", size: 1500, mtimeMs: 50_000 },
+        { path: "/archive/claude/proj/abc.jsonl", size: 1500, mtimeMs: 50_000, inode: 3 },
         liveIndex,
       ),
     );
@@ -482,7 +482,12 @@ describe("listArchiveTranscriptFiles & live backup deduplication", () => {
       isCoveredByLiveBackup(
         "codex",
         "/archive/codex",
-        { path: "/archive/codex/2026/10/01/rollout-1.jsonl", size: 2000, mtimeMs: 50_000 },
+        {
+          path: "/archive/codex/2026/10/01/rollout-1.jsonl",
+          size: 2000,
+          mtimeMs: 50_000,
+          inode: 4,
+        },
         liveIndex,
       ),
     );
@@ -490,7 +495,12 @@ describe("listArchiveTranscriptFiles & live backup deduplication", () => {
       isCoveredByLiveBackup(
         "codex",
         "/archive/codex",
-        { path: "/archive/codex/2026/02/16/rollout-old.jsonl", size: 500, mtimeMs: 10_000 },
+        {
+          path: "/archive/codex/2026/02/16/rollout-old.jsonl",
+          size: 500,
+          mtimeMs: 10_000,
+          inode: 5,
+        },
         liveIndex,
       ),
     );

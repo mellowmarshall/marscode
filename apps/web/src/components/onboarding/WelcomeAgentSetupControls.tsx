@@ -333,6 +333,7 @@ export function EnterCodeStep({
 
 export function PasteCodeStep({
   host,
+  redirect = false,
   done,
   current,
   fields,
@@ -344,6 +345,7 @@ export function PasteCodeStep({
   onSubmitFields,
 }: {
   readonly host: string;
+  readonly redirect?: boolean;
   readonly done: boolean;
   readonly current: boolean;
   readonly fields: Parameters<typeof ProviderAuthCredentialsForm>[0]["fields"] | null;
@@ -355,12 +357,22 @@ export function PasteCodeStep({
   readonly onSubmitFields: (values: Record<string, string>) => Promise<boolean>;
 }) {
   const gt = useGT();
-  const title = <StepTitle done={done}>{gt`Paste the code`}</StepTitle>;
+  const title = (
+    <StepTitle done={done}>
+      {redirect ? gt`Paste the URL from the sign-in tab` : gt`Paste the code`}
+    </StepTitle>
+  );
   if (!current) return title;
   return (
     <>
       {title}
-      <StepText>{gt`${{ host }} shows a code when you finish. Paste it here.`}</StepText>
+      <StepText>
+        {redirect ? (
+          <T>If the final localhost page does not load, paste its full URL here.</T>
+        ) : (
+          gt`${{ host }} shows a code when you finish. Paste it here.`
+        )}
+      </StepText>
       {fields !== null ? (
         <ProviderAuthCredentialsForm
           fields={fields}
@@ -370,7 +382,9 @@ export function PasteCodeStep({
         />
       ) : (
         <CodeForm
-          placeholder={gt`Code from ${{ host }}`}
+          placeholder={
+            redirect ? gt`Paste the URL from the sign-in tab` : gt`Code from ${{ host }}`
+          }
           disabled={disabled || verifying}
           onSubmit={onSubmitCode}
         />

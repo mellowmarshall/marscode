@@ -52,6 +52,8 @@ interface SharedTooltipContent {
   /** Its text is there to be copied: a press in the popup or a selection keeps it open. */
   readonly selectable?: boolean;
   readonly interactive?: boolean;
+  /** Clicks reach what the popup covers, such as the row above. Resting on it still keeps it open. */
+  readonly clickThrough?: boolean;
 }
 
 interface SharedTooltipState extends SharedTooltipContent {
@@ -286,6 +288,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             referenceRect: active.positionAnchor?.getBoundingClientRect(),
             floating,
             side: resolvePopupSide(floating, active.side ?? "top"),
+            clickThrough: active.clickThrough,
             origin: { x: event.clientX, y: event.clientY },
             leaveEvent: event,
             onLand() {
@@ -428,7 +431,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             variant={state.variant ?? "default"}
             instantPosition={state.instant}
             interactive={state.interactive ?? false}
-            className={cn("data-open:pointer-events-auto", state.className)}
+            className={cn(!state.clickThrough && "data-open:pointer-events-auto", state.className)}
             onWheel={(event) => {
               // The popup is portaled, so the wheel cannot chain to the list under it.
               if (event.ctrlKey || holdsSelection()) return;
@@ -602,6 +605,7 @@ export function SharedTooltipTrigger({
   variant,
   className,
   selectable = false,
+  clickThrough = false,
   disabled,
   interactive,
 }: {
@@ -616,6 +620,7 @@ export function SharedTooltipTrigger({
   variant?: SharedTooltipContent["variant"];
   className?: SharedTooltipContent["className"];
   selectable?: boolean;
+  clickThrough?: boolean;
   disabled?: boolean | undefined;
   interactive?: boolean | undefined;
 }) {
@@ -628,6 +633,7 @@ export function SharedTooltipTrigger({
       collisionAvoidance,
       holdPositionOnExit,
       selectable,
+      clickThrough,
       ...(align ? { align } : {}),
       ...(sideOffset === undefined ? {} : { sideOffset }),
       ...(variant ? { variant } : {}),

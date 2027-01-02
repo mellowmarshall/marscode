@@ -12,6 +12,7 @@ import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { textDirection } from "../../textDirection";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { ProjectOfflineLabel } from "../ProjectEnvironmentBadge";
 import { isProjectPinShortcut, ProjectPinButton } from "../ProjectPinButton";
 import { useVirtualizedCombobox, VirtualizedComboboxList } from "../VirtualizedComboboxList";
 import { Button } from "../ui/button";
@@ -39,7 +40,7 @@ export interface SettingsScopeOption {
   label: string;
   secondary?: string;
   icon?: ReactNode;
-  offline?: boolean;
+  offline?: boolean | undefined;
   pin?: {
     readonly name: string;
     readonly pinned: boolean;
@@ -71,11 +72,7 @@ function ScopeOptionLabel({
           ) : null
         }
       />
-      {option.offline ? (
-        <span className="shrink-0 text-xs text-muted-foreground">
-          <T>Offline</T>
-        </span>
-      ) : null}
+      {option.offline ? <ProjectOfflineLabel /> : null}
       {option.pin ? (
         <ProjectPinButton
           name={option.pin.name}

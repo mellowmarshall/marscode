@@ -194,7 +194,7 @@ CREATE TABLE orchestration_v2_projection_threads (
       archived_at TEXT,
       deleted_at TEXT,
       payload_json TEXT NOT NULL
-    , provider_instance_id TEXT, fork_run_ids_json TEXT);
+    , provider_instance_id TEXT, fork_run_ids_json TEXT, last_sequence INTEGER NOT NULL DEFAULT 0);
 
 -- @statement
 CREATE TABLE orchestration_v2_projection_runs (
@@ -405,15 +405,6 @@ CREATE TABLE orchestration_v2_projection_subagents (
       updated_at TEXT NOT NULL,
       payload_json TEXT NOT NULL
     , driver TEXT, provider_instance_id TEXT, completion_delivery_state TEXT);
-
--- @statement
-CREATE TABLE orchestration_v2_turn_item_positions (
-      thread_id TEXT NOT NULL,
-      turn_item_id TEXT NOT NULL,
-      ordinal INTEGER NOT NULL,
-      PRIMARY KEY (thread_id, turn_item_id),
-      UNIQUE (thread_id, ordinal)
-    );
 
 -- @statement
 CREATE TABLE orchestration_v2_projection_metadata (
@@ -1243,6 +1234,12 @@ INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUE
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (197, '1970-01-01 00:00:00', 'RunInstanceExecutionOrder');
 
 -- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (198, '1970-01-01 00:00:00', 'FewerTurnItemIndexes');
+
+-- @statement
+INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (199, '1970-01-01 00:00:00', 'ProgressWrites');
+
+-- @statement
 INSERT INTO "effect_sql_migrations" ("migration_id", "created_at", "name") VALUES (2, '1970-01-01 00:00:00', 'OrchestrationCommandReceipts');
 
 -- @statement
@@ -1659,12 +1656,6 @@ CREATE INDEX orchestration_v2_projection_plans_thread_idx ON orchestration_v2_pr
 CREATE INDEX orchestration_v2_projection_plans_run_idx ON orchestration_v2_projection_plans(run_id);
 
 -- @statement
-CREATE INDEX orchestration_v2_projection_turn_items_thread_ordinal_idx ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id);
-
--- @statement
-CREATE INDEX orchestration_v2_projection_turn_items_run_ordinal_idx ON orchestration_v2_projection_turn_items(run_id, ordinal);
-
--- @statement
 CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx ON orchestration_v2_projection_turn_items(node_id, ordinal);
 
 -- @statement
@@ -1770,16 +1761,6 @@ CREATE INDEX orchestration_v2_projection_requests_recovery_idx
     WHERE status = 'pending';
 
 -- @statement
-CREATE INDEX orchestration_v2_projection_turn_items_recovery_idx
-    ON orchestration_v2_projection_turn_items(thread_id)
-    WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
-      AND status IN ('pending', 'running', 'waiting');
-
--- @statement
-CREATE INDEX orchestration_v2_projection_turn_items_thread_run_idx
-    ON orchestration_v2_projection_turn_items(thread_id, run_id);
-
--- @statement
 CREATE INDEX orchestration_v2_projection_turn_items_shell_pending_idx
     ON orchestration_v2_projection_turn_items(thread_id, run_id)
     WHERE type IN ('command_execution', 'dynamic_tool', 'subagent')
@@ -1848,11 +1829,6 @@ CREATE INDEX orchestration_v2_projection_turn_items_waiting_link_idx
 -- @statement
 CREATE INDEX orchestration_v2_projection_turn_items_active_ordinal_idx
     ON orchestration_v2_projection_turn_items(thread_id, ordinal, turn_item_id)
-    WHERE status IN ('pending', 'running', 'waiting');
-
--- @statement
-CREATE INDEX orchestration_v2_projection_turn_items_active_run_idx
-    ON orchestration_v2_projection_turn_items(thread_id, run_id)
     WHERE status IN ('pending', 'running', 'waiting');
 
 -- @statement
@@ -2593,38 +2569,6 @@ CREATE TRIGGER orchestration_v2_thread_item_counts_count_delete
     END;
 
 -- @statement
-CREATE TRIGGER orchestration_v2_thread_item_counts_run_insert
-    AFTER INSERT ON orchestration_v2_projection_runs
-    BEGIN
-      INSERT INTO orchestration_v2_projection_thread_item_counts (thread_id, item_count)
-      SELECT thread_id, COUNT(*)
-      FROM orchestration_v2_projection_turn_items
-      WHERE run_id = new.run_id
-      GROUP BY thread_id
-      ON CONFLICT (thread_id) DO UPDATE SET item_count = item_count + excluded.item_count;
-    END;
-
--- @statement
-CREATE TRIGGER orchestration_v2_thread_item_counts_run_delete
-    AFTER DELETE ON orchestration_v2_projection_runs
-    BEGIN
-      UPDATE orchestration_v2_projection_thread_item_counts
-      SET item_count = item_count - (
-        SELECT COUNT(*)
-        FROM orchestration_v2_projection_turn_items item
-        WHERE item.run_id = old.run_id
-          AND item.thread_id = orchestration_v2_projection_thread_item_counts.thread_id
-      )
-      WHERE thread_id IN (
-        SELECT thread_id FROM orchestration_v2_projection_turn_items WHERE run_id = old.run_id
-      );
-      DELETE FROM orchestration_v2_projection_thread_item_counts
-      WHERE item_count <= 0 AND thread_id IN (
-        SELECT thread_id FROM orchestration_v2_projection_turn_items WHERE run_id = old.run_id
-      );
-    END;
-
--- @statement
 CREATE TRIGGER orchestration_v2_turn_item_ordinal_buckets_insert
     AFTER INSERT ON orchestration_v2_projection_turn_items
     BEGIN
@@ -3267,3 +3211,35 @@ CREATE TRIGGER orchestration_v2_message_cjk_search_thread_include
 
 ;
       END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_thread_item_counts_run_insert
+    AFTER INSERT ON orchestration_v2_projection_runs
+    BEGIN
+      INSERT INTO orchestration_v2_projection_thread_item_counts (thread_id, item_count)
+      SELECT thread_id, COUNT(*)
+      FROM orchestration_v2_projection_turn_items
+      WHERE inline_work_output >= 0 AND run_id = new.run_id
+      GROUP BY thread_id
+      ON CONFLICT (thread_id) DO UPDATE SET item_count = item_count + excluded.item_count;
+    END;
+
+-- @statement
+CREATE TRIGGER orchestration_v2_thread_item_counts_run_delete
+    AFTER DELETE ON orchestration_v2_projection_runs
+    BEGIN
+      UPDATE orchestration_v2_projection_thread_item_counts
+      SET item_count = item_count - (
+        SELECT COUNT(*)
+        FROM orchestration_v2_projection_turn_items item
+        WHERE item.inline_work_output >= 0 AND item.run_id = old.run_id
+          AND item.thread_id = orchestration_v2_projection_thread_item_counts.thread_id
+      )
+      WHERE thread_id IN (
+        SELECT thread_id FROM orchestration_v2_projection_turn_items WHERE inline_work_output >= 0 AND run_id = old.run_id
+      );
+      DELETE FROM orchestration_v2_projection_thread_item_counts
+      WHERE item_count <= 0 AND thread_id IN (
+        SELECT thread_id FROM orchestration_v2_projection_turn_items WHERE inline_work_output >= 0 AND run_id = old.run_id
+      );
+    END;

@@ -2147,14 +2147,44 @@ describe("UsageService", () => {
               },
             },
           }) + "\n";
-        const original = call("a", "parent", "claude-example-7.3");
+        const start = (sessionId: string) =>
+          encodeUnknownJsonString({ type: "session.start", data: { sessionId } }) + "\n";
+        const compaction = (id: string) =>
+          encodeUnknownJsonString({
+            type: "session.compaction_complete",
+            id,
+            timestamp: "2026-08-01T10:16:00Z",
+            data: {
+              model: "summary-model",
+              tokensRemoved: 50000,
+              compactionTokensUsed: {
+                ...(id === "summary" ? { model: "summary-model" } : {}),
+                requestCount: 2,
+                inputTokens: 300000,
+                cacheReadTokens: 30,
+                cacheWriteTokens: 5,
+                outputTokens: 7,
+              },
+            },
+          }) + "\n";
+        const original = call("a", "parent", "claude-example-7.3") + compaction("summary");
         const child = call("b", "child", "unknown-model");
         const fork = NodePath.join(root, "fork", "events.jsonl");
+        // Read before the parent, with no calls of its own.
+        const copy = NodePath.join(root, "a-copy", "events.jsonl");
         yield* Effect.promise(async () => {
           await NodeFSP.mkdir(NodePath.join(root, "parent"), { recursive: true });
           await NodeFSP.mkdir(NodePath.dirname(fork), { recursive: true });
-          await NodeFSP.writeFile(NodePath.join(root, "parent", "events.jsonl"), original + child);
-          await NodeFSP.writeFile(fork, original + child + call("c", "fork", "claude-example-7.3"));
+          await NodeFSP.mkdir(NodePath.dirname(copy), { recursive: true });
+          await NodeFSP.writeFile(
+            NodePath.join(root, "parent", "events.jsonl"),
+            start("parent") + original + child,
+          );
+          await NodeFSP.writeFile(copy, start("copy") + original + child);
+          await NodeFSP.writeFile(
+            fork,
+            start("fork") + original + child + call("c", "fork", "claude-example-7.3"),
+          );
           await NodeFSP.writeFile(
             NodePath.join(root, "other.jsonl"),
             call("d", "other", "unexpected"),
@@ -2187,7 +2217,23 @@ describe("UsageService", () => {
           assert.isEmpty(denied.buckets);
           yield* setAccess();
           const first = yield* read(service);
-          assert.lengthOf(first.buckets, 2);
+          assert.lengthOf(first.buckets, 3);
+          // The parent, its subagent and the fork that made a call.
+          assert.strictEqual(
+            first.sources.find((s) => s.fingerprint.provider === "githubCopilot")?.distinctSessions,
+            3,
+          );
+          const summary = first.buckets.find((b) => b.model === "summary-model");
+          assert.strictEqual(summary?.records, 1);
+          // Two 150k prompts stay below the 200k premium threshold.
+          assert.closeTo(summary?.costUsd ?? NaN, 0.3, 1e-12);
+          assert.deepStrictEqual(summary?.totals, {
+            uncachedInputTokens: 299965,
+            cachedInputTokens: 30,
+            cacheCreationTokens: 5,
+            outputTokens: 7,
+            reasoningTokens: 0,
+          });
           const priced = first.buckets.find((b) => b.model === "claude-example-7.3");
           assert.strictEqual(priced?.provider, "githubCopilot");
           assert.strictEqual(priced?.records, 2);
@@ -2204,9 +2250,11 @@ describe("UsageService", () => {
             1,
           );
           yield* service.awaitPersisted;
-          yield* Effect.promise(() => NodeFSP.appendFile(fork, call("e", "fork", "unknown-model")));
+          yield* Effect.promise(() =>
+            NodeFSP.appendFile(fork, call("e", "fork", "unknown-model") + compaction("next")),
+          );
           const restarted = yield* UsageService.make;
-          assert.strictEqual(totalOutputTokens(yield* read(restarted)), 80);
+          assert.strictEqual(totalOutputTokens(yield* read(restarted)), 94);
           yield* restarted.awaitPersisted;
           yield* setAccess("allowed", NodePath.join(home, "other-copilot"));
           const moved = yield* UsageService.make;
@@ -2220,6 +2268,13 @@ describe("UsageService", () => {
               home,
               settings,
               ratesDocument: {
+                "summary-model": {
+                  input_cost_per_token: 1e-6,
+                  cache_read_input_token_cost: 1e-6,
+                  cache_creation_input_token_cost: 1e-6,
+                  output_cost_per_token: 0,
+                  input_cost_per_token_above_200k_tokens: 2e-6,
+                },
                 "claude-example-7-3": {
                   input_cost_per_token: 0.000002,
                   output_cost_per_token: 0.000004,
@@ -6160,6 +6215,41 @@ describe("UsageService", () => {
           Effect.provide(layerService({ prefix: "usage-service-revision-test", home, settings })),
         );
       }),
+  );
+
+  it.effect("re-reads a same-size replacement transcript that keeps its mtime", () =>
+    Effect.gen(function* () {
+      const fixedMtimeSec = Date.parse("2026-08-01T10:00:00Z") / 1000;
+      const seedOldTranscript = async (file: string, id: number, tokens: number) => {
+        await NodeFSP.writeFile(file, claudeLine(id, tokens));
+        await NodeFSP.utimes(file, fixedMtimeSec, fixedMtimeSec);
+      };
+      yield* TestClock.setTime(Date.parse("2026-08-02T15:00:00Z"));
+      const { transcript, home, settings } = yield* setup;
+      yield* Effect.promise(() => seedOldTranscript(transcript, 1, 5));
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        const first = yield* service.readSummary(WINDOW);
+        assert.strictEqual(totalOutputTokens(first), 5);
+        yield* service.awaitPersisted;
+
+        const restarted = yield* UsageService.make;
+        const conditional = { ...WINDOW, ifRevision: first.revision };
+        assert.strictEqual((yield* restarted.readSummary(conditional)).notModified, true);
+
+        yield* Effect.promise(async () => {
+          const next = `${transcript}.next`;
+          await seedOldTranscript(next, 1, 9);
+          await NodeFSP.rename(next, transcript);
+        });
+        const replaced = yield* restarted.readSummary(conditional);
+        assert.isUndefined(replaced.notModified);
+        assert.strictEqual(totalOutputTokens(replaced), 9);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerService({ prefix: "usage-same-size-replacement", home, settings })),
+      );
+    }),
   );
 
   it.effect("counts a Pi session as T3 Code's by its stored file, for Pi's records only", () =>
