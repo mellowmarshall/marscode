@@ -4,6 +4,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { setCiHostAvailability } from "@t3tools/ship-queue/hostProbe";
 import {
@@ -13,6 +14,8 @@ import {
   AuthTerminalOperateScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
+import { IsoDateTime, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterEach, describe, expect, it } from "@effect/vitest";
@@ -25,8 +28,15 @@ import * as Path from "effect/Path";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
+import * as ServerConfig from "../../config.ts";
+import * as GitManager from "../../git/GitManager.ts";
+import * as GitWorkflowService from "../../git/GitWorkflowService.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as DevtoolsHttp from "../DevtoolsHttp.ts";
 import * as JobRegistry from "../jobs/JobRegistry.ts";
 import { handleNativeFleetRequest } from "./FleetRoutes.ts";
@@ -1320,6 +1330,127 @@ describe("NativeFleetService + DevtoolsHttp integration + in-memory routing pari
           expect(secondNodes["local-linux"]?.members).toBeUndefined();
         }),
       ),
+  );
+
+  it.live("excludes archived projects from NativeFleetWiring worktrees collection", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const tmp = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-fleet-wiring-wt-")),
+          ),
+          (dir) => Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+        );
+        const activeRepo = NodePath.join(tmp, "active-repo");
+        const activeWt = NodePath.join(tmp, "active-wt");
+        const archivedRepo = NodePath.join(tmp, "archived-repo");
+        const archivedWt = NodePath.join(tmp, "archived-wt");
+        NodeFS.mkdirSync(activeRepo, { recursive: true });
+        NodeFS.mkdirSync(archivedRepo, { recursive: true });
+
+        const platformLayer = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+        const gitLayer = GitWorkflowService.layer.pipe(
+          Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer))),
+          Layer.provideMerge(
+            Layer.succeed(GitManager.GitManager, {
+              branchPullRequest: () => Effect.succeed(null),
+            } as unknown as typeof GitManager.GitManager.Service),
+          ),
+          Layer.provideMerge(GitVcsDriver.layer),
+          Layer.provideMerge(VcsProcess.layer),
+          Layer.provideMerge(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-fleet-wiring-wt-" }).pipe(
+              Layer.provide(platformLayer),
+            ),
+          ),
+          Layer.provideMerge(platformLayer),
+        );
+
+        const initRepoWithWorktree = (repoDir: string, wtDir: string, branch: string) =>
+          Effect.gen(function* () {
+            const driver = yield* GitVcsDriver.GitVcsDriver;
+            const run = (args: ReadonlyArray<string>) =>
+              driver.execute({
+                operation: "test.wiringWorktree",
+                cwd: repoDir,
+                args: ["-c", "user.email=t@t", "-c", "user.name=t", ...args],
+              });
+            yield* run(["init", "-b", "main"]);
+            yield* run(["commit", "--allow-empty", "-m", "init"]);
+            yield* run(["worktree", "add", "-b", branch, wtDir]);
+          });
+
+        const makeShell = (
+          id: string,
+          workspaceRoot: string,
+          archivedAt: string | null,
+        ): OrchestrationProjectShell => ({
+          id: ProjectId.make(id),
+          title: id,
+          hasCustomTitle: false,
+          workspaceRoot,
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          defaultThreadEnvMode: null,
+          autoPull: false,
+          faviconPath: null,
+          projectIcon: null,
+          scripts: [],
+          trackedFolders: [],
+          pinnedAt: null,
+          archivedAt: archivedAt === null ? null : IsoDateTime.make(archivedAt),
+          createdAt: IsoDateTime.make("2026-10-01T00:00:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-10-01T00:00:00.000Z"),
+        });
+
+        const projectStoreLayer = Layer.succeed(ProjectStore.ProjectStoreV2, {
+          listShells: () =>
+            Effect.succeed([
+              makeShell("proj-active", activeRepo, null),
+              makeShell("proj-archived", archivedRepo, "2026-11-01T00:00:00.000Z"),
+            ]),
+        } as unknown as typeof ProjectStore.ProjectStoreV2.Service);
+
+        const fullLayer = Layer.mergeAll(
+          gitLayer,
+          projectStoreLayer,
+          Layer.succeed(HostProcess.Hostname, "local-host"),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* initRepoWithWorktree(activeRepo, activeWt, "feat/active");
+          yield* initRepoWithWorktree(archivedRepo, archivedWt, "feat/archived");
+          const fleet = yield* makeNativeFleetFromContext({ enableBackground: false });
+          const panel = yield* Effect.promise(async () => {
+            const controller = new AbortController();
+            const reader = fleet
+              .createEventStream(controller.signal, "/api/events?panels=worktrees")
+              .getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+            try {
+              for (;;) {
+                const { value, done } = await reader.read();
+                if (done) return null;
+                buffer += decoder.decode(value, { stream: true });
+                const match = /event: worktrees\ndata: (.+)\n\n/.exec(buffer);
+                if (match?.[1]) return JSON.parse(match[1]) as unknown;
+              }
+            } finally {
+              controller.abort();
+              await reader.cancel().catch(() => undefined);
+            }
+          });
+          expect(panel).not.toBeNull();
+          const typed = panel as {
+            readonly total: number;
+            readonly repos: ReadonlyArray<{ readonly repo: string }>;
+          };
+          expect(typed.total).toBe(1);
+          expect(typed.repos.map((r) => r.repo)).toEqual(["active-repo"]);
+        }).pipe(Effect.provide(fullLayer));
+      }),
+    ),
   );
 
   it("delivers initial snapshot and coalesced hosts frames under SSE backpressure", async () => {

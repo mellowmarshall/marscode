@@ -46,7 +46,9 @@ const makeWorktreesReader = Effect.fn("NativeFleet.makeWorktreesReader")(functio
         const shells = yield* projectStore.listShells().pipe(Effect.orElseSucceed(() => []));
         const nowMs = yield* Clock.currentTimeMillis;
         return yield* collector.collect({
-          projectRoots: shells.map((shell) => shell.workspaceRoot),
+          projectRoots: shells
+            .filter((shell) => shell.archivedAt == null)
+            .map((shell) => shell.workspaceRoot),
           nowMs,
         });
       }).pipe(Effect.orElseSucceed(() => null)),
