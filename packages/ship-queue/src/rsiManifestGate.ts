@@ -1,0 +1,335 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Invokes host mrp-rsi CLI asynchronously to evaluate rsi.json ratchet against committed git objects.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { sanitizeText } from "@t3tools/guard-protocol/protocol";
+
+export const RSI_MANIFEST_GATE_ID = "rsi-manifest";
+const HEX_COMMIT_RE = /^[0-9a-f]{40,64}$/i;
+const SAFE_REL_PATH_RE = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]+$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const REF_FORBIDDEN_RE = /[\s\u0000-\u001f\u007f]/;
+const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_OUTPUT_BYTES = 256 * 1024;
+const CACHE_TTL_MS = 60_000;
+const CACHE_MAX = 64;
+
+export interface RsiManifestApprovalDecision {
+  readonly requiresApproval: boolean;
+  readonly reasons: ReadonlyArray<string>;
+}
+
+export type RsiManifestEvaluator = (input: {
+  readonly root: string;
+  readonly baseRef: string;
+  readonly tipSha?: string | undefined;
+  readonly manifestPath: string;
+  readonly mrpRsiBin?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+}) => Promise<RsiManifestApprovalDecision>;
+
+export function resolveMrpRsiBin(explicit?: string | undefined): string {
+  if (explicit && explicit.trim()) return explicit.trim();
+  const localBin = NodePath.join(NodeOS.homedir(), ".local", "bin", "mrp-rsi");
+  if (NodeFS.existsSync(localBin)) return localBin;
+  return "mrp-rsi";
+}
+
+function buildCleanEnv(): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_GRAFT_FILE: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+  for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"]) {
+    const val = process.env[key];
+    if (val !== undefined) out[key] = val;
+  }
+  return out;
+}
+
+function parseMrpRsiCheckJson(
+  stdout: string,
+  exitCode: number | null,
+  expectedManifest: string,
+): RsiManifestApprovalDecision {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return {
+      requiresApproval: true,
+      reasons: ["mrp-rsi check returned invalid JSON"],
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      requiresApproval: true,
+      reasons: ["mrp-rsi check returned non-object JSON"],
+    };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const ok = obj.ok;
+  const manifest = obj.manifest;
+  const rawErrors = obj.errors;
+  const rawRatchet = obj.ratchetProblems;
+  if (
+    typeof ok !== "boolean" ||
+    typeof manifest !== "string" ||
+    !Array.isArray(rawErrors) ||
+    !Array.isArray(rawRatchet)
+  ) {
+    return {
+      requiresApproval: true,
+      reasons: ["mrp-rsi check returned unexpected schema"],
+    };
+  }
+  if (manifest !== expectedManifest) {
+    return {
+      requiresApproval: true,
+      reasons: [`mrp-rsi check returned mismatched manifest '${manifest}'`],
+    };
+  }
+  const ratchetProblems = rawRatchet.filter(
+    (x): x is string => typeof x === "string" && x.trim().length > 0,
+  );
+  const errors = rawErrors.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+  if (exitCode === 0 && ok && rawErrors.length === 0 && rawRatchet.length === 0) {
+    return { requiresApproval: false, reasons: [] };
+  }
+  const reasons = [...ratchetProblems, ...errors];
+  return {
+    requiresApproval: true,
+    reasons: reasons.length > 0 ? reasons : ["rsi.json ratchet check failed"],
+  };
+}
+
+/**
+ * Evaluates a committed `rsi.json` at `tipSha` against `merge-base(baseRef, tipSha)` via `mrp-rsi`.
+ * Pure tightening returns `requiresApproval: false`; any loosening, deletion, invalid schema, or
+ * evaluator error fails closed with `requiresApproval: true`.
+ */
+export function evaluateRsiManifestApproval(input: {
+  readonly root: string;
+  readonly baseRef: string;
+  readonly tipSha?: string | undefined;
+  readonly manifestPath: string;
+  readonly mrpRsiBin?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+}): Promise<RsiManifestApprovalDecision> {
+  const root = input.root.trim();
+  if (!root || root.startsWith("-") || CONTROL_CHAR_RE.test(root)) {
+    return Promise.resolve({
+      requiresApproval: true,
+      reasons: ["invalid repository root for rsi.json ratchet"],
+    });
+  }
+  const manifestPath = input.manifestPath.trim();
+  if (!manifestPath || manifestPath.startsWith("-") || !SAFE_REL_PATH_RE.test(manifestPath)) {
+    return Promise.resolve({
+      requiresApproval: true,
+      reasons: [`invalid rsi manifest path '${manifestPath}'`],
+    });
+  }
+  const baseRef = input.baseRef.trim();
+  if (!baseRef || baseRef.startsWith("-") || REF_FORBIDDEN_RE.test(baseRef)) {
+    return Promise.resolve({
+      requiresApproval: true,
+      reasons: ["invalid base ref for rsi.json ratchet"],
+    });
+  }
+  const tipRef = input.tipSha?.trim().toLowerCase() || "HEAD";
+  if (tipRef !== "HEAD" && !HEX_COMMIT_RE.test(tipRef)) {
+    return Promise.resolve({
+      requiresApproval: true,
+      reasons: ["invalid tip commit for rsi.json ratchet"],
+    });
+  }
+  if (input.signal?.aborted) {
+    return Promise.resolve({
+      requiresApproval: true,
+      reasons: ["rsi.json ratchet evaluation aborted"],
+    });
+  }
+  const bin = resolveMrpRsiBin(input.mrpRsiBin);
+  if (CONTROL_CHAR_RE.test(bin)) {
+    return Promise.resolve({
+      requiresApproval: true,
+      reasons: ["invalid mrp-rsi binary path"],
+    });
+  }
+  const args = [
+    "-C",
+    root,
+    "check",
+    "--manifest",
+    manifestPath,
+    "--base",
+    baseRef,
+    "--tip",
+    tipRef,
+    "--ratchet-only",
+    "--json",
+  ];
+  return new Promise((resolve) => {
+    try {
+      NodeChildProcess.execFile(
+        bin,
+        args,
+        {
+          encoding: "utf8",
+          timeout: DEFAULT_TIMEOUT_MS,
+          maxBuffer: MAX_OUTPUT_BYTES,
+          env: buildCleanEnv(),
+          ...(input.signal ? { signal: input.signal } : {}),
+        },
+        (err, stdout) => {
+          const text = typeof stdout === "string" ? stdout.trim() : "";
+          if (!err) {
+            resolve(parseMrpRsiCheckJson(text, 0, manifestPath));
+            return;
+          }
+          const execErr = err as NodeJS.ErrnoException & {
+            readonly killed?: boolean | undefined;
+            readonly code?: number | string | undefined;
+          };
+          if (execErr.killed || input.signal?.aborted) {
+            resolve({ requiresApproval: true, reasons: ["mrp-rsi check timed out"] });
+            return;
+          }
+          if (typeof execErr.code === "number" && text.length > 0) {
+            resolve(parseMrpRsiCheckJson(text, execErr.code, manifestPath));
+            return;
+          }
+          resolve({
+            requiresApproval: true,
+            reasons: [`mrp-rsi check unavailable: ${execErr.code ?? execErr.message}`],
+          });
+        },
+      );
+    } catch (err) {
+      resolve({
+        requiresApproval: true,
+        reasons: [
+          `mrp-rsi check failed to start: ${err instanceof Error ? err.message : String(err)}`,
+        ],
+      });
+    }
+  });
+}
+
+export async function evaluateProtectedRsiManifests(input: {
+  readonly worktree: string;
+  readonly baseRef: string;
+  readonly tipSha: string;
+  readonly repo?: string | undefined;
+  readonly rsiPaths: ReadonlyArray<string>;
+  readonly cache: Map<
+    string,
+    { readonly at: number; readonly decision: RsiManifestApprovalDecision }
+  >;
+  readonly evaluate: RsiManifestEvaluator;
+  readonly timeoutMs: number;
+}): Promise<{
+  readonly excludedPaths: ReadonlyArray<string>;
+  readonly firstReason: string | null;
+}> {
+  const excludedPaths: string[] = [];
+  let firstReason: string | null = null;
+  const deadline = performance.now() + input.timeoutMs;
+  for (const manifestPath of input.rsiPaths) {
+    const cacheKey = `${input.worktree}\u0000${input.baseRef}\u0000${input.tipSha}\u0000${input.repo ?? ""}\u0000${manifestPath}`;
+    const now = performance.now();
+    const hit = input.cache.get(cacheKey);
+    let decision: RsiManifestApprovalDecision;
+    if (hit && now - hit.at < CACHE_TTL_MS) {
+      decision = hit.decision;
+    } else {
+      const remainingMs = Math.floor(deadline - now);
+      if (remainingMs <= 0) {
+        decision = { requiresApproval: true, reasons: ["rsi.json ratchet evaluation timed out"] };
+      } else {
+        try {
+          decision = await input.evaluate({
+            root: input.worktree,
+            baseRef: input.baseRef,
+            tipSha: input.tipSha,
+            manifestPath,
+            signal: AbortSignal.timeout(remainingMs),
+          });
+        } catch {
+          decision = { requiresApproval: true, reasons: ["rsi.json ratchet evaluation failed"] };
+        }
+      }
+      if (decision.requiresApproval) {
+        if (input.cache.size >= CACHE_MAX) input.cache.clear();
+        input.cache.set(cacheKey, { at: now, decision });
+      } else {
+        input.cache.delete(cacheKey);
+      }
+    }
+    if (!decision.requiresApproval) {
+      excludedPaths.push(manifestPath);
+    } else if (firstReason === null && decision.reasons[0]) {
+      firstReason = sanitizeText(`rsi.json ratchet: ${decision.reasons[0]}`, 180) || null;
+    }
+  }
+  return { excludedPaths, firstReason };
+}
+
+export interface PlaybookRatchetDecision {
+  readonly requiresApproval: boolean;
+  readonly reasons: ReadonlyArray<string>;
+}
+
+export async function evaluateProtectedPlaybookDeclaration(input: {
+  readonly worktree: string;
+  readonly baseRef: string;
+  readonly tipSha: string;
+  readonly repo?: string | undefined;
+  readonly cache: Map<string, { readonly at: number; readonly decision: PlaybookRatchetDecision }>;
+  readonly evaluate: (args: {
+    readonly root: string;
+    readonly baseRef: string;
+    readonly tipSha?: string | undefined;
+    readonly ownRepo?: string | undefined;
+    readonly signal?: AbortSignal | undefined;
+  }) => Promise<PlaybookRatchetDecision>;
+  readonly timeoutMs: number;
+}): Promise<{ readonly exclude: boolean; readonly reason: string | null }> {
+  const cacheKey = `${input.worktree}\u0000${input.baseRef}\u0000${input.tipSha}\u0000${input.repo ?? ""}`;
+  const now = performance.now();
+  const hit = input.cache.get(cacheKey);
+  let decision: PlaybookRatchetDecision;
+  if (hit && now - hit.at < CACHE_TTL_MS) {
+    decision = hit.decision;
+  } else {
+    try {
+      decision = await input.evaluate({
+        root: input.worktree,
+        baseRef: input.baseRef,
+        tipSha: input.tipSha,
+        ownRepo: input.repo,
+        signal: AbortSignal.timeout(input.timeoutMs),
+      });
+    } catch {
+      return { exclude: false, reason: null };
+    }
+    if (decision.requiresApproval) {
+      if (input.cache.size >= CACHE_MAX) input.cache.clear();
+      input.cache.set(cacheKey, { at: now, decision });
+    } else {
+      input.cache.delete(cacheKey);
+    }
+  }
+  if (!decision.requiresApproval) return { exclude: true, reason: null };
+  const first = decision.reasons[0];
+  return {
+    exclude: false,
+    reason: first ? sanitizeText(`playbook.json ratchet: ${first}`, 180) || null : null,
+  };
+}

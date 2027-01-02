@@ -11,6 +11,16 @@ export interface ProtectedRule {
   readonly reason: string;
 }
 
+export function isRsiManifestPath(relPath: string): boolean {
+  if (
+    relPath === ".playbook/evidence/rsi.json" ||
+    relPath.endsWith("/.playbook/evidence/rsi.json")
+  ) {
+    return false;
+  }
+  return relPath === "rsi.json" || relPath.endsWith("/rsi.json");
+}
+
 export const PROTECTED_RULES: ReadonlyArray<ProtectedRule> = [
   {
     test: (p) => p === "host-guards/exceptions.json" || p.endsWith("/exceptions.json"),
@@ -65,6 +75,11 @@ export const PROTECTED_RULES: ReadonlyArray<ProtectedRule> = [
     gateId: "ci-workflow",
     reason: "CI workflow modified",
   },
+  {
+    test: isRsiManifestPath,
+    gateId: "rsi-manifest",
+    reason: "rsi.json modified",
+  },
 ];
 
 export const UNTRACKED_PROTECTED_FIXED_PATHS: ReadonlyArray<string> = [
@@ -78,6 +93,7 @@ export const UNTRACKED_PROTECTED_FIXED_PATHS: ReadonlyArray<string> = [
   "packages/playbook/PLAYBOOK.md",
   "PLAYBOOK.md",
   "playbook.json",
+  "rsi.json",
   ".gitleaks.toml",
   ".gitleaksignore",
   "osv-scanner.toml",
@@ -90,6 +106,7 @@ export const UNTRACKED_PROTECTED_NESTED_GLOBS: ReadonlyArray<string> = [
   ":(glob)**/.gitleaks.toml",
   ":(glob)**/osv-scanner.toml",
   ":(glob)**/.osv-scanner.toml",
+  ":(glob)**/rsi.json",
 ];
 
 export function classifyProtectedPath(relPath: string): ProtectedRule | null {
