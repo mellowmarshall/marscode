@@ -1,6 +1,7 @@
 import type {
   HostStateDomainOutcome,
   HostStatePortablePluginsSettings,
+  HostStateProviderSettingKey,
   HostStateSnapshot,
 } from "@t3tools/contracts/hostState";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
@@ -31,7 +32,11 @@ import {
   mergePortableProviderMetadata,
   sanitizeIncomingProviderEntry,
 } from "./HostStateProviders.ts";
-import { digestSectionValue, type HostStateStore } from "./HostStateStore.ts";
+import {
+  digestSectionValue,
+  HOST_STATE_PROVIDER_SETTING_KEYS,
+  type HostStateStore,
+} from "./HostStateStore.ts";
 
 const DRIVER_CHECK_CONCURRENCY = 4;
 const MAX_SECTION_TIMESTAMP_MS = Date.UTC(2100, 0, 1);
@@ -192,6 +197,85 @@ export const applyIncomingHostState = Effect.fn("HostStateApply.applyIncomingHos
     }
   }).pipe(Effect.ensuring(Effect.sync(() => store.endPeerApply("providers"))));
 
+  // 1b. Portable provider settings (per-key newest-write with per-key managed policy locks)
+  const appliedProviderSettings: Array<HostStateProviderSettingKey> = [];
+  const skippedProviderSettings: Array<HostStateProviderSettingKey> = [];
+  const incomingProviderSettings = snapshot.providers.settings;
+  const incomingProviderSettingsTimestamps = snapshot.providers.settingsTimestamps;
+  const hasIncomingProviderSettings =
+    incomingProviderSettings !== undefined && incomingProviderSettingsTimestamps !== undefined;
+
+  if (hasIncomingProviderSettings) {
+    const currentForProviderSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (currentForProviderSettings === undefined) {
+      skippedProviderSettings.push(...HOST_STATE_PROVIDER_SETTING_KEYS);
+    } else {
+      const freshProviderSettingsTimestamps = observeLocalSettingsSections({
+        settings: currentForProviderSettings,
+        store,
+        homeDir,
+        stateDir,
+        nowMs,
+      }).providerSettingsTimestamps;
+
+      yield* Effect.gen(function* () {
+        store.beginPeerApply("providerSettings");
+
+        const patch: {
+          antigravityAccountPoolingEnabled?: boolean;
+          autoUpdateProviders?: boolean;
+        } = {};
+        const patchedKeys: Array<HostStateProviderSettingKey> = [];
+        const convergedEntries: Array<{
+          readonly key: HostStateProviderSettingKey;
+          readonly digest: string;
+          readonly incomingTimestampMs: number;
+        }> = [];
+
+        for (const key of HOST_STATE_PROVIDER_SETTING_KEYS) {
+          const incomingTs = clampSectionTimestampMs(incomingProviderSettingsTimestamps[key]);
+          const localTs = freshProviderSettingsTimestamps[key];
+          const locked = isManagedSettingPath(serverSettings.managedPolicy, key);
+          if (locked || incomingTs <= localTs) {
+            skippedProviderSettings.push(key);
+            continue;
+          }
+          convergedEntries.push({
+            key,
+            digest: digestSectionValue(incomingProviderSettings[key]),
+            incomingTimestampMs: Math.max(localTs, incomingTs),
+          });
+          if (currentForProviderSettings[key] !== incomingProviderSettings[key]) {
+            patch[key] = incomingProviderSettings[key];
+            patchedKeys.push(key);
+          } else {
+            skippedProviderSettings.push(key);
+          }
+        }
+
+        let writeFailed = false;
+        if (patchedKeys.length > 0) {
+          const updated = yield* serverSettings.updateSettings(patch).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+          if (updated) {
+            appliedProviderSettings.push(...patchedKeys);
+          } else {
+            writeFailed = true;
+            skippedProviderSettings.push(...patchedKeys);
+          }
+        }
+
+        if (!writeFailed && convergedEntries.length > 0) {
+          store.recordAppliedProviderSettings(convergedEntries);
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => store.endPeerApply("providerSettings"))));
+    }
+  }
+
   // 2. MCP servers
   const mcpResult = yield* applyIncomingMcpServers({
     entries: snapshot.mcpServers.entries,
@@ -346,6 +430,7 @@ export const applyIncomingHostState = Effect.fn("HostStateApply.applyIncomingHos
   return {
     applied: {
       providers: appliedProviders,
+      ...(hasIncomingProviderSettings ? { providerSettings: appliedProviderSettings } : {}),
       mcpServers: mcpResult.applied,
       agentConfig: agentResult.applied,
       plugins: appliedPlugins,
@@ -353,6 +438,7 @@ export const applyIncomingHostState = Effect.fn("HostStateApply.applyIncomingHos
     },
     skipped: {
       providers: skippedProviders,
+      ...(hasIncomingProviderSettings ? { providerSettings: skippedProviderSettings } : {}),
       mcpServers: mcpResult.skipped,
       agentConfig: agentResult.skipped,
       plugins: skippedPlugins,

@@ -147,8 +147,27 @@ export const HostStateBlocker = Schema.Struct({
 });
 export type HostStateBlocker = typeof HostStateBlocker.Type;
 
+export const HostStateProviderSettingKey = Schema.Literals([
+  "antigravityAccountPoolingEnabled",
+  "autoUpdateProviders",
+]);
+export type HostStateProviderSettingKey = typeof HostStateProviderSettingKey.Type;
+
+export const HostStatePortableProviderSettings = Schema.Struct({
+  antigravityAccountPoolingEnabled: Schema.Boolean,
+  autoUpdateProviders: Schema.Boolean,
+});
+export type HostStatePortableProviderSettings = typeof HostStatePortableProviderSettings.Type;
+
+export const HostStateProviderSettingsTimestamps = Schema.Struct({
+  antigravityAccountPoolingEnabled: NonNegativeFiniteNumber,
+  autoUpdateProviders: NonNegativeFiniteNumber,
+});
+export type HostStateProviderSettingsTimestamps = typeof HostStateProviderSettingsTimestamps.Type;
+
 export const HostStateSectionTimestamps = Schema.Struct({
   providers: NonNegativeFiniteNumber,
+  providerSettings: Schema.optionalKey(NonNegativeFiniteNumber),
   mcpServers: NonNegativeFiniteNumber,
   plugins: NonNegativeFiniteNumber,
   hostConfig: NonNegativeFiniteNumber,
@@ -165,6 +184,8 @@ export const HostStateSnapshot = Schema.Struct({
   providers: Schema.Struct({
     updatedAtMs: NonNegativeFiniteNumber,
     entries: Schema.Array(HostStateProviderEntry).check(Schema.isMaxLength(64)),
+    settings: Schema.optionalKey(HostStatePortableProviderSettings),
+    settingsTimestamps: Schema.optionalKey(HostStateProviderSettingsTimestamps),
   }),
   mcpServers: Schema.Struct({
     updatedAtMs: NonNegativeFiniteNumber,
@@ -205,6 +226,7 @@ export type HostStatePeerSummary = typeof HostStatePeerSummary.Type;
 
 export const HostStateDomainOutcome = Schema.Struct({
   providers: Schema.Array(ProviderInstanceId),
+  providerSettings: Schema.optionalKey(Schema.Array(HostStateProviderSettingKey)),
   mcpServers: Schema.Array(McpServerName),
   agentConfig: Schema.Array(TrimmedNonEmptyString),
   plugins: Schema.Array(PluginId),

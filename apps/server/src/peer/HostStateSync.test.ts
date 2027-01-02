@@ -13,6 +13,10 @@ import {
 import { McpServerName } from "@t3tools/contracts/agentTools";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import {
+  PeerLinkHostStateSyncRequest,
+  PeerLinkHostStateSyncResponse,
+} from "@t3tools/contracts/hostState";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -29,6 +33,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
@@ -65,6 +70,8 @@ const NoTools = Toolkit.make();
 
 const DEC_19_MS = Date.UTC(2026, 11, 19, 12, 0, 0);
 const DEC_20_MS = Date.UTC(2026, 11, 20, 12, 0, 0);
+const decodeHostStateSyncRequest = Schema.decodeEffect(PeerLinkHostStateSyncRequest);
+const decodeHostStateSyncResponse = Schema.decodeEffect(PeerLinkHostStateSyncResponse);
 
 const fakePeerCaller = (access: McpClientSession["access"] = "full-access"): McpClientSession => ({
   sessionId: AuthSessionId.make("session-host-state-1"),
@@ -316,6 +323,8 @@ it.effect(
         });
 
         const hubSettingsLayer = ServerSettings.layerTest({
+          antigravityAccountPoolingEnabled: true,
+          autoUpdateProviders: true,
           providerInstances: {
             [ProviderInstanceId.make("acpRegistry_glm_agent")]: {
               driver: ProviderDriverKind.make("acpRegistry"),
@@ -366,6 +375,8 @@ it.effect(
 
         // Verify ALL 5 domains converged on spoke in ONE request!
         const spokeSettings = yield* peer.settings.getSettings;
+        expect(spokeSettings.antigravityAccountPoolingEnabled).toBe(true);
+        expect(spokeSettings.autoUpdateProviders).toBe(true);
         expect(
           spokeSettings.providerInstances[ProviderInstanceId.make("acpRegistry_glm_agent")],
         ).toMatchObject({
@@ -407,6 +418,12 @@ it.effect(
         expect(fleetReport.peers[0]?.status).toBe("ok");
         expect(fleetReport.peers[0]?.summary?.environmentId).toBe(spoke.environmentId);
         expect(fleetReport.peers[0]?.summary?.providerCount).toBeGreaterThanOrEqual(1);
+
+        // Toggling antigravityAccountPoolingEnabled off on Hub propagates over real HTTP!
+        const hubSettings = Context.get(base, ServerSettings.ServerSettingsService);
+        yield* hubSettings.updateSettings({ antigravityAccountPoolingEnabled: false });
+        yield* hostStateSync.syncNow;
+        expect((yield* peer.settings.getSettings).antigravityAccountPoolingEnabled).toBe(false);
 
         // Reject browser Origin header on /api/peer-link/host-state-sync
         const httpClient = yield* FetchHttpClient.layer.pipe(
@@ -1315,6 +1332,504 @@ it.effect(
           nowMs: DEC_20_MS,
         });
         expect(clampedSnap.plugins.settings.mrp.pollIntervalMs).toBe(30_000);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "syncs portable provider settings safely across legacy upgrades, toggles, co-located peers, policy locks, write failures, and legacy snapshots",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-host-state-provider-settings-",
+        });
+        const hubHome = path.join(root, "hub-home");
+        const spokeHome = path.join(root, "spoke-home");
+        const hubStateDir = path.join(hubHome, ".t3", "userdata");
+        const spokeStateDir = path.join(spokeHome, ".t3", "userdata");
+        yield* fs.makeDirectory(hubStateDir, { recursive: true });
+        yield* fs.makeDirectory(spokeStateDir, { recursive: true });
+
+        const { HostStateStore, HostStateStoreService } = yield* Effect.promise(
+          () => import("./HostStateStore.ts"),
+        );
+        const { applyIncomingHostState } = yield* Effect.promise(
+          () => import("./HostStateApply.ts"),
+        );
+        const { captureHostState } = yield* Effect.promise(() => import("./HostStateCapture.ts"));
+
+        // 1. Legacy upgrade safety: both machines already have legacy host-state-sync.json (no providerSettings).
+        // Spoke has a NEWER settings.json mtime AND autoUpdateProviders=true, but antigravityAccountPoolingEnabled=false (default).
+        const legacyMeta = JSON.stringify({
+          schema: 1,
+          timestamps: {
+            providers: DEC_19_MS,
+            mcpServers: 0,
+            plugins: 0,
+            hostConfig: 0,
+          },
+          digests: {
+            providers: "legacy-providers-digest",
+            mcpServers: "",
+            plugins: "",
+          },
+          initialized: {
+            providers: true,
+            mcpServers: true,
+            plugins: true,
+          },
+        });
+        yield* fs.writeFileString(path.join(hubStateDir, "host-state-sync.json"), legacyMeta);
+        yield* fs.writeFileString(path.join(spokeStateDir, "host-state-sync.json"), legacyMeta);
+        yield* fs.writeFileString(path.join(hubStateDir, "settings.json"), "{}\n");
+        yield* fs.writeFileString(path.join(spokeStateDir, "settings.json"), "{}\n");
+        yield* fs.utimes(
+          path.join(hubStateDir, "settings.json"),
+          Math.floor(DEC_19_MS / 1000),
+          Math.floor(DEC_19_MS / 1000),
+        );
+        yield* fs.utimes(
+          path.join(spokeStateDir, "settings.json"),
+          Math.floor(DEC_20_MS / 1000),
+          Math.floor(DEC_20_MS / 1000),
+        );
+
+        const hubSettingsCtx = yield* Layer.build(
+          ServerSettings.layerTest({
+            antigravityAccountPoolingEnabled: true,
+            autoUpdateProviders: true,
+          }),
+        );
+        const spokeSettingsCtx = yield* Layer.build(
+          ServerSettings.layerTest({
+            antigravityAccountPoolingEnabled: false,
+            autoUpdateProviders: true,
+          }),
+        );
+        const hubSettings = Context.get(hubSettingsCtx, ServerSettings.ServerSettingsService);
+        const spokeSettings = Context.get(spokeSettingsCtx, ServerSettings.ServerSettingsService);
+        const hubStore = new HostStateStore(hubStateDir);
+        const spokeStore = new HostStateStore(spokeStateDir);
+
+        const hubSnap = yield* captureHostState({
+          descriptor: hub,
+          settings: yield* hubSettings.getSettings,
+          store: hubStore,
+          homeDir: hubHome,
+          stateDir: hubStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(hubHome, "host-config.json"),
+          nowMs: DEC_20_MS + 10_000,
+        });
+        const spokeSnap = yield* captureHostState({
+          descriptor: spoke,
+          settings: yield* spokeSettings.getSettings,
+          store: spokeStore,
+          homeDir: spokeHome,
+          stateDir: spokeStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(spokeHome, "host-config.json"),
+          nowMs: DEC_20_MS + 20_000,
+        });
+
+        expect(hubSnap.providers.settings).toEqual({
+          antigravityAccountPoolingEnabled: true,
+          autoUpdateProviders: true,
+        });
+        expect(hubSnap.providers.settingsTimestamps).toEqual({
+          antigravityAccountPoolingEnabled: DEC_19_MS,
+          autoUpdateProviders: DEC_19_MS,
+        });
+        expect(spokeSnap.providers.settingsTimestamps).toEqual({
+          antigravityAccountPoolingEnabled: 0,
+          autoUpdateProviders: DEC_20_MS,
+        });
+
+        // Spoke pushing to Hub MUST NOT clobber Hub's antigravityAccountPoolingEnabled=true!
+        const spokeToHub = yield* applyIncomingHostState({
+          snapshot: spokeSnap,
+          serverSettings: hubSettings,
+          store: hubStore,
+          homeDir: hubHome,
+          stateDir: hubStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(hubHome, "host-config.json"),
+          env: {},
+          nowMs: DEC_20_MS + 25_000,
+        });
+        expect(spokeToHub.applied.providerSettings).toEqual([]);
+        expect((yield* hubSettings.getSettings).antigravityAccountPoolingEnabled).toBe(true);
+
+        // Hub pushing to Spoke MUST enable antigravityAccountPoolingEnabled=true on Spoke!
+        const hubToSpoke = yield* applyIncomingHostState({
+          snapshot: hubSnap,
+          serverSettings: spokeSettings,
+          store: spokeStore,
+          homeDir: spokeHome,
+          stateDir: spokeStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(spokeHome, "host-config.json"),
+          env: {},
+          nowMs: DEC_20_MS + 30_000,
+        });
+        expect(hubToSpoke.applied.providerSettings).toEqual(["antigravityAccountPoolingEnabled"]);
+        expect((yield* spokeSettings.getSettings).antigravityAccountPoolingEnabled).toBe(true);
+        expect(spokeStore.getProviderSettingsTimestamps().antigravityAccountPoolingEnabled).toBe(
+          DEC_19_MS,
+        );
+
+        // 2. Toggling antigravityAccountPoolingEnabled back to false propagates cleanly and converges.
+        yield* hubSettings.updateSettings({ antigravityAccountPoolingEnabled: false });
+        const hubOffMs = DEC_20_MS + 60_000;
+        const hubOffSnap = yield* captureHostState({
+          descriptor: hub,
+          settings: yield* hubSettings.getSettings,
+          store: hubStore,
+          homeDir: hubHome,
+          stateDir: hubStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(hubHome, "host-config.json"),
+          nowMs: hubOffMs,
+        });
+        expect(hubOffSnap.providers.settings?.antigravityAccountPoolingEnabled).toBe(false);
+        expect(hubOffSnap.providers.settingsTimestamps?.antigravityAccountPoolingEnabled).toBe(
+          hubOffMs,
+        );
+
+        const toggleOffRes = yield* applyIncomingHostState({
+          snapshot: hubOffSnap,
+          serverSettings: spokeSettings,
+          store: spokeStore,
+          homeDir: spokeHome,
+          stateDir: spokeStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(spokeHome, "host-config.json"),
+          env: {},
+          nowMs: hubOffMs + 1000,
+        });
+        expect(toggleOffRes.applied.providerSettings).toEqual(["antigravityAccountPoolingEnabled"]);
+        expect((yield* spokeSettings.getSettings).antigravityAccountPoolingEnabled).toBe(false);
+        expect(spokeStore.getProviderSettingsTimestamps().antigravityAccountPoolingEnabled).toBe(
+          hubOffMs,
+        );
+
+        // Second apply of identical snapshot is a no-op (no ping-pong).
+        const replayRes = yield* applyIncomingHostState({
+          snapshot: hubOffSnap,
+          serverSettings: spokeSettings,
+          store: spokeStore,
+          homeDir: spokeHome,
+          stateDir: spokeStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(spokeHome, "host-config.json"),
+          env: {},
+          nowMs: hubOffMs + 2000,
+        });
+        expect(replayRes.applied.providerSettings).toEqual([]);
+
+        // 3. Co-located HostStateSync + HostStateSyncReceiver preserves exact incoming peer timestamp (never nowMs).
+        yield* TestClock.setTime(DEC_19_MS - 60_000);
+        const coStore = new HostStateStore(path.join(root, "co-provider-settings-state"));
+        const coBase = yield* Layer.build(
+          layerLinkingEnvironment(spoke, undefined, undefined, ServerSettings.layerTest()),
+        );
+        const coEnv = Layer.mergeAll(
+          HostStateSync.makeLayer({
+            hostConfigPath: path.join(root, "co-host-config.json"),
+            prefix: path.join(spokeHome, ".local"),
+          }),
+          HostStateSyncReceiver.makeReceiverLayer({
+            hostConfigPath: path.join(root, "co-host-config.json"),
+            prefix: path.join(spokeHome, ".local"),
+            reconcileSourcePlugins: false,
+          }),
+        ).pipe(
+          Layer.provide(Layer.succeed(HostStateStoreService, coStore)),
+          Layer.provide(Layer.succeedContext(coBase)),
+          Layer.provide(FetchHttpClient.layer),
+          Layer.provide(Layer.succeed(HostProcess.HomeDirectory, spokeHome)),
+          Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
+          Layer.provide(Layer.succeed(HostProcess.Architecture, "x64")),
+          Layer.provide(Layer.succeed(HostProcess.Environment, {})),
+        );
+        const coBuilt = yield* Layer.build(coEnv);
+        const coReceiver = Context.get(coBuilt, HostStateSyncReceiver.HostStateSyncReceiver);
+        const coSettings = Context.get(coBase, ServerSettings.ServerSettingsService);
+
+        yield* TestClock.setTime(DEC_20_MS);
+        const coApply = yield* coReceiver.apply(fakePeerCaller("full-access"), {
+          snapshot: {
+            ...hubSnap,
+            providers: {
+              updatedAtMs: 0,
+              entries: [],
+              settings: {
+                antigravityAccountPoolingEnabled: true,
+                autoUpdateProviders: true,
+              },
+              settingsTimestamps: {
+                antigravityAccountPoolingEnabled: DEC_19_MS,
+                autoUpdateProviders: DEC_19_MS,
+              },
+            },
+          },
+        });
+        yield* TestClock.adjust("3 seconds");
+        expect(coApply.applied.providerSettings).toEqual([
+          "antigravityAccountPoolingEnabled",
+          "autoUpdateProviders",
+        ]);
+        expect(coApply.summary.sectionTimestamps.providerSettings).toBe(DEC_19_MS);
+        expect(coStore.getProviderSettingsTimestamps()).toEqual({
+          antigravityAccountPoolingEnabled: DEC_19_MS,
+          autoUpdateProviders: DEC_19_MS,
+        });
+        expect((yield* coSettings.getSettings).antigravityAccountPoolingEnabled).toBe(true);
+        expect((yield* coSettings.getSettings).autoUpdateProviders).toBe(true);
+
+        // Local toggle of ONLY antigravityAccountPoolingEnabled advances ONLY its timestamp.
+        yield* coSettings.updateSettings({ antigravityAccountPoolingEnabled: false });
+        yield* TestClock.adjust("100 millis");
+        expect(
+          coStore.getProviderSettingsTimestamps().antigravityAccountPoolingEnabled,
+        ).toBeGreaterThanOrEqual(DEC_20_MS);
+        expect(coStore.getProviderSettingsTimestamps().autoUpdateProviders).toBe(DEC_19_MS);
+
+        // 4. Per-key managed policy lock: locked key is skipped and its timestamp does NOT advance.
+        const lockedCtx = yield* Layer.build(
+          ServerSettings.layerTest(
+            {},
+            {
+              organization: "Test Org",
+              lockedSettings: ["antigravityAccountPoolingEnabled"],
+            },
+          ),
+        );
+        const lockedSettings = Context.get(lockedCtx, ServerSettings.ServerSettingsService);
+        const lockedStore = new HostStateStore(path.join(root, "locked-provider-settings-state"));
+        const lockedRes = yield* applyIncomingHostState({
+          snapshot: {
+            ...hubSnap,
+            providers: {
+              updatedAtMs: 0,
+              entries: [],
+              settings: {
+                antigravityAccountPoolingEnabled: true,
+                autoUpdateProviders: true,
+              },
+              settingsTimestamps: {
+                antigravityAccountPoolingEnabled: DEC_20_MS,
+                autoUpdateProviders: DEC_20_MS,
+              },
+            },
+          },
+          serverSettings: lockedSettings,
+          store: lockedStore,
+          homeDir: spokeHome,
+          stateDir: path.join(root, "locked-provider-settings-state"),
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(root, "locked-host-config.json"),
+          env: {},
+          nowMs: DEC_20_MS + 1000,
+        });
+        expect(lockedRes.applied.providerSettings).toEqual(["autoUpdateProviders"]);
+        expect(lockedRes.skipped.providerSettings).toEqual(["antigravityAccountPoolingEnabled"]);
+        expect((yield* lockedSettings.getSettings).antigravityAccountPoolingEnabled).toBe(false);
+        expect((yield* lockedSettings.getSettings).autoUpdateProviders).toBe(true);
+        expect(lockedStore.getProviderSettingsTimestamps()).toEqual({
+          antigravityAccountPoolingEnabled: 0,
+          autoUpdateProviders: DEC_20_MS,
+        });
+
+        // 5. Failed settings write must NOT advance providerSettings timestamps.
+        const failStore = new HostStateStore(path.join(root, "fail-provider-settings-state"));
+        const failingSettings: typeof ServerSettings.ServerSettingsService.Service = {
+          ...lockedSettings,
+          managedPolicy: undefined,
+          updateSettings: () => Effect.fail(new Error("simulated disk full") as unknown as never),
+        };
+        const failRes = yield* applyIncomingHostState({
+          snapshot: {
+            ...hubSnap,
+            providers: {
+              updatedAtMs: 0,
+              entries: [],
+              settings: {
+                antigravityAccountPoolingEnabled: true,
+                autoUpdateProviders: false,
+              },
+              settingsTimestamps: {
+                antigravityAccountPoolingEnabled: DEC_20_MS,
+                autoUpdateProviders: DEC_20_MS,
+              },
+            },
+          },
+          serverSettings: failingSettings,
+          store: failStore,
+          homeDir: spokeHome,
+          stateDir: path.join(root, "fail-provider-settings-state"),
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(root, "fail-ps-host-config.json"),
+          env: {},
+          nowMs: DEC_20_MS + 1000,
+        });
+        expect(failRes.applied.providerSettings).toEqual([]);
+        expect(failStore.getProviderSettingsTimestamps().antigravityAccountPoolingEnabled).toBe(0);
+
+        // 6. Rolling-upgrade compatibility: legacy snapshot omitting providers.settings decodes cleanly
+        // and leaves receiver's local provider settings & timestamps untouched; legacy response omitting
+        // providerSettings also decodes cleanly on a newer sender.
+        const legacyPayload = {
+          snapshot: {
+            ...hubSnap,
+            providers: {
+              updatedAtMs: DEC_20_MS,
+              entries: [],
+            },
+          },
+        };
+        const decodedLegacy = yield* decodeHostStateSyncRequest(legacyPayload);
+        const compatCtx = yield* Layer.build(
+          ServerSettings.layerTest({ antigravityAccountPoolingEnabled: true }),
+        );
+        const compatSettings = Context.get(compatCtx, ServerSettings.ServerSettingsService);
+        const compatStateDir = path.join(root, "compat-provider-settings-state");
+        yield* fs.makeDirectory(compatStateDir, { recursive: true });
+        yield* fs.writeFileString(path.join(compatStateDir, "settings.json"), "{}\n");
+        yield* fs.utimes(
+          path.join(compatStateDir, "settings.json"),
+          Math.floor(DEC_19_MS / 1000),
+          Math.floor(DEC_19_MS / 1000),
+        );
+        const compatStore = new HostStateStore(compatStateDir);
+        const compatRes = yield* applyIncomingHostState({
+          snapshot: decodedLegacy.snapshot,
+          serverSettings: compatSettings,
+          store: compatStore,
+          homeDir: spokeHome,
+          stateDir: compatStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(root, "compat-host-config.json"),
+          env: {},
+          nowMs: DEC_20_MS + 5000,
+        });
+        expect(compatRes.applied.providerSettings).toBeUndefined();
+        expect(compatRes.skipped.providerSettings).toBeUndefined();
+        expect((yield* compatSettings.getSettings).antigravityAccountPoolingEnabled).toBe(true);
+        expect(compatStore.getProviderSettingsTimestamps().antigravityAccountPoolingEnabled).toBe(
+          DEC_19_MS,
+        );
+
+        const decodedLegacyResponse = yield* decodeHostStateSyncResponse({
+          applied: {
+            providers: [],
+            mcpServers: [],
+            agentConfig: [],
+            plugins: [],
+            hostConfig: false,
+          },
+          skipped: {
+            providers: [],
+            mcpServers: [],
+            agentConfig: [],
+            plugins: [],
+            hostConfig: true,
+          },
+          summary: {
+            schemaVersion: 1,
+            capturedAtMs: DEC_20_MS,
+            environmentId: spoke.environmentId,
+            label: spoke.label,
+            platform: spoke.platform,
+            serverVersion: spoke.serverVersion,
+            sectionTimestamps: {
+              providers: DEC_19_MS,
+              mcpServers: 0,
+              plugins: 0,
+              hostConfig: 0,
+            },
+            providerCount: 0,
+            mcpServerCount: 0,
+            agentConfigFileCount: 0,
+            plugins: [],
+            blockers: [],
+          },
+        });
+        expect(decodedLegacyResponse.applied.providerSettings).toBeUndefined();
+        expect(decodedLegacyResponse.summary.sectionTimestamps.providerSettings).toBeUndefined();
+
+        // 7. Concurrent local edit made while Step 1 runs is re-observed before Step 1b and is NOT
+        // clobbered by an older incoming peer timestamp.
+        const raceStateDir = path.join(root, "race-provider-settings-state");
+        yield* fs.makeDirectory(raceStateDir, { recursive: true });
+        yield* fs.writeFileString(path.join(raceStateDir, "settings.json"), "{}\n");
+        const dec18Ms = DEC_19_MS - 86_400_000;
+        yield* fs.utimes(
+          path.join(raceStateDir, "settings.json"),
+          Math.floor(dec18Ms / 1000),
+          Math.floor(dec18Ms / 1000),
+        );
+        const raceCtx = yield* Layer.build(
+          ServerSettings.layerTest({ antigravityAccountPoolingEnabled: true }),
+        );
+        const raceBaseSettings = Context.get(raceCtx, ServerSettings.ServerSettingsService);
+        const raceStore = new HostStateStore(raceStateDir);
+        let getSettingsCalls = 0;
+        const racingSettings: typeof ServerSettings.ServerSettingsService.Service = {
+          ...raceBaseSettings,
+          getSettings: Effect.gen(function* () {
+            getSettingsCalls += 1;
+            // On Step 1b's read (after Step 1), simulate a concurrent local user toggle to false at DEC_20_MS.
+            if (getSettingsCalls === 3) {
+              yield* raceBaseSettings.updateSettings({ antigravityAccountPoolingEnabled: false });
+            }
+            return yield* raceBaseSettings.getSettings;
+          }),
+        };
+        const raceRes = yield* applyIncomingHostState({
+          snapshot: {
+            ...hubSnap,
+            providers: {
+              updatedAtMs: 0,
+              entries: [],
+              settings: {
+                antigravityAccountPoolingEnabled: true,
+                autoUpdateProviders: false,
+              },
+              settingsTimestamps: {
+                antigravityAccountPoolingEnabled: DEC_19_MS,
+                autoUpdateProviders: 0,
+              },
+            },
+          },
+          serverSettings: racingSettings,
+          store: raceStore,
+          homeDir: spokeHome,
+          stateDir: raceStateDir,
+          platform: "linux",
+          arch: "x64",
+          hostConfigPath: path.join(root, "race-host-config.json"),
+          env: {},
+          nowMs: DEC_20_MS,
+        });
+        expect(raceRes.applied.providerSettings).toEqual([]);
+        expect((yield* raceBaseSettings.getSettings).antigravityAccountPoolingEnabled).toBe(false);
+        expect(raceStore.getProviderSettingsTimestamps().antigravityAccountPoolingEnabled).toBe(
+          DEC_20_MS,
+        );
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
