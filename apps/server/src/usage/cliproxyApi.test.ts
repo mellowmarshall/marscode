@@ -49,6 +49,14 @@ type RequestBody = typeof RequestBody.Type;
 const decodeRequest = Schema.decodeUnknownSync(Schema.fromJsonString(RequestBody));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
+// CLIProxyAPI 8.2.0 serves the same handlers only under these routes.
+const V8_TO_V0_ROUTES: Record<string, string> = {
+  "/v8/management/credentials": "/v0/management/auth-files",
+  "/v8/management/credentials/models": "/v0/management/auth-files/models",
+  "/v8/management/requests/api-call": "/v0/management/api-call",
+  "/v8/management/routing/cooldown/reset": "/v0/management/reset-quota",
+};
+
 function fixture(
   options: {
     accounts?: Array<{
@@ -63,51 +71,42 @@ function fixture(
     upstream?: (request: RequestBody) => { status: number; body: unknown; delayMs?: number };
     cooldownStatus?: number;
     models?: (name: string) => Response;
-    version?: "v8" | "v0";
+    v8Only?: boolean;
   } = {},
 ) {
-  const version = options.version ?? "v8";
-  const routes =
-    version === "v8"
-      ? {
-          credentials: "/v8/management/credentials",
-          models: "/v8/management/credentials/models",
-          apiCall: "/v8/management/requests/api-call",
-          resetCooldown: "/v8/management/routing/cooldown/reset",
-        }
-      : {
-          credentials: "/v0/management/auth-files",
-          models: "/v0/management/auth-files/models",
-          apiCall: "/v0/management/api-call",
-          resetCooldown: "/v0/management/reset-quota",
-        };
   const requests: Array<{ path: string; body?: RequestBody }> = [];
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
       expect(request.headers.authorization).toBe("Bearer management-secret");
-      const path = new URL(request.url).pathname;
+      const requested = new URL(request.url).pathname;
       const body =
         request.body._tag === "Uint8Array"
           ? decodeRequest(new TextDecoder().decode(request.body.body))
           : undefined;
-      requests.push({ path, ...(body ? { body } : {}) });
-      if (path.endsWith(routes.models))
+      requests.push({ path: requested, ...(body ? { body } : {}) });
+      const path = options.v8Only ? V8_TO_V0_ROUTES[requested] : requested;
+      if (path === undefined)
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response("404 page not found", { status: 404 }),
+        );
+      if (path.endsWith("/auth-files/models"))
         return HttpClientResponse.fromWeb(
           request,
           options.models?.(new URL(request.url).searchParams.get("name")!) ??
             Response.json({}, { status: 404 }),
         );
-      if (path.endsWith(routes.credentials))
+      if (path.endsWith("/auth-files"))
         return HttpClientResponse.fromWeb(
           request,
           Response.json({ files: options.accounts ?? accounts }),
         );
-      if (path.endsWith(routes.resetCooldown))
+      if (path.endsWith("/reset-quota"))
         return HttpClientResponse.fromWeb(
           request,
           Response.json({}, { status: options.cooldownStatus ?? 200 }),
         );
-      if (!path.endsWith(routes.apiCall))
+      if (!path.endsWith("/api-call"))
         return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
       expect(body?.header?.Authorization).toBe("Bearer $TOKEN$");
       const upstream = options.upstream?.(body!) ?? {
@@ -237,7 +236,7 @@ describe("CLIProxyAPI built-in management API", () => {
       yield* api.readAccounts({ ...config, url });
       expect(test.requests.length).toBeGreaterThan(0);
       expect(
-        test.requests.every((request) => request.path.startsWith("/cliproxy/v8/management/")),
+        test.requests.every((request) => request.path.startsWith("/cliproxy/v0/management/")),
       ).toBe(true);
     }),
   );
@@ -390,42 +389,34 @@ describe("CLIProxyAPI built-in management API", () => {
       );
       expect(
         test.requests
-          .filter((request) => request.path.endsWith("/routing/cooldown/reset"))
+          .filter((request) => request.path.endsWith("/reset-quota"))
           .map((request) => request.body?.auth_index),
       ).toEqual(["b", "b"]);
     }),
   );
 
-  it.effect("falls back to v0 management endpoints when v8 returns 404", () =>
+  it.effect("reads and redeems over the v8 routes of a hub that retired v0", () =>
     Effect.gen(function* () {
+      yield* TestClock.setTime(1788710400000);
       const test = fixture({
-        version: "v0",
-        models: (name) =>
-          name === "first.json"
-            ? Response.json({ models: [{ id: "gpt-5.6-sol" }] })
-            : Response.json({}, { status: 404 }),
+        v8Only: true,
+        models: () => Response.json({ models: [{ id: "gpt-6.3-astra" }] }),
       });
       const api = yield* test.api;
       const { accounts: result } = yield* api.readAccounts(config);
-      expect(result.map((account) => account.models)).toEqual([["gpt-5.6-sol"], undefined]);
-      expect(test.requests[0]?.path).toBe("/v8/management/credentials");
-      expect(test.requests[1]?.path).toBe("/v0/management/auth-files");
-      expect(
-        test.requests.slice(1).every((request) => request.path.startsWith("/v0/management/")),
-      ).toBe(true);
-
-      test.requests.length = 0;
-      expect(yield* api.consume(config, "second.json", "credit-b")).toEqual({ outcome: "reset" });
-      expect(test.requests.map((request) => request.path)).toEqual([
-        "/v8/management/credentials",
-        "/v0/management/auth-files",
-        "/v0/management/api-call",
-        "/v0/management/reset-quota",
+      expect(result[0]?.usageLimits.windows).toMatchObject([
+        { id: "secondary", usedPercent: 78, kind: "weekly" },
       ]);
+      expect(result[0]?.models).toEqual(["gpt-6.3-astra"]);
+      expect(yield* api.consume(config, "second.json", "credit-b")).toEqual({ outcome: "reset" });
+      expect(test.requests.at(-1)).toEqual({
+        path: "/v8/management/routing/cooldown/reset",
+        body: { auth_index: "b" },
+      });
     }),
   );
 
-  it.effect("does not fall back to v0 when v8 fails with a non-404 status", () =>
+  it.effect("does not fall back to v8 when v0 fails with a non-404 status", () =>
     Effect.gen(function* () {
       const paths: Array<string> = [];
       const http = HttpClient.make((request) =>
@@ -443,11 +434,11 @@ describe("CLIProxyAPI built-in management API", () => {
       );
       const error = yield* Effect.flip(api.readAccounts(config));
       expect(error.detail).toBe("The hub answered with HTTP 401.");
-      expect(paths).toEqual(["/v8/management/credentials"]);
+      expect(paths).toEqual(["/v0/management/auth-files"]);
     }),
   );
 
-  it.effect("reports HTTP 404 when both v8 and v0 credential routes return 404", () =>
+  it.effect("reports HTTP 404 when both v0 and v8 credential routes return 404", () =>
     Effect.gen(function* () {
       const paths: Array<string> = [];
       const http = HttpClient.make((request) =>
@@ -462,18 +453,18 @@ describe("CLIProxyAPI built-in management API", () => {
       );
       const error = yield* Effect.flip(api.readAccounts(config));
       expect(error.detail).toBe("The hub answered with HTTP 404.");
-      expect(paths).toEqual(["/v8/management/credentials", "/v0/management/auth-files"]);
+      expect(paths).toEqual(["/v0/management/auth-files", "/v8/management/credentials"]);
     }),
   );
 
-  it.effect("falls back to v0 on a plain-text 404 and preserves a subpath base URL", () =>
+  it.effect("falls back to v8 on a plain-text 404 and preserves a subpath base URL", () =>
     Effect.gen(function* () {
       const paths: Array<string> = [];
       const http = HttpClient.make((request) =>
         Effect.sync(() => {
           const path = new URL(request.url).pathname;
           paths.push(path);
-          if (path === "/cliproxy/v8/management/credentials") {
+          if (path === "/cliproxy/v0/management/auth-files") {
             return HttpClientResponse.fromWeb(
               request,
               new Response("404 page not found\n", {
@@ -482,7 +473,7 @@ describe("CLIProxyAPI built-in management API", () => {
               }),
             );
           }
-          if (path === "/cliproxy/v0/management/auth-files") {
+          if (path === "/cliproxy/v8/management/credentials") {
             return HttpClientResponse.fromWeb(request, Response.json({ files: [] }));
           }
           return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
@@ -499,13 +490,13 @@ describe("CLIProxyAPI built-in management API", () => {
         }),
       ).toEqual({ accounts: [], unreadProviders: [] });
       expect(paths).toEqual([
-        "/cliproxy/v8/management/credentials",
         "/cliproxy/v0/management/auth-files",
+        "/cliproxy/v8/management/credentials",
       ]);
     }),
   );
 
-  it.effect("does not fall back to v0 when v8 times out", () =>
+  it.effect("does not fall back to v8 when v0 times out", () =>
     Effect.gen(function* () {
       const paths: Array<string> = [];
       const http = HttpClient.make((request) =>
@@ -522,7 +513,7 @@ describe("CLIProxyAPI built-in management API", () => {
       yield* TestClock.adjust("15 seconds");
       const error = yield* Fiber.join(read);
       expect(error.detail).toBe("The hub did not answer within 15 seconds.");
-      expect(paths).toEqual(["/v8/management/credentials"]);
+      expect(paths).toEqual(["/v0/management/auth-files"]);
     }),
   );
 
@@ -534,7 +525,7 @@ describe("CLIProxyAPI built-in management API", () => {
       expect((yield* api.consume(config, "first.json", "credit").pipe(Effect.result))._tag).toBe(
         "Failure",
       );
-      expect(test.requests.every((request) => request.path.endsWith("/credentials"))).toBe(true);
+      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
     }),
   );
 
@@ -553,7 +544,7 @@ describe("CLIProxyAPI built-in management API", () => {
         accounts: [],
         unreadProviders: ["antigravity", "kimi-ai"],
       });
-      expect(test.requests.every((request) => request.path.endsWith("/credentials"))).toBe(true);
+      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
     }),
   );
 });

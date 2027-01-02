@@ -57,6 +57,7 @@ export type SidebarProviderEntry = Pick<
   | "driverKind"
   | "enabled"
   | "displayName"
+  | "initials"
   | "accentColor"
   | "isPooledAntigravity"
   | "acpRegistryAgentId"
@@ -252,6 +253,7 @@ export function SidebarProviderStack(props: {
       acpRegistryAgentId={currentEntry.acpRegistryAgentId}
       acpRegistryIconUrl={currentEntry.acpRegistryIconUrl}
       showBadge={showInstanceBadge}
+      badgeText={currentEntry.initials}
       size="compact"
       iconClassName="opacity-60"
     />
@@ -370,6 +372,11 @@ export function SidebarThreadTooltip({
         ) : null
       }
     >
+      {thread.captain?.status ? (
+        <div className="text-foreground/75" dir={textDirection(thread.captain.status)}>
+          {thread.captain.status}
+        </div>
+      ) : null}
       {projectDisplayName ? (
         <div className="flex min-w-0 items-center gap-2">
           {project ? (

@@ -21,11 +21,30 @@ import {
 import type { SidebarProviderEntry } from "./SidebarThreadRowTooltip";
 import {
   resolveSidebarRowLines,
+  type SidebarRowItemId,
   type SidebarRowLayout,
   type SidebarRowLine,
   type SidebarRowToken,
   type SidebarRowVisibleLine,
 } from "./sidebarRowLayout";
+
+const rowToken = (id: SidebarRowItemId): SidebarRowToken => ({ id, form: null, key: id });
+
+/** A captain's card names it and says how its threads are doing, whatever rows show. */
+export const CAPTAIN_CARD_LAYOUT: SidebarRowLayout = {
+  top: [rowToken("title")],
+  middle: [],
+  bottom: [
+    rowToken("projectIcon"),
+    rowToken("projectName"),
+    rowToken("spacer"),
+    rowToken("subagents"),
+    rowToken("pullRequest"),
+    rowToken("time"),
+  ],
+  hidden: [],
+  keepLines: ["bottom"],
+};
 
 type SidebarRowStatus = ReturnType<typeof resolveSidebarRowStatus>;
 type SidebarThreadJobStatus = ReturnType<typeof useThreadJobStatus>;
@@ -243,6 +262,8 @@ export function buildSidebarRowSurfaceClassName(params: {
   shouldRecede: boolean;
   status: SidebarRowStatus;
   isFileDragOver: boolean;
+  isCaptain?: boolean;
+  isCaptainCard?: boolean;
   isDragging: boolean;
 }): string {
   return cn(
@@ -264,6 +285,15 @@ export function buildSidebarRowSurfaceClassName(params: {
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
     params.isFileDragOver && "ring-1 ring-inset ring-primary/70",
     params.isFileDragOver && !params.isActive && !params.isSelected && "bg-sidebar-row-hover",
+    params.isCaptain &&
+      "data-thread-move-over:ring-2 data-thread-move-over:ring-inset data-thread-move-over:ring-primary/70",
+    params.isCaptainCard &&
+      "rounded-lg bg-sidebar bg-linear-to-b ring-1 ring-inset ring-sidebar-foreground/10 hover:bg-sidebar",
+    // Opaque, or the cards under it show through: row colors are translucent, so they tint this one.
+    params.isCaptainCard &&
+      (params.isActive || params.isSelected
+        ? "from-sidebar-row-active to-sidebar-row-active"
+        : "from-sidebar-row-hover/70 to-sidebar-row-hover/70 hover:from-sidebar-row-hover hover:to-sidebar-row-hover"),
     params.status === "approval" && "sidebar-approval-glow",
     params.isDragging &&
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
@@ -299,12 +329,15 @@ export function sidebarCardHeightRem(input: {
   bottomFolds: boolean;
   titleLine: Exclude<SidebarRowLine, "hidden">;
   reservesWrappedTitle: boolean;
+  /** What a captain says, on a line under its title. */
+  captainLine?: boolean;
 }): number {
   return (
     (16 +
       20 +
       (input.middleFolds ? 0 : 24) +
       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
+      (input.captainLine ? 18 : 0) +
       (input.reservesWrappedTitle ? 20 : 0)) /
     16
   );

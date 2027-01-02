@@ -422,7 +422,12 @@ export async function listArchiveTranscriptFiles(input: {
             "archive file stat",
           );
           if (stats.mtimeMs >= sinceMs) {
-            found[index] = { path: filePath, size: stats.size, mtimeMs: stats.mtimeMs };
+            found[index] = {
+              path: filePath,
+              size: stats.size,
+              mtimeMs: stats.mtimeMs,
+              inode: stats.ino,
+            };
           }
         } catch (error) {
           if (isTimeoutError(error)) {

@@ -72,6 +72,7 @@ import {
 } from "./usagePricing.ts";
 import {
   DESKTOP_HOST_SCOPE_ENV,
+  isSameInode,
   listTranscriptFiles,
   readDirectoryVolumeId,
   readPhysicalSourceId,
@@ -1052,6 +1053,8 @@ export const make = Effect.gen(function* () {
     for (const fileName of [
       SCAN_CACHE_FILE_NAME,
       `${SCAN_CACHE_FILE_NAME}.changes`,
+      "usage-scan-index-v2",
+      "usage-scan-index-v1",
       ...LEGACY_SCAN_CACHE_FILE_NAMES,
       ...LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES.map((name) => `${name}.changes`),
     ]) {
@@ -1197,6 +1200,7 @@ export const make = Effect.gen(function* () {
     provider: UsageProviderKind,
     format: TranscriptUsageFormat<unknown>,
     options?: {
+      readonly inode?: number;
       readonly readTimeoutMs?: number;
       readonly onTimeout?: () => void;
       readonly useArchiveSlot?: boolean;
@@ -1240,7 +1244,10 @@ export const make = Effect.gen(function* () {
       cached &&
       cached.size === size &&
       cached.mtimeMs === mtimeMs &&
-      cached.provider === provider
+      cached.provider === provider &&
+      (options?.inode === undefined ||
+        cached.position.fileId === undefined ||
+        isSameInode(cached.position.fileId, options.inode))
     ) {
       return {
         records:
@@ -1489,9 +1496,10 @@ export const make = Effect.gen(function* () {
     const read = yield* Effect.forEach(
       files,
       (file) =>
-        readFileRecords(file.path, file.size, file.mtimeMs, provider, format, { scan }).pipe(
-          Effect.map((result) => ({ path: file.path, ...result })),
-        ),
+        readFileRecords(file.path, file.size, file.mtimeMs, provider, format, {
+          inode: file.inode,
+          scan,
+        }).pipe(Effect.map((result) => ({ path: file.path, ...result }))),
       { concurrency: TRANSCRIPT_READ_CONCURRENCY },
     );
     const parsedFiles = read.map(({ path, records, malformedRecords, cached, update }) => {

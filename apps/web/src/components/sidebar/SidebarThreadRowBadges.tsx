@@ -162,22 +162,31 @@ export function SidebarPinIndicator(props: {
   );
 }
 
-export function SidebarSubagentsBadge(props: { count: number }) {
+export function SidebarSubagentsBadge(props: {
+  count: number;
+  label?: string;
+  tabularNums?: boolean;
+}) {
   const gt = useGT();
-  const label = gt`${plural(
-    { count: props.count },
-    {
-      one: part`${n} subagent running`,
-      other: part`${n} subagents running`,
-    },
-  )}`;
+  const label =
+    props.label ??
+    gt`${plural(
+      { count: props.count },
+      {
+        one: part`${n} subagent running`,
+        other: part`${n} subagents running`,
+      },
+    )}`;
   return (
     <SharedTooltipTrigger
       render={
         <span
           role="img"
           aria-label={label}
-          className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs"
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs",
+            props.tabularNums && "tabular-nums",
+          )}
         />
       }
       side="top"
@@ -268,15 +277,18 @@ export function SidebarIssueBadge({ props, state }: RowParts) {
 export function ThreadTopStatusLabel(props: {
   topStatus: SidebarTopStatus;
   status: ThreadListStatus;
-  thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
+  thread: Pick<SidebarThreadSummary, "environmentId" | "goal" | "latestRun" | "runtime">;
+  /** Set for a captain, whose threads can have started before its own turn. */
+  workingSince?: string | null;
 }) {
   const { topStatus, status, thread } = props;
   const durationStart =
-    status === "preparing" || status === "working"
+    props.workingSince ??
+    (status === "preparing" || status === "working"
       ? resolveWorkingStartedAt(thread)
       : status === "waiting"
         ? (thread.latestRun?.completedAt ?? null)
-        : null;
+        : null);
   return (
     <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
       <TopStatusIcon icon={topStatus.icon} className="size-3.5" />
@@ -296,17 +308,19 @@ export function ThreadTopStatusLabel(props: {
 // The status takes the time's place, wherever the layout puts the time.
 export function SidebarRowStatusNode({ props, state }: RowParts) {
   const { thread } = props;
-  const { topStatus, jobStatus, status } = state;
+  const { topStatus, jobStatus, status, workingSince } = state;
   if (state.pendingSync) return <PendingSyncLabel />;
   if (topStatus === null) return null;
   const startedAt =
     topStatus.icon === "shipping" || topStatus.icon === "deploying" || topStatus.icon === "job"
       ? (jobStatus?.startedAt ?? resolveWorkingStartedAt(thread))
-      : status === "preparing" || status === "working"
-        ? resolveWorkingStartedAt(thread)
-        : status === "waiting"
-          ? (thread.latestRun?.completedAt ?? null)
-          : undefined;
+      : workingSince !== null
+        ? workingSince
+        : status === "preparing" || status === "working"
+          ? resolveWorkingStartedAt(thread)
+          : status === "waiting"
+            ? (thread.latestRun?.completedAt ?? null)
+            : undefined;
   return (
     <span className={cn("inline-flex min-w-0 items-center gap-1 font-medium", topStatus.className)}>
       <TopStatusIcon icon={topStatus.icon} className="size-3.5" />

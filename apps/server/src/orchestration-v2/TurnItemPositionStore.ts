@@ -3,6 +3,7 @@ import {
   isServerApprovalRequestId,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { CAPTAIN_ROLE_ITEM_PREFIX } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,7 +19,12 @@ export class TurnItemPositionStoreError extends Schema.TaggedError<TurnItemPosit
   },
 ) {}
 
-const isTurnItemPositionStoreError = Schema.is(TurnItemPositionStoreError);
+// The publication lane owns the undo log. A rollback gives back item assignments,
+// never a range's high-water mark.
+export const Undo = Context.Reference<Array<() => void> | undefined>(
+  "t3/TurnItemPositionStore/Undo",
+  { defaultValue: () => undefined },
+);
 
 export interface TurnItemPositionStoreV2Shape {
   readonly allocate: (input: {
@@ -36,6 +42,11 @@ export interface TurnItemPositionStoreV2Shape {
     readonly keepExisting?: boolean;
     readonly moveToEnd?: boolean;
   }) => Effect.Effect<number, TurnItemPositionStoreError>;
+  /** Read a cold range before taking the publication lane. Claim the slot under it. */
+  readonly prepare: (
+    input: Parameters<TurnItemPositionStoreV2Shape["allocate"]>[0],
+  ) => Effect.Effect<() => number, TurnItemPositionStoreError>;
+  readonly persisted: (item: OrchestrationV2TurnItem) => void;
   readonly normalize: (
     item: OrchestrationV2TurnItem,
     runOrdinal?: number,
@@ -47,71 +58,6 @@ export class TurnItemPositionStoreV2 extends Context.Service<
   TurnItemPositionStoreV2,
   TurnItemPositionStoreV2Shape
 >()("t3/orchestration-v2/TurnItemPositionStore/TurnItemPositionStoreV2") {}
-
-// Standalone allocations and complete provider mutations use the same SQL.
-// Keep the range lookup inside SQLite so no writer waits on Node to choose an ordinal.
-export function preparePosition(
-  sql: SqlClient.SqlClient,
-  {
-    threadId,
-    turnItemId,
-    runId,
-    runOrdinal,
-    placement,
-    minOrdinalFloor = 0,
-    keepExisting,
-    moveToEnd,
-  }: Parameters<TurnItemPositionStoreV2Shape["allocate"]>[0],
-) {
-  const position = sql<{
-    readonly ordinal: number;
-  }>`SELECT ordinal FROM orchestration_v2_turn_item_positions
-    WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}`;
-  if (placement === "thread_tail") {
-    const threadLast = sql`(SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions WHERE thread_id = ${threadId})`;
-    const allocateTail = sql`MAX(COALESCE(${threadLast}, 0), ${minOrdinalFloor}) + 1`;
-    const writes = [];
-    if (moveToEnd) {
-      writes.push(sql`UPDATE orchestration_v2_turn_item_positions
-        SET ordinal = (${allocateTail})
-        WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId} AND ordinal IS NOT ${threadLast}`);
-    }
-    writes.push(sql`INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
-      SELECT ${threadId},${turnItemId},(${allocateTail}) WHERE NOT EXISTS (${position})`);
-    return { writes, position, ordinal: sql`(${position})` };
-  }
-  const run =
-    runOrdinal !== undefined
-      ? sql`${runOrdinal}`
-      : placement === "newest_run"
-        ? sql`(SELECT MAX(ordinal) FROM orchestration_v2_projection_runs
-    WHERE thread_id = ${threadId} AND status <> 'queued')`
-        : sql`(SELECT ordinal FROM orchestration_v2_projection_runs
-    WHERE thread_id = ${threadId} AND run_id = ${runId})`;
-  const bounds = sql`WITH bounds AS (SELECT ${run} * 1000000 AS base)`;
-  const lo = sql`(SELECT COALESCE(base,0) FROM bounds)`;
-  const range = sql`thread_id = ${threadId} AND ordinal BETWEEN ${lo} AND ${lo}+999999`;
-  const last = sql`(SELECT MAX(ordinal) FROM orchestration_v2_turn_item_positions WHERE ${range})`;
-  const next = sql`COALESCE(${last},${lo})+1`;
-  const allocate =
-    placement === "run_start"
-      ? sql`CASE WHEN EXISTS(SELECT 1 FROM orchestration_v2_turn_item_positions WHERE thread_id = ${threadId} AND ordinal = ${lo}) THEN ${next} ELSE ${lo} END`
-      : next;
-  const writes = [];
-  if (moveToEnd || (!keepExisting && (runId !== null || runOrdinal !== undefined))) {
-    // A steer that missed its turn moves into the next run's range.
-    writes.push(sql`${bounds} UPDATE orchestration_v2_turn_item_positions
-      SET ordinal = (${allocate})
-      WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId} AND ${
-        moveToEnd
-          ? sql`ordinal IS NOT ${last}`
-          : sql`ordinal NOT BETWEEN (SELECT base FROM bounds) AND (SELECT base+999999 FROM bounds)`
-      }`);
-  }
-  writes.push(sql`${bounds} INSERT INTO orchestration_v2_turn_item_positions(thread_id,turn_item_id,ordinal)
-    SELECT ${threadId},${turnItemId},(${allocate}) WHERE NOT EXISTS (${position})`);
-  return { writes, position, ordinal: sql`(${position})` };
-}
 
 export const positionInput = (
   item: OrchestrationV2TurnItem,
@@ -136,16 +82,17 @@ export const positionInput = (
       : {}),
     moveToEnd,
     ...(runOrdinal === undefined ? {} : { runOrdinal }),
-    // A request that belongs to no run, its reply, and a failed delivery of that reply are
-    // news. Clients would take a position ahead of the first run for history they have not
-    // loaded, and drop it.
+    // A request that belongs to no run, its reply, a failed delivery of that reply, and a captain's
+    // change of role are news. Clients would take a position ahead of the first run for history
+    // they have not loaded, and drop it.
     ...(!threadTail &&
     item.runId === null &&
-    item.nodeId !== null &&
-    (item.type === "approval_request" ||
-      item.type === "user_input_request" ||
-      item.type === "user_message" ||
-      item.type === "error")
+    (item.id.startsWith(CAPTAIN_ROLE_ITEM_PREFIX) ||
+      (item.nodeId !== null &&
+        (item.type === "approval_request" ||
+          item.type === "user_input_request" ||
+          item.type === "user_message" ||
+          item.type === "error")))
       ? { placement: "newest_run" as const }
       : {}),
   };
@@ -156,36 +103,167 @@ export const layer: Layer.Layer<TurnItemPositionStoreV2, never, SqlClient.SqlCli
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
-    const allocate: TurnItemPositionStoreV2Shape["allocate"] =
-      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-      Effect.fnUntraced(
-        function* (input) {
-          const { threadId, turnItemId } = input;
-          const { writes, position } = preparePosition(sql, input);
-          const results = yield* sql.batch([...writes, position] as const);
-          const ordinal = (results.at(-1)?.[0] as { readonly ordinal: number } | undefined)
-            ?.ordinal;
-          if (ordinal === undefined) {
-            return yield* new TurnItemPositionStoreError({
-              threadId,
-              turnItemId,
-              cause: "Position allocation returned no row.",
+    const ranges = new Map<ThreadId, Map<number, { high: number; first: boolean }>>();
+    const threadHighs = new Map<ThreadId, number>();
+    const positions = new Map<
+      ThreadId,
+      Map<TurnItemId, { ordinal: number; rolledBack: boolean }>
+    >();
+    const prepare: TurnItemPositionStoreV2Shape["prepare"] = Effect.fnUntraced(
+      function* (input) {
+        const {
+          threadId,
+          turnItemId,
+          runId,
+          placement,
+          minOrdinalFloor = 0,
+          moveToEnd,
+          keepExisting,
+        } = input;
+        const undo = yield* Undo;
+        const items =
+          positions.get(threadId) ??
+          new Map<TurnItemId, { ordinal: number; rolledBack: boolean }>();
+        positions.set(threadId, items);
+        const thread = ranges.get(threadId) ?? new Map<number, { high: number; first: boolean }>();
+        ranges.set(threadId, thread);
+        if (placement === "thread_tail") {
+          const reserved = items.get(turnItemId);
+          const seed = (yield* sql<{ existing: number | null; high: number | null }>`
+            SELECT (SELECT ordinal FROM orchestration_v2_projection_turn_items
+                      WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}) AS existing,
+              (SELECT MAX(ordinal) FROM orchestration_v2_projection_turn_items
+                WHERE inline_work_output >= 0 AND thread_id = ${threadId}) AS high`)[0];
+          return () => {
+            let threadHigh = Math.max(seed?.high ?? 0, threadHighs.get(threadId) ?? 0);
+            for (const range of thread.values()) {
+              if (range.high > threadHigh) threadHigh = range.high;
+            }
+            for (const reservation of items.values()) {
+              if (!reservation.rolledBack && reservation.ordinal > threadHigh) {
+                threadHigh = reservation.ordinal;
+              }
+            }
+            const prior = items.get(turnItemId);
+            const existing =
+              prior?.ordinal ??
+              (reserved?.rolledBack ? undefined : reserved?.ordinal) ??
+              seed?.existing;
+            if (existing != null && (!moveToEnd || existing === threadHigh)) {
+              return existing;
+            }
+            const ordinal = Math.max(threadHigh, minOrdinalFloor) + 1;
+            threadHighs.set(threadId, Math.max(threadHighs.get(threadId) ?? 0, ordinal));
+            const tailRange = thread.get(Math.floor(ordinal / 1_000_000) * 1_000_000);
+            if (tailRange) tailRange.high = Math.max(tailRange.high, ordinal);
+            const reservation = { ordinal, rolledBack: false };
+            items.set(turnItemId, reservation);
+            undo?.push(() => {
+              reservation.rolledBack = true;
+              if (items.get(turnItemId) !== reservation) return;
+              if (prior === undefined) items.delete(turnItemId);
+              else items.set(turnItemId, prior);
             });
+            return ordinal;
+          };
+        }
+        const run =
+          input.runOrdinal ??
+          (runId === null && placement !== "newest_run"
+            ? 0
+            : (yield* sql<{
+                ordinal: number | null;
+              }>`SELECT MAX(ordinal) AS ordinal FROM orchestration_v2_projection_runs
+              WHERE thread_id = ${threadId} AND ${placement === "newest_run" ? sql`status <> 'queued'` : sql`run_id = ${runId}`}`)[0]
+                ?.ordinal);
+        const base = (run ?? 0) * 1_000_000;
+        // An in-memory reservation can be newer than the row. Recheck after every yield.
+        const reserved = items.get(turnItemId);
+        const seed =
+          thread.has(base) && items.has(turnItemId)
+            ? undefined
+            : (yield* sql<{ existing: number | null; high: number | null; first: number }>`
+            SELECT (SELECT ordinal FROM orchestration_v2_projection_turn_items
+                      WHERE thread_id = ${threadId} AND turn_item_id = ${turnItemId}) AS existing,
+              (SELECT MAX(ordinal) FROM orchestration_v2_projection_turn_items
+                WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ordinal BETWEEN ${base} AND ${base + 999999}) AS high,
+              EXISTS(SELECT 1 FROM orchestration_v2_projection_turn_items
+                WHERE inline_work_output >= 0 AND thread_id = ${threadId} AND ordinal = ${base}) AS first`)[0];
+        return () => {
+          let initialHigh = seed?.high ?? base;
+          const persistedHigh = threadHighs.get(threadId);
+          if (
+            persistedHigh !== undefined &&
+            persistedHigh >= base &&
+            persistedHigh < base + 1_000_000 &&
+            persistedHigh > initialHigh
+          ) {
+            initialHigh = persistedHigh;
           }
+          for (const reservation of items.values()) {
+            if (
+              !reservation.rolledBack &&
+              reservation.ordinal >= base &&
+              reservation.ordinal < base + 1_000_000 &&
+              reservation.ordinal > initialHigh
+            ) {
+              initialHigh = reservation.ordinal;
+            }
+          }
+          const range = thread.get(base) ?? { high: initialHigh, first: !!seed?.first };
+          thread.set(base, range);
+          const prior = items.get(turnItemId);
+          const existing =
+            prior?.ordinal ??
+            (reserved?.rolledBack ? undefined : reserved?.ordinal) ??
+            seed?.existing;
+          if (
+            existing != null &&
+            (moveToEnd
+              ? existing === range.high
+              : keepExisting ||
+                run == null ||
+                (runId === null && input.runOrdinal === undefined) ||
+                (existing >= base && existing < base + 1_000_000))
+          )
+            return existing;
+          const atStart = placement === "run_start" && !range.first;
+          const ordinal = atStart ? base : ++range.high;
+          if (atStart) range.first = true;
+          const reservation = { ordinal, rolledBack: false };
+          items.set(turnItemId, reservation);
+          undo?.push(() => {
+            reservation.rolledBack = true;
+            if (items.get(turnItemId) !== reservation) return;
+            if (prior === undefined) items.delete(turnItemId);
+            else items.set(turnItemId, prior);
+            if (atStart) range.first = false;
+          });
           return ordinal;
-        },
-        (effect, { threadId, turnItemId }) =>
-          effect.pipe(
-            Effect.mapError((cause) =>
-              isTurnItemPositionStoreError(cause)
-                ? cause
-                : new TurnItemPositionStoreError({ threadId, turnItemId, cause }),
-            ),
+        };
+      },
+      (effect, { threadId, turnItemId }) =>
+        effect.pipe(
+          Effect.mapError(
+            (cause) => new TurnItemPositionStoreError({ threadId, turnItemId, cause }),
           ),
-      );
+        ),
+    );
+    const allocate: TurnItemPositionStoreV2Shape["allocate"] = (input) =>
+      prepare(input).pipe(Effect.map((claim) => claim()));
 
     return TurnItemPositionStoreV2.of({
       allocate,
+      prepare,
+      persisted: (item) => {
+        const items = positions.get(item.threadId);
+        if (items?.get(item.id)?.ordinal === item.ordinal) items.delete(item.id);
+        threadHighs.set(item.threadId, Math.max(threadHighs.get(item.threadId) ?? 0, item.ordinal));
+        const range = ranges
+          .get(item.threadId)
+          ?.get(Math.floor(item.ordinal / 1_000_000) * 1_000_000);
+        if (range) range.high = Math.max(range.high, item.ordinal);
+      },
       // Per-event normalization shares the enclosing orchestration span.
       normalize: Effect.fnUntraced(function* (item, runOrdinal, moveToEnd = false) {
         return yield* allocate(positionInput(item, runOrdinal, moveToEnd)).pipe(

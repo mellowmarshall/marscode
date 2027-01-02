@@ -8,6 +8,8 @@ const THREAD_FIND_HIGHLIGHT_NAME = "t3-thread-find";
 const THREAD_FIND_ACTIVE_HIGHLIGHT_NAME = "t3-thread-find-active";
 
 const THREAD_FIND_TEXT_SELECTOR = "[data-thread-find-text]";
+/** A message body with its own height limit, which find scrolls to reach a match. */
+export const THREAD_FIND_SCROLL_SELECTOR = "[data-thread-find-scroll]";
 
 interface ThreadFindRange {
   readonly rowId: string;
@@ -42,7 +44,7 @@ export function collectThreadFindRanges(container: HTMLElement, query: string): 
 
 const FOLD_SELECTOR = "[hidden], [data-thread-find-fold]";
 
-const rangeElement = (node: Node): Element | null =>
+export const rangeElement = (node: Node): Element | null =>
   node.nodeType === 1 ? (node as Element) : node.parentElement;
 
 function foldsHiding(range: Range, container: HTMLElement): Element[] {
@@ -163,7 +165,9 @@ export function useThreadFindHighlights(input: {
     const onScroll = (event: Event) => {
       if (scrollTimer !== null) return;
       // Code blocks and command output scroll inside their row, which stays where it is.
-      if ((event.target as Element).closest("[data-timeline-row-id]")) return;
+      const target = event.target as Element;
+      if (target.closest("[data-timeline-row-id]") && !target.matches(THREAD_FIND_SCROLL_SELECTOR))
+        return;
       scrollTimer = view.setTimeout(() => {
         scrollTimer = null;
         schedule();

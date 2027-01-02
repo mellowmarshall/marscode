@@ -368,9 +368,11 @@ export function StepBody({
     }
     case "pasteCode": {
       const via = step.via;
+      const redirect = provider.driver === "codex" && via.type === "complete";
       return (
         <PasteCodeStep
           host={step.host ?? gt`the sign-in page`}
+          redirect={redirect}
           done={done}
           current={current && flowId !== null}
           fields={via.type === "respond" && via.fields.length !== 1 ? via.fields : null}

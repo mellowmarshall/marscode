@@ -34,6 +34,8 @@ export interface ThreadNotificationObservation {
 
 export interface ThreadNotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
+  /** A captain or parent that answers its requests. */
+  readonly underParent: boolean;
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: SidebarThreadStatus;
@@ -43,6 +45,7 @@ export function deriveThreadNotificationState(
   environmentId: EnvironmentId,
   rawThread: OrchestrationV2ThreadShell,
   subagentRequest: PendingSubagentRequest | null,
+  underParent = false,
 ): ThreadNotificationState {
   const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
   const sideChat = rawThread.lineage.sideChat === true;
@@ -51,11 +54,12 @@ export function deriveThreadNotificationState(
     sideChat ? { ...thread, pendingGuestMessageCount: 0 } : thread,
   );
   if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
-  // A side chat's requests notify through its parent.
+  // Requests of a side chat, and of a captain's thread, notify through its parent.
   const needsAttention =
     status === "failed" ||
     status === "limited" ||
     (!sideChat &&
+      !underParent &&
       (status === "input" || status === "action" || status === "request" || status === "approval"));
   const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
   // Queued messages become the latest run while a request stays pending, so a request
@@ -72,6 +76,7 @@ export function deriveThreadNotificationState(
   const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
   return {
     raw: rawThread,
+    underParent,
     subagentRequest,
     thread,
     status,

@@ -43,15 +43,22 @@ export function SidebarThreadRowCompact({
   // content-visibility clips a box's contents to that box, and an outline row's connector crosses
   // the 1px gap above the row. So an outline row skips its surface, not the whole item. The hint
   // sizes the content box, so the surface's hint leaves out its own block padding.
+  const linesUnderTitle = multiline
+    ? (lines.metaLine === null ? 0 : 1) + (state.captainLine === null ? 0 : 1)
+    : 0;
   const skipOffscreenClassName = cn(
     "[content-visibility:auto]",
-    lines.metaLine !== null && multiline
-      ? outline
-        ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
-        : "[contain-intrinsic-size:auto_--spacing(13.5)]"
-      : outline
-        ? "[contain-intrinsic-size:auto_--spacing(6)]"
-        : "[contain-intrinsic-size:auto_--spacing(9)]",
+    outline
+      ? [
+          "[contain-intrinsic-size:auto_--spacing(6)]",
+          "[contain-intrinsic-size:auto_--spacing(10.5)]",
+          "[contain-intrinsic-size:auto_--spacing(15)]",
+        ][linesUnderTitle]
+      : [
+          "[contain-intrinsic-size:auto_--spacing(9)]",
+          "[contain-intrinsic-size:auto_--spacing(13.5)]",
+          "[contain-intrinsic-size:auto_--spacing(18)]",
+        ][linesUnderTitle],
   );
   // Outline rows show no time, so the hover controls take their own room instead of covering
   // the traits at the end of the line.
@@ -305,6 +312,7 @@ export function SidebarThreadRowCompact({
           )}
           {props.sweepAction !== null ? lines.dragDestination : null}
         </div>
+        {multiline ? lines.captainLineNode : null}
         {multiline ? lines.metaLine : null}
       </ThreadHoverCardTrigger>
     </li>

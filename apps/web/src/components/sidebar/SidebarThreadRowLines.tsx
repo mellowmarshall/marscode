@@ -53,7 +53,7 @@ export function buildSidebarThreadRowLines(
   state: SidebarThreadRowState,
 ) {
   const { thread, variant, variantAction } = props;
-  const { gt, checkoutThread, checkoutIsRepo } = state;
+  const { gt, checkoutThread, checkoutIsRepo, layout } = state;
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const detailsTooltip = (
     <SidebarThreadTooltip
@@ -78,7 +78,7 @@ export function buildSidebarThreadRowLines(
       <SidebarDropDestinationBadge verb={state.destinationVerb} />
     ) : null;
   const { titleStretches, titleWraps, titleLine, titleGrows } = resolveSidebarTitlePlacement(
-    props.layout,
+    layout,
     variant,
   );
   const title = (
@@ -171,8 +171,17 @@ export function buildSidebarThreadRowLines(
   );
   const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
   const runningSubagents = thread.runningSubagentCount ?? 0;
-  const subagentsBadge =
-    runningSubagents > 0 ? <SidebarSubagentsBadge count={runningSubagents} /> : null;
+  const subagentsBadge = state.isCaptain ? (
+    state.captainCountsLabel !== null && state.captainBadgeCount > 0 ? (
+      <SidebarSubagentsBadge
+        count={state.captainBadgeCount}
+        label={state.captainCountsLabel}
+        tabularNums
+      />
+    ) : null
+  ) : runningSubagents > 0 ? (
+    <SidebarSubagentsBadge count={runningSubagents} />
+  ) : null;
   const statusNode =
     state.pendingSync || state.topStatus !== null ? (
       <SidebarRowStatusNode props={props} state={state} />
@@ -257,7 +266,7 @@ export function buildSidebarThreadRowLines(
       case "time":
         return (
           // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
-          <span className="min-w-0 shrink-[0.01] truncate text-secondary-label text-xs tabular-nums [&_svg]:size-3.5">
+          <span className="min-w-0 shrink-[0.01] truncate text-secondary-label text-xs tabular-nums *:align-top [&_svg]:size-3.5">
             {statusNode ?? activityTime}
           </span>
         );
@@ -283,7 +292,7 @@ export function buildSidebarThreadRowLines(
       .map((item) => <Fragment key={item.token.key}>{item.node}</Fragment>);
   const inFolderVariant = variant !== "card" && variant !== "slim";
   const resolvedLines = resolveSidebarThreadRowLines({
-    layout: props.layout,
+    layout,
     variant,
     titleLine,
     hasContent: (token) => nodeFor(token) !== null,
@@ -293,10 +302,10 @@ export function buildSidebarThreadRowLines(
   const tokensFor = (line: SidebarRowVisibleLine) => resolvedLines[line] ?? [];
   // A time that ends the top line sits in the status slot, where hover swaps it for row controls.
   // Read from the layout: agents folded in from another line join after it.
-  const slotTime = props.layout.top.at(-1)?.id === "time" ? props.layout.top.at(-1) : undefined;
+  const slotTime = layout.top.at(-1)?.id === "time" ? layout.top.at(-1) : undefined;
   const timeInStatusSlot = slotTime !== undefined;
   // A hidden time leaves the status in the corner, so a status never goes missing.
-  const statusInSlot = timeInStatusSlot || props.layout.hidden.some((token) => token.id === "time");
+  const statusInSlot = timeInStatusSlot || layout.hidden.some((token) => token.id === "time");
   const topTokens = tokensFor("top").filter((token) => token !== slotTime);
   // The pin sits after a leading project icon, where it sat before the line could be arranged.
   const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
@@ -315,6 +324,15 @@ export function buildSidebarThreadRowLines(
       {renderLine(tokensFor("bottom"))}
     </div>
   );
+  const captainLineNode =
+    state.captainLine === null ? null : (
+      <div
+        className="mt-0.5 h-4 truncate text-sidebar-foreground/75 text-xs leading-4"
+        dir={textDirection(state.captainLine.text)}
+      >
+        {state.captainLine.text}
+      </div>
+    );
   // Matches the rendered height so content-visibility reserves the right space before a row paints.
   // A growing title is hinted at one line: a card that has not painted yet can be one line short.
   // Summed in px at the 16px default, then set in rem so the card grows with the interface font
@@ -324,6 +342,7 @@ export function buildSidebarThreadRowLines(
     bottomFolds,
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
+    captainLine: state.captainLine !== null,
   })}rem`;
   return {
     detailsTooltip,
@@ -346,10 +365,11 @@ export function buildSidebarThreadRowLines(
     topRest: renderLine(topTokens.slice(leadingTopTokens)),
     titleLineItems: renderLine(tokensFor("middle")),
     metaLine,
+    captainLineNode,
     cardHeight,
     timeInStatusSlot,
     statusInSlot,
-    shows: (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id),
+    shows: (id: SidebarRowItemId) => !layout.hidden.some((token) => token.id === id),
     rowTimestamp:
       variantAction === "unsettle"
         ? resolveSettledThreadTimestamp(thread)

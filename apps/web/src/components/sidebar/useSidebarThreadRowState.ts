@@ -1,6 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  captainCounts,
+  captainCountsText,
+  captainRowLine,
+  captainRowStatus,
+  captainWork,
+  type CaptainWorker,
+  withCaptainRequests,
+} from "@t3tools/client-runtime/state/captain";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
   canSnooze,
   hasQueuedTurnStart,
   QUEUED_TURN_START_GRACE_MS,
@@ -11,6 +21,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
 import {
   useState,
@@ -34,7 +45,11 @@ import {
   useEnvironmentScopeDenied,
 } from "../../state/session";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
-import { threadEnvironment } from "../../state/threads";
+import {
+  captainRequestThreadsAtom,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { parseTimestampDate } from "../../timestampFormat";
 import { useUiStateStore } from "../../uiStateStore";
@@ -52,14 +67,19 @@ import {
   useLinkedThreadPullRequestWithSupport,
 } from "../ThreadStatusIndicators";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
+import { resolveThreadStatusPresentation } from "./SidebarThreadRowControls";
 import {
   buildSidebarRowSurfaceClassName,
   buildSortableRootProps,
+  CAPTAIN_CARD_LAYOUT,
   resolveSidebarTopStatus,
   type SidebarThreadRowProps,
 } from "./SidebarThreadRowModel";
 import { useSidebarThreadGitAndModel } from "./SidebarThreadRowTooltip";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
+
+const NO_REQUEST_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]);
+const NO_CAPTAIN_WORKERS_ATOM = Atom.make<ReadonlyArray<CaptainWorker>>([]);
 
 const NO_INTENT_PREFETCH = {
   onPointerEnter: undefined,
@@ -76,6 +96,9 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
   const gt = useGT();
   const messages = useMessages();
   const { isRenaming, onThreadActivate, onStartRename, thread, variant, variantAction } = props;
+  const isCaptain = !!thread.captain;
+  const isCaptainCard = isCaptain && variant === "card";
+  const layout = isCaptainCard ? CAPTAIN_CARD_LAYOUT : props.layout;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
   const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
@@ -140,8 +163,19 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     props.multiplePullRequestsSupported ? thread.pullRequests : undefined,
   );
 
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
+  const captainNeeds = useAtomValue(
+    isCaptain ? captainRequestThreadsAtom(threadRef) : NO_REQUEST_THREADS_ATOM,
+  );
+  const captainThread = withCaptainRequests(thread, captainNeeds);
+  const isUnread = hasUnseenCompletion({ ...captainThread, lastVisitedAt });
+  const resolvedStatus = resolveSidebarRowStatus({ ...captainThread, lastVisitedAt });
+  const captainWorkers = useAtomValue(
+    isCaptain ? environmentThreadShells.captainWorkersAtom(threadRef) : NO_CAPTAIN_WORKERS_ATOM,
+  );
+  const work = captainWork(captainWorkers, captainNeeds);
+  const { status, workingSince } = isCaptain
+    ? captainRowStatus(resolvedStatus, thread, work)
+    : { status: resolvedStatus, workingSince: null };
   const [showSidebarJobStatus] = useShowSidebarJobStatus();
   const jobStatus = useThreadJobStatus({
     environmentId: thread.environmentId,
@@ -157,21 +191,43 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     wokeAtDate !== null &&
     (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
     thread.settledOverride !== "settled";
-  const shouldRecede = shouldRecedeThreadListRow({
-    status,
-    isUnread,
-    isWoke,
-    isActive: props.isActive,
-    isSelected,
-  });
-  const topStatus = resolveSidebarTopStatus({
-    resolve: messages,
-    status,
-    thread,
-    jobStatus,
-    isWoke,
-    isUnread,
-  });
+  // One-line rows have no room for it; their hover card has the status.
+  const captainLine =
+    isCaptainCard || (isCaptain && (variant === "folder-multiline" || variant === "outline"))
+      ? captainRowLine(thread, captainNeeds, messages)
+      : null;
+  const captainThreads = isCaptain ? captainCounts(thread, captainNeeds) : null;
+  const captainCountsLabel = captainThreads ? captainCountsText(captainThreads, messages) : null;
+  // The line under the title counts them in words while the captain has said nothing.
+  const captainBadgeCount = (captainLine ?? captainThreads)?.working ?? 0;
+  const shouldRecede =
+    !(isCaptain && variant !== "slim") &&
+    shouldRecedeThreadListRow({
+      status,
+      isUnread,
+      isWoke,
+      isActive: props.isActive,
+      isSelected,
+    });
+  const topStatus =
+    status !== resolvedStatus &&
+    status !== "connecting" &&
+    status !== "reconnecting" &&
+    status !== "offline"
+      ? resolveThreadStatusPresentation(gt, {
+          status,
+          goal: false,
+          woke: false,
+          unread: false,
+        })
+      : resolveSidebarTopStatus({
+          resolve: messages,
+          status,
+          thread,
+          jobStatus,
+          isWoke,
+          isUnread,
+        });
 
   const threadPrefetch = useThreadIntentPrefetch(threadRef);
   // A preview's sample thread does not exist on the server, so hovering it fetches nothing.
@@ -213,7 +269,8 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     }
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
-    onThreadActivate(threadRef);
+    // Enter held to save a rename keeps repeating on the row, which takes focus back.
+    if (!event.repeat) onThreadActivate(threadRef);
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
     if (
@@ -342,6 +399,8 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
     shouldRecede,
     status,
     isFileDragOver,
+    isCaptain,
+    isCaptainCard,
     isDragging: sortable?.isDragging === true,
   });
   const sortableRootProps = buildSortableRootProps(sortable, props.followsGroupDrag === true);
@@ -352,13 +411,23 @@ export function useSidebarThreadRowState(props: SidebarThreadRowProps) {
       : props.sweepAction;
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
+    statusLabel:
+      [pendingSync ? gt`Pending` : topStatus?.label, captainLine?.text]
+        .filter(Boolean)
+        .join(", ") || null,
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
 
   const state = {
     gt,
+    isCaptain,
+    isCaptainCard,
+    layout,
+    workingSince,
+    captainLine,
+    captainCountsLabel,
+    captainBadgeCount,
     threadRef,
     threadKey,
     canOperateThread,

@@ -43,6 +43,7 @@ interface CompactFilePayload {
   readonly gl: number;
   readonly gh: number;
   readonly cs: unknown;
+  readonly fi?: string;
   readonly sid?: string;
 }
 
@@ -95,6 +96,7 @@ export function encodeFilePayload(entry: CachedFile): Buffer {
     gl: entry.position.guardLength,
     gh: entry.position.guardHash,
     cs: entry.position.state,
+    ...(entry.position.fileId === undefined ? {} : { fi: entry.position.fileId }),
     ...(entry.sessionId === undefined ? {} : { sid: entry.sessionId }),
   };
   return NodeZlib.zstdCompressSync(Buffer.from(JSON.stringify(payload), "utf8"));
@@ -133,6 +135,8 @@ export function decodeFilePayload(
     typeof parsed.gh !== "number" ||
     !Number.isFinite(parsed.gh) ||
     !isValidState(parsed.cs) ||
+    (provider === "githubCopilot" && parsed.cs == null) ||
+    (parsed.fi !== undefined && typeof parsed.fi !== "string") ||
     (parsed.sid !== undefined && typeof parsed.sid !== "string")
   ) {
     return null;
@@ -216,6 +220,7 @@ export function decodeFilePayload(
     tailRecords,
     malformedRecords: parsed.mt,
     position: {
+      ...(parsed.fi === undefined ? {} : { fileId: parsed.fi }),
       resumeOffset: parsed.o,
       guardLength: parsed.gl,
       guardHash: parsed.gh,

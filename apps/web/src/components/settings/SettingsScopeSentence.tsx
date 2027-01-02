@@ -278,6 +278,7 @@ function CheckoutScopeMenu({ value, groups, onChange }: SettingsScopeMenuProps) 
           value: member.physicalProjectKey,
           label: fileDisplayName(member.workspaceRoot),
           secondary: member.workspaceRoot,
+          offline: member.offline,
         }))
       }
     />
@@ -333,6 +334,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
                 defer={filteredGroups.length > 6}
               />
             ),
+            offline: group.offline,
           };
         });
       }}

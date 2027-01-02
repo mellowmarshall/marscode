@@ -741,8 +741,8 @@ it.effect("selects unfinished recovery work without reading settled thread histo
         "subagents_active_native_idx",
       ],
       ["queued-runs", [queued], "runs_recovery_idx"],
-      ["restart-continuations", [], "turn_items_recovery_idx", "runs_recovery_idx"],
-      ["unread-steers", [unread], "turn_items_active_run_idx"],
+      ["restart-continuations", [], "turn_items_active_ordinal_idx", "runs_recovery_idx"],
+      ["unread-steers", [unread], "turn_items_active_ordinal_idx"],
       ["delegated-completions", [delivery], "runs_delegated_delivery_idx"],
       [
         "subagent-results",
@@ -1885,7 +1885,7 @@ it.effect("uses partial recovery indexes without full table scans across all rec
       {
         kind: "unread-steers",
         requiredIndexes: [
-          "orchestration_v2_projection_turn_items_active_run_idx",
+          "orchestration_v2_projection_turn_items_active_ordinal_idx",
           "orchestration_v2_projection_turn_items_thread_type_idx",
         ],
         forbiddenIndexes: ["orchestration_v2_projection_turn_items_user_message_idx"],
@@ -1905,7 +1905,7 @@ it.effect("uses partial recovery indexes without full table scans across all rec
           "orchestration_v2_projection_provider_sessions_active_idx",
           "orchestration_v2_projection_provider_threads_active_idx",
           "orchestration_v2_projection_provider_threads_pending_tasks_idx",
-          "orchestration_v2_projection_turn_items_recovery_idx",
+          "orchestration_v2_projection_turn_items_active_ordinal_idx",
           "orchestration_v2_projection_runs_recovery_idx",
         ],
         forbiddenIndexes: [
