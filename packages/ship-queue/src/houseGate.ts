@@ -12,7 +12,7 @@ import {
   useGuardGrant,
 } from "@t3tools/guard-protocol/client";
 import { computeBundleKey, normalizeRepoSlug } from "@t3tools/guard-protocol/digests";
-import { isRsiManifestPath } from "@t3tools/guard-protocol/protected-rules";
+import { classifyProtectedPath } from "@t3tools/guard-protocol/protected-rules";
 import {
   evaluatePlaybookDeclarationApproval,
   type PlaybookDeclarationApprovalDecision,
@@ -132,7 +132,9 @@ export function makeGuardProtocolGuard(options?: {
       });
       if (!initial) return initial;
       const hasPlaybook = initial.protected_paths.includes("playbook.json");
-      const rsiPaths = initial.protected_paths.filter(isRsiManifestPath);
+      const rsiPaths = initial.protected_paths.filter(
+        (p) => classifyProtectedPath(p)?.gateId === RSI_MANIFEST_GATE_ID,
+      );
       if (!hasPlaybook && rsiPaths.length === 0) return initial;
       const expectedTip = headSha?.trim().toLowerCase();
       if (expectedTip && initial.commit_sha !== expectedTip) return initial;

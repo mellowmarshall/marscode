@@ -56,11 +56,6 @@ export const PROTECTED_RULES: ReadonlyArray<ProtectedRule> = [
     reason: "playbook.json modified",
   },
   {
-    test: isRsiManifestPath,
-    gateId: "rsi-manifest",
-    reason: "rsi.json modified",
-  },
-  {
     test: (p) => p.startsWith("host-guards/") || p.startsWith("packages/host-guards/"),
     gateId: "host-guards",
     reason: "host-guards policy modified",
@@ -79,6 +74,11 @@ export const PROTECTED_RULES: ReadonlyArray<ProtectedRule> = [
     test: (p) => p.startsWith(".github/workflows/"),
     gateId: "ci-workflow",
     reason: "CI workflow modified",
+  },
+  {
+    test: isRsiManifestPath,
+    gateId: "rsi-manifest",
+    reason: "rsi.json modified",
   },
 ];
 

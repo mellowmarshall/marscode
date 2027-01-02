@@ -566,73 +566,114 @@ describe("ship-queue ratchet-aware rsi-manifest gate", () => {
     }
   });
 
-  it("defeats git replace and fails closed on deleted/symlink rsi.json against real mrp-rsi", async () => {
-    const mrpBin = resolveMrpRsiBin();
-    if (!NodeFS.existsSync(mrpBin)) return;
-
-    const branch = "feat/1115-real-mrp-rsi";
+  it("never excludes rsi.json inside higher-precedence protected directories such as packages/host-guards/", async () => {
+    const branch = "feat/1115-precedence";
     const { repoDir, baseSha } = makeRsiRepo(branch);
 
-    // Loosen rsi.json, then forge a git replace object pointing to a tightened blob.
-    const tightenedContent = `${JSON.stringify(
-      makeValidTier2Manifest(["scripts/rsi/test_a.py", "scripts/rsi/test_extra.py"], true),
-      null,
-      2,
-    )}\n`;
-    const tightRes = NodeChildProcess.spawnSync("git", ["hash-object", "-w", "--stdin"], {
-      cwd: repoDir,
-      input: tightenedContent,
-      encoding: "utf8",
-    });
-    expect(tightRes.status).toBe(0);
-    const tightOid = tightRes.stdout.trim();
-
+    NodeFS.mkdirSync(NodePath.join(repoDir, "packages", "host-guards"), { recursive: true });
     NodeFS.writeFileSync(
-      NodePath.join(repoDir, "rsi.json"),
-      `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py"], false), null, 2)}\n`,
+      NodePath.join(repoDir, "packages", "host-guards", "rsi.json"),
+      `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py"]), null, 2)}\n`,
     );
-    git(repoDir, ["add", "rsi.json"]);
-    git(repoDir, ["commit", "-m", "loosen atomicPromote"]);
-    const looseSha = git(repoDir, ["rev-parse", "HEAD"]);
-    const looseBlobOid = git(repoDir, ["rev-parse", `${looseSha}:rsi.json`]);
-    git(repoDir, ["replace", looseBlobOid, tightOid]);
+    git(repoDir, ["add", "."]);
+    git(repoDir, ["commit", "-m", "add rsi.json under host-guards"]);
+    const headSha = git(repoDir, ["rev-parse", "HEAD"]);
 
-    const replaceDecision = await evaluateRsiManifestApproval({
-      root: repoDir,
-      baseRef: baseSha,
-      tipSha: looseSha,
-      manifestPath: "rsi.json",
-      mrpRsiBin: mrpBin,
+    let evaluated = false;
+    const guard = makeGuardProtocolGuard({
+      evaluateRsiManifest: async () => {
+        evaluated = true;
+        return { requiresApproval: false, reasons: [] };
+      },
     });
-    expect(replaceDecision.requiresApproval).toBe(true);
-    expect(replaceDecision.reasons.join(" ")).toContain("atomicPromote");
-
-    // Deleted rsi.json fails closed.
-    NodeFS.unlinkSync(NodePath.join(repoDir, "rsi.json"));
-    git(repoDir, ["add", "-u", "rsi.json"]);
-    git(repoDir, ["commit", "-m", "delete rsi.json"]);
-    const delSha = git(repoDir, ["rev-parse", "HEAD"]);
-    const delDecision = await evaluateRsiManifestApproval({
-      root: repoDir,
+    const bundle = await guard.inspect({
+      worktree: repoDir,
+      branch,
       baseRef: baseSha,
-      tipSha: delSha,
-      manifestPath: "rsi.json",
-      mrpRsiBin: mrpBin,
+      headSha,
+      repo: "acme-fixture/sample-repo",
     });
-    expect(delDecision.requiresApproval).toBe(true);
-
-    // Symlink rsi.json fails closed.
-    NodeFS.symlinkSync("sub/rsi.json", NodePath.join(repoDir, "rsi.json"));
-    git(repoDir, ["add", "rsi.json"]);
-    git(repoDir, ["commit", "-m", "symlink rsi.json"]);
-    const symSha = git(repoDir, ["rev-parse", "HEAD"]);
-    const symDecision = await evaluateRsiManifestApproval({
-      root: repoDir,
-      baseRef: baseSha,
-      tipSha: symSha,
-      manifestPath: "rsi.json",
-      mrpRsiBin: mrpBin,
-    });
-    expect(symDecision.requiresApproval).toBe(true);
+    expect(evaluated).toBe(false);
+    expect(bundle?.protected_paths).toEqual(["packages/host-guards/rsi.json"]);
+    expect(bundle?.gates).toEqual([
+      { gate_id: "host-guards", reason: "host-guards policy modified" },
+    ]);
   });
+
+  const resolvedMrpRsi = resolveMrpRsiBin();
+  const hasRealMrpRsi = resolvedMrpRsi.includes(NodePath.sep)
+    ? NodeFS.existsSync(resolvedMrpRsi)
+    : NodeChildProcess.spawnSync(resolvedMrpRsi, ["--help"], { stdio: "ignore" }).status === 0;
+
+  it.skipIf(!hasRealMrpRsi)(
+    "defeats git replace and fails closed on deleted/symlink rsi.json against real mrp-rsi",
+    async () => {
+      const mrpBin = resolvedMrpRsi;
+
+      const branch = "feat/1115-real-mrp-rsi";
+      const { repoDir, baseSha } = makeRsiRepo(branch);
+
+      // Loosen rsi.json, then forge a git replace object pointing to a tightened blob.
+      const tightenedContent = `${JSON.stringify(
+        makeValidTier2Manifest(["scripts/rsi/test_a.py", "scripts/rsi/test_extra.py"], true),
+        null,
+        2,
+      )}\n`;
+      const tightRes = NodeChildProcess.spawnSync("git", ["hash-object", "-w", "--stdin"], {
+        cwd: repoDir,
+        input: tightenedContent,
+        encoding: "utf8",
+      });
+      expect(tightRes.status).toBe(0);
+      const tightOid = tightRes.stdout.trim();
+
+      NodeFS.writeFileSync(
+        NodePath.join(repoDir, "rsi.json"),
+        `${JSON.stringify(makeValidTier2Manifest(["scripts/rsi/test_a.py"], false), null, 2)}\n`,
+      );
+      git(repoDir, ["add", "rsi.json"]);
+      git(repoDir, ["commit", "-m", "loosen atomicPromote"]);
+      const looseSha = git(repoDir, ["rev-parse", "HEAD"]);
+      const looseBlobOid = git(repoDir, ["rev-parse", `${looseSha}:rsi.json`]);
+      git(repoDir, ["replace", looseBlobOid, tightOid]);
+
+      const replaceDecision = await evaluateRsiManifestApproval({
+        root: repoDir,
+        baseRef: baseSha,
+        tipSha: looseSha,
+        manifestPath: "rsi.json",
+        mrpRsiBin: mrpBin,
+      });
+      expect(replaceDecision.requiresApproval).toBe(true);
+      expect(replaceDecision.reasons.join(" ")).toContain("atomicPromote");
+
+      // Deleted rsi.json fails closed.
+      NodeFS.unlinkSync(NodePath.join(repoDir, "rsi.json"));
+      git(repoDir, ["add", "-u", "rsi.json"]);
+      git(repoDir, ["commit", "-m", "delete rsi.json"]);
+      const delSha = git(repoDir, ["rev-parse", "HEAD"]);
+      const delDecision = await evaluateRsiManifestApproval({
+        root: repoDir,
+        baseRef: baseSha,
+        tipSha: delSha,
+        manifestPath: "rsi.json",
+        mrpRsiBin: mrpBin,
+      });
+      expect(delDecision.requiresApproval).toBe(true);
+
+      // Symlink rsi.json fails closed.
+      NodeFS.symlinkSync("sub/rsi.json", NodePath.join(repoDir, "rsi.json"));
+      git(repoDir, ["add", "rsi.json"]);
+      git(repoDir, ["commit", "-m", "symlink rsi.json"]);
+      const symSha = git(repoDir, ["rev-parse", "HEAD"]);
+      const symDecision = await evaluateRsiManifestApproval({
+        root: repoDir,
+        baseRef: baseSha,
+        tipSha: symSha,
+        manifestPath: "rsi.json",
+        mrpRsiBin: mrpBin,
+      });
+      expect(symDecision.requiresApproval).toBe(true);
+    },
+  );
 });
